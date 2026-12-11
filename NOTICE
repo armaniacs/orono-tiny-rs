@@ -1,0 +1,37 @@
+orono-tiny-rs
+Copyright (c) 2026 armaniacs
+
+This project is dual-licensed under the MIT License (LICENSE-MIT) or the
+Apache License, Version 2.0 (LICENSE-APACHE), at your option.
+
+This repository is an independent Rust implementation targeting the Orono Tiny
+ONNX OCR models and does NOT bundle model weights, training datasets, or fonts.
+
+== Upstream References and Third-Party Attributions ==
+
+1. Orono OCR (reference inference implementation)
+   Copyright (c) 2026 Yuta Morikawa
+   https://github.com/Mori-kamiyama/orono-ocr
+   License: MIT License
+   Note: Preprocessing and postprocessing specifications (letterbox, PSE,
+   contour approximation, rotated quad fitting, perspective rectification,
+   and CTC decoding) reference the upstream Python and pure-JS implementations.
+   This crate intentionally does NOT include NDLOCR-Lite block XY-cut
+   (CC BY 4.0) or Koruri reading-order models.
+
+2. Orono Tiny (ONNX model weights, distributed separately)
+   Copyright (c) 2026 Yuta Morikawa
+   https://huggingface.co/Mori-kamiyama/orono-tiny
+   License: MIT License
+   Note: Model weights are downloaded or supplied separately by users.
+   For upstream initial weights (e.g., RepViT-M0.6 under Apache-2.0) and
+   training/calibration dataset provenance and legal notices (including
+   notices regarding Article 30-4 of the Copyright Act of Japan and
+   third-party datasets), consult the upstream NOTICE and DATASETS.md at
+   https://huggingface.co/Mori-kamiyama/orono-tiny .
+
+3. OpenCV 4.11 numeric conventions and geometric algorithms
+   Where pure-Rust preprocessing/postprocessing mirrors OpenCV 4.11 behavior
+   (such as area resampling, rotating-calipers minAreaRect, and perspective
+   warping, following @orono-ocr/web), see OpenCV (Apache-2.0 / BSD-3-Clause
+   for legacy portions): https://opencv.org/

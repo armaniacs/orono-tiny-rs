@@ -1,0 +1,84 @@
+# orono-tiny-rs
+
+日本語の縦書き・横書き混在文書向け軽量 OCR モデル群「[Orono Tiny](https://huggingface.co/Mori-kamiyama/orono-tiny)」の独立 Rust クレート実装（設計・開発中）。
+
+> 現在のステータス: **設計確定・Phase 0 スパイク準備中**。設計の詳細は [設計書](docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md) を、実装計画は [pbi/README.md](pbi/README.md) を参照してください。
+
+## 特徴
+
+- **縦書き・横書き混在対応**: 行検出器 `koume_int8_light.onnx` と縦横別行認識器 `kibinago_v_int8.onnx` / `kibinago_h_int8.onnx` の 2 段階パイプライン
+- **軽量モデル（合計 約 21.96 MB）**: 検出・縦認識・横認識・語彙（8,707 文字 + CTC blank）の 4 ファイル合計で 30 MB 未満
+- **純 Rust 既定ビルド**: 既定ビルドは純 Rust で完結し、ネイティブ依存（`ort`）や自動ダウンロード機能（`download`）は任意の Cargo feature として分離
+- **OpenCV 非依存の前処理・後処理**: Letterbox・PSE・輪郭抽出・最小外接回転矩形・射影変換・CTC デコードを純 Rust で実装
+- **読み順整序は呼び出し側へ委譲**: 検出・認識した生の行（`quad`、`polygon`、`orientation`、スコア付き）を返し、既存のレイアウト整序エンジン（例: `pdfukei`）と疎結合に統合可能
+- **オフライン優先＋SHA-256 検証**: 既定でローカルディレクトリまたはメモリ上のバイト列からモデルを読み込み、公式マニフェストの固定 SHA-256 と照合
+
+## 想定 API（設計案）
+
+```rust
+use orono_tiny::{OronoConfig, OronoOcr};
+
+let image = image::open("page.png")?;
+let mut ocr = OronoOcr::from_dir("./orono-tiny-models", OronoConfig::default())?;
+ocr.warmup()?;
+
+let lines = ocr.recognize(&image)?;
+for line in lines {
+    println!(
+        "[{:?}] ({:.2}/{:.2}) {}",
+        line.orientation,
+        line.detection_score,
+        line.recognition_confidence,
+        line.text
+    );
+}
+```
+
+検出と認識を分けて呼び出す 2 段階 API（`detect` / `recognize_detected`）も提供する予定です。
+
+## モデルの入手と検証
+
+本リポジトリはモデル重みバイナリを同梱しません。以下の 4 ファイルを [Hugging Face (`Mori-kamiyama/orono-tiny`)](https://huggingface.co/Mori-kamiyama/orono-tiny) から取得してディレクトリに配置するか、任意の `download` feature 経由で取得します。
+
+- `koume_int8_light.onnx`（9.59 MB）
+- `kibinago_v_int8.onnx`（6.16 MB）
+- `kibinago_h_int8.onnx`（6.16 MB）
+- `vocab.json`（51.8 KB）
+
+```sh
+hf download Mori-kamiyama/orono-tiny \
+  koume_int8_light.onnx kibinago_v_int8.onnx kibinago_h_int8.onnx vocab.json \
+  --local-dir ./orono-tiny-models
+```
+
+既定ではロード時に公式 `manifest.json` 準拠の SHA-256 ダイジェストを自動検証します。
+
+## 制限事項（上流モデル仕様）
+
+- 日本語の活字文書向けです。手書き・くずし字・縁取り装飾文字・表の構造復元・数式の LaTeX 化は対象外です。
+- 図・表・数式の領域を誤って行として検出する場合があります。
+- 読み順の整序（XY-Cut / Koruri）は本クレートに含みません。
+
+## ロードマップ
+
+詳細なバックログは [pbi/README.md](pbi/README.md) を参照してください。
+
+1. クレート骨組み・公開 API 型定義・CI 基盤（PBI-001）
+2. Phase 0 スパイク: INT8 ONNX 演算子検査および `tract-onnx` 互換性・性能検証（PBI-002）
+3. モデルローダと SHA-256 検証（PBI-003）
+4. Koume 行検出・Kibinago 行認識の純 Rust パイプライン（PBI-004, PBI-005）
+5. 推論バックエンド本実装と E2E 統合（PBI-006）
+6. 任意 `download` feature（PBI-007）
+7. PP-OCRv6 比較評価ハーネスと採用判定（PBI-008）
+8. 初回リリースおよび `pdfukei` 連携ガイド整備（PBI-009）
+
+## ライセンスと帰属
+
+- 本リポジトリのコードは **MIT License** または **Apache License 2.0** のデュアルライセンス（`MIT OR Apache-2.0`）です。詳細は [LICENSE-MIT](LICENSE-MIT) および [LICENSE-APACHE](LICENSE-APACHE) を参照してください。
+- 上流の推論参照コード（[Mori-kamiyama/orono-ocr](https://github.com/Mori-kamiyama/orono-ocr)）およびモデル重み（[Mori-kamiyama/orono-tiny](https://huggingface.co/Mori-kamiyama/orono-tiny)）は MIT License で配布されています。
+- 第三者コード・初期重み・学習データの来歴や利用条件（日本国著作権法第30条の4に関する注記等）については [NOTICE](NOTICE) および上流の `DATASETS.md` を必ず確認してください。
+
+## コントリビューション・セキュリティ
+
+- コントリビューション手順は [CONTRIBUTING.md](CONTRIBUTING.md) を参照してください。個人情報や権利未処理の実スキャン画像をリポジトリや PR に含めないでください。
+- セキュリティ報告は [SECURITY.md](SECURITY.md) を参照してください。
