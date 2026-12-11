@@ -31,11 +31,11 @@ Scenario: カスタムモデル用に SHA-256 検証を無効化して読み込�
 
 ## 受け入れ基準
 
-- [ ] 公式 `manifest.json` の 4 ファイル名と SHA-256 ダイジェストが定数としてピン留めされている
-- [ ] `from_dir` と `from_bytes` の両方で同一の検証ロジック（SHA-256 + `vocab.json` 契約検証）が通る
-- [ ] `vocab.json` が 8,708 エントリでない、`vocab[0] != ""`、または index 1 以降に空文字が含まれる場合は `OronoError::InvalidVocab` を返す
-- [ ] ファイル欠損時は欠損パスを含む `OronoError::Io` または `OronoError::MissingModelFile` を返す
-- [ ] 依存は純 Rust のみ（例: `sha2`、`serde_json`）で構成されている
+- [x] 公式 `manifest.json` の 4 ファイル名と SHA-256 ダイジェストが定数としてピン留めされている
+- [x] `from_dir` と `from_bytes` の両方で同一の検証ロジック（SHA-256 + `vocab.json` 契約検証）が通る
+- [x] `vocab.json` が 8,708 エントリでない、`vocab[0] != ""`、または index 1 以降に空文字が含まれる場合は `OronoError::InvalidVocab` を返す
+- [x] ファイル欠損時は欠損パスを含む `OronoError::Io` または `OronoError::MissingModelFile` を返す
+- [x] 依存は純 Rust のみ（例: `sha2`、`serde_json`）で構成されている
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -91,9 +91,9 @@ grep -rn "ModelBytes\|verify_sha256\|ChecksumMismatch" src/
 
 ## Definition of Done
 
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
-- [ ] `cargo fmt` / `cargo clippy` / `cargo test` が警告ゼロで通る
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] `cargo fmt` / `cargo clippy` / `cargo test` が警告ゼロで通る
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み（`pbi/README.md` ステータス更新）
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）
