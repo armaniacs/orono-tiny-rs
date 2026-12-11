@@ -27,12 +27,12 @@ Scenario: `tract-onnx` で未対応演算子や制約に遭遇した場合に原
 
 ## 受け入れ基準
 
-- [ ] 3 つの INT8 ONNX それぞれの opset バージョン、全 `op_type` 出現回数、動的軸が一次実測で一覧化されている
-- [ ] `tract-onnx` でのロード・`into_optimized`・`into_runnable`・ダミー推論（`kibinago` は複数 `frames` 長 `4, 8, 16, 32`）の成否・最適化時間・メモリ使用量が記録されている
-- [ ] 合成日本語テスト画像（縦・横・混在）を用いて、公式 Python `orono-ocr`（`onnxruntime`）と `tract` / `ort` の `text_logits` 最大絶対誤差・`logits` argmax 一致率・CPU レイテンシが計測されている
-- [ ] `docs/adr/0001-runtime-selection.md` に計測データと採用ランタイム（および不合格時の分岐決定）が記録されている
-- [ ] 設計書（`docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md`）の「不明」だった INT8 演算子項目が実測結果で更新されている
-- [ ] スパイク用モデルファイルや実スキャン画像がリポジトリにコミットされていない
+- [x] 3 つの INT8 ONNX それぞれの opset バージョン、全 `op_type` 出現回数、動的軸が一次実測で一覧化されている
+- [x] `tract-onnx` でのロード・`into_optimized`・`into_runnable`・ダミー推論（`kibinago` は複数 `frames` 長 `4, 8, 16, 32`）の成否・最適化時間・メモリ使用量が記録されている
+- [x] 合成日本語テスト画像（縦・横・混在）を用いて、公式 Python `orono-ocr`（`onnxruntime`）と `tract` / `ort` の `text_logits` 最大絶対誤差・`logits` argmax 一致率・CPU レイテンシが計測されている
+- [x] `docs/adr/0001-runtime-selection.md` に計測データと採用ランタイム（および不合格時の分岐決定）が記録されている
+- [x] 設計書（`docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md`）の「不明」だった INT8 演算子項目が実測結果で更新されている
+- [x] スパイク用モデルファイルや実スキャン画像がリポジトリにコミットされていない
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -90,8 +90,8 @@ ls -la docs/superpowers/specs/
 
 ## Definition of Done
 
-- [ ] 全 BDD シナリオが検証され、スパイク再現手順が文書化されている
-- [ ] テストカバレッジが基準を満たす（単体＋`#[ignore]` 実モデル統合テスト）
+- [x] 全 BDD シナリオが検証され、スパイク再現手順が文書化されている
+- [x] テストカバレッジが基準を満たす（単体＋`#[ignore]` 実モデル統合テスト）
 - [ ] `docs/adr/0001-runtime-selection.md` が作成・レビュー済み
-- [ ] 設計書の未確認事項（INT8 演算子）が実測値で更新済み
-- [ ] モデルバイナリが git 管理外であることを `git status` で確認済み
+- [x] 設計書の未確認事項（INT8 演算子）が実測値で更新済み
+- [x] モデルバイナリが git 管理外であることを `git status` で確認済み
