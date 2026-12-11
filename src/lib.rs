@@ -8,7 +8,10 @@
 mod backend;
 mod config;
 mod error;
+mod loader;
+mod manifest;
 mod types;
+mod vocab;
 
 use std::fmt;
 use std::path::Path;
@@ -20,6 +23,7 @@ use image::DynamicImage;
 use crate::backend::InferenceBackend;
 pub use crate::config::OronoConfig;
 pub use crate::error::OronoError;
+use crate::loader::ModelBundle;
 pub use crate::types::{DetectedLine, ModelBytes, Orientation, RuntimeKind, TextLine};
 
 /// Entry point for running Orono Tiny line detection and line recognition.
@@ -40,25 +44,23 @@ impl fmt::Debug for OronoOcr {
 impl OronoOcr {
     /// Loads the four required Orono Tiny assets from a local directory.
     ///
-    /// Validates `config` first, then loads `koume_int8_light.onnx`,
-    /// `kibinago_v_int8.onnx`, `kibinago_h_int8.onnx`, and `vocab.json`.
+    /// Validates `config` first, checks runtime availability, reads
+    /// `koume_int8_light.onnx`, `kibinago_v_int8.onnx`, `kibinago_h_int8.onnx`, and
+    /// `vocab.json` once into memory, optionally verifies their pinned SHA-256 digests,
+    /// and validates the vocabulary contract.
     pub fn from_dir(dir: impl AsRef<Path>, config: OronoConfig) -> Result<Self, OronoError> {
         config.validate()?;
-        let _ = dir.as_ref();
         Self::ensure_runtime_compiled(config.runtime)?;
-        Err(OronoError::BackendInit(
-            "model loader and runtime backends will be wired in PBI-003 and PBI-006".to_string(),
-        ))
+        let loaded = ModelBundle::from_dir(dir.as_ref(), config.verify_sha256)?;
+        Self::from_loaded_bundle(loaded, config)
     }
 
     /// Initializes the OCR engine directly from in-memory model and vocabulary bytes.
     pub fn from_bytes(bundle: ModelBytes<'_>, config: OronoConfig) -> Result<Self, OronoError> {
         config.validate()?;
-        let _ = bundle;
         Self::ensure_runtime_compiled(config.runtime)?;
-        Err(OronoError::BackendInit(
-            "model loader and runtime backends will be wired in PBI-003 and PBI-006".to_string(),
-        ))
+        let loaded = ModelBundle::from_bytes(bundle, config.verify_sha256)?;
+        Self::from_loaded_bundle(loaded, config)
     }
 
     /// Downloads (on first run) and caches the pinned Orono Tiny assets from Hugging Face,
@@ -84,6 +86,13 @@ impl OronoOcr {
     ) -> Result<Self, OronoError> {
         config.validate()?;
         Ok(Self { backend, config })
+    }
+
+    fn from_loaded_bundle(bundle: ModelBundle, config: OronoConfig) -> Result<Self, OronoError> {
+        let _ = (bundle, config);
+        Err(OronoError::BackendInit(
+            "runtime backends will be wired in PBI-006".to_string(),
+        ))
     }
 
     /// Returns the active engine configuration.
