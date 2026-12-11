@@ -1,0 +1,37 @@
+[package]
+name = "orono-tiny"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+license = "MIT OR Apache-2.0"
+description = "Independent Rust crate implementation of Orono Tiny Japanese vertical/horizontal OCR"
+repository = "https://github.com/armaniacs/orono-tiny-rs"
+homepage = "https://github.com/armaniacs/orono-tiny-rs"
+readme = "README.md"
+keywords = ["ocr", "japanese", "vertical-text", "onnx", "orono"]
+categories = ["computer-vision", "text-processing"]
+exclude = [
+    "docs/",
+    "pbi/",
+    "eval-local/",
+    "models/",
+    "orono-tiny-models/",
+    "skills/",
+    ".github/",
+]
+
+[features]
+default = ["tract"]
+# Pure-Rust ONNX runtime backend (wired after Phase 0 spike PBI-002 / PBI-006).
+tract = []
+# Optional ONNX Runtime native backend (wired in PBI-002 / PBI-006).
+ort = []
+# Optional Hugging Face model downloader using pure-Rust HTTP/TLS (wired in PBI-007).
+download = []
+
+[dependencies]
+image = { version = "0.25", default-features = false }
+thiserror = "2"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

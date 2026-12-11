@@ -1,0 +1,122 @@
+use crate::error::OronoError;
+use crate::types::RuntimeKind;
+
+/// Runtime and postprocessing configuration for [`crate::OronoOcr`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct OronoConfig {
+    /// ONNX inference backend to use.
+    pub runtime: RuntimeKind,
+    /// Minimum mean PSE region probability to keep a detected line (`[0.0, 1.0]`).
+    pub det_score_threshold: f32,
+    /// Minimum connected-component core area (in pixels on the 1024px canvas).
+    pub det_min_area: usize,
+    /// Maximum number of same-shape line crops per recognizer batch (`>= 1`).
+    pub max_batch_size: usize,
+    /// Whether to verify loaded files against pinned official SHA-256 digests.
+    pub verify_sha256: bool,
+    /// Optional intra-op thread count override (`Some(n)` with `n >= 1`).
+    pub intra_threads: Option<usize>,
+}
+
+impl Default for OronoConfig {
+    fn default() -> Self {
+        Self {
+            runtime: RuntimeKind::default(),
+            det_score_threshold: 0.85,
+            det_min_area: 8,
+            max_batch_size: 32,
+            verify_sha256: true,
+            intra_threads: None,
+        }
+    }
+}
+
+impl OronoConfig {
+    /// Validates all configuration parameters.
+    ///
+    /// Returns [`OronoError::InvalidConfig`] if any parameter is out of its valid range.
+    pub fn validate(&self) -> Result<(), OronoError> {
+        if !self.det_score_threshold.is_finite() || !(0.0..=1.0).contains(&self.det_score_threshold)
+        {
+            return Err(OronoError::InvalidConfig(format!(
+                "det_score_threshold must be finite and within 0.0..=1.0, got {}",
+                self.det_score_threshold
+            )));
+        }
+        if self.det_min_area == 0 {
+            return Err(OronoError::InvalidConfig(
+                "det_min_area must be at least 1".to_string(),
+            ));
+        }
+        if self.max_batch_size == 0 {
+            return Err(OronoError::InvalidConfig(
+                "max_batch_size must be at least 1".to_string(),
+            ));
+        }
+        if let Some(0) = self.intra_threads {
+            return Err(OronoError::InvalidConfig(
+                "intra_threads must be at least 1 when specified".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_matches_upstream_constants() {
+        let cfg = OronoConfig::default();
+        assert!((cfg.det_score_threshold - 0.85).abs() < f32::EPSILON);
+        assert_eq!(cfg.det_min_area, 8);
+        assert_eq!(cfg.max_batch_size, 32);
+        assert!(cfg.verify_sha256);
+        assert_eq!(cfg.intra_threads, None);
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_non_finite_and_out_of_range_thresholds() {
+        for bad in [-0.001, 1.001, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let cfg = OronoConfig {
+                det_score_threshold: bad,
+                ..OronoConfig::default()
+            };
+            assert!(matches!(cfg.validate(), Err(OronoError::InvalidConfig(_))));
+        }
+    }
+
+    #[test]
+    fn validate_accepts_threshold_endpoints() {
+        for ok in [0.0, 1.0] {
+            let cfg = OronoConfig {
+                det_score_threshold: ok,
+                ..OronoConfig::default()
+            };
+            assert!(cfg.validate().is_ok());
+        }
+    }
+
+    #[test]
+    fn validate_rejects_zero_limits() {
+        let cases = [
+            OronoConfig {
+                det_min_area: 0,
+                ..OronoConfig::default()
+            },
+            OronoConfig {
+                max_batch_size: 0,
+                ..OronoConfig::default()
+            },
+            OronoConfig {
+                intra_threads: Some(0),
+                ..OronoConfig::default()
+            },
+        ];
+        for cfg in cases {
+            assert!(matches!(cfg.validate(), Err(OronoError::InvalidConfig(_))));
+        }
+    }
+}

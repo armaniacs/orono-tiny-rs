@@ -26,11 +26,11 @@ Scenario: 不正な設定値で `OronoConfig` を検証すると明示的なエ�
 
 ## 受け入れ基準
 
-- [ ] `Cargo.toml` がクレート名 `orono-tiny`、ライセンス `MIT OR Apache-2.0`、リポジトリ URL `https://github.com/armaniacs/orono-tiny-rs` を持つ
-- [ ] `default`、`tract`、`ort`、`download` の Cargo feature が設計書どおり定義されている
-- [ ] 公開 API 型（`Orientation`、`DetectedLine`、`TextLine`、`ModelBytes`、`OronoConfig`、`OronoError`、`OronoOcr`）が `pdfukei` に依存せず定義されている
-- [ ] 内部推論境界トレイト `InferenceBackend` が `crate` 内部で定義され、テスト用モックを差し込める
-- [ ] `.github/workflows/ci.yml` で `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`、`cargo check --no-default-features` が実行される
+- [x] `Cargo.toml` がクレート名 `orono-tiny`、ライセンス `MIT OR Apache-2.0`、リポジトリ URL `https://github.com/armaniacs/orono-tiny-rs` を持つ
+- [x] `default`、`tract`、`ort`、`download` の Cargo feature が設計書どおり定義されている
+- [x] 公開 API 型（`Orientation`、`DetectedLine`、`TextLine`、`ModelBytes`、`OronoConfig`、`OronoError`、`OronoOcr`）が `pdfukei` に依存せず定義されている
+- [x] 内部推論境界トレイト `InferenceBackend` が `crate` 内部で定義され、テスト用モックを差し込める
+- [x] `.github/workflows/ci.yml` で `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`、`cargo check --no-default-features` が実行される
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -91,9 +91,9 @@ cat docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md
 
 ## Definition of Done
 
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
-- [ ] `cargo fmt` / `cargo clippy` / `cargo test` が警告ゼロで通る
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] `cargo fmt` / `cargo clippy` / `cargo test` が警告ゼロで通る
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み（`pbi/README.md` ステータス更新）
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）
