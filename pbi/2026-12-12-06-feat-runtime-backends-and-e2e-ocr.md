@@ -74,7 +74,12 @@ cat docs/adr/0001-runtime-selection.md
 grep -rn "InferenceBackend" src/
 ```
 
-着前に必ず `docs/adr/0001-runtime-selection.md` を読み、PBI-002 で確定したランタイム構成（`tract` が合格したか、分岐 2-A/2-B になったか）に従うこと。
+着手前に必ず `docs/adr/0001-runtime-selection.md` を参照すること。PBI-002 の結果、**分岐 1（既定 `tract-onnx 0.23` + 任意 `ort 2.0.0-rc.15` `load-dynamic`）** が確定済みである。
+
+#### PBI-002 で確定した実装パターン
+- `tract` 検出器: `set_input_fact` 後に `let tl = model.output_outlets()?[2]; model.select_output_outlets(&[tl])?;` で `text_logits` のみを選択し、`outputs[0].to_plain_array_view::<f32>()` で読み出す。
+- `tract` 認識器: 既存シンボリック軸（`batch`, `length`）を上書きする `set_input_fact` は不可。`into_typed()?.into_decluttered()?` を保持しつつ、ネイティブシンボリック単一プラン（フォールバック用）＋ `TypedModel::set_symbols` による `(batch, frames)` 有界プランキャッシュを組み合わせる。
+- `ort` バックエンド: `default-features = false, features = ["std", "load-dynamic", "api-24"]`、`ort::init_from`/`ort::init` で `Environment` を構築し、`Session::builder(&env)` を使用する。`koume` は必ず `text_logits` のみを出力要求し、不要出力評価による 1.5〜2 倍の遅延を防ぐ。
 
 ### 実装手順
 
