@@ -1,8 +1,8 @@
 # orono-tiny-rs
 
-日本語の縦書き・横書き混在文書向け軽量 OCR モデル群「[Orono Tiny](https://huggingface.co/Mori-kamiyama/orono-tiny)」の独立 Rust クレート実装（設計・開発中）。
+日本語の縦書き・横書き混在文書向け軽量 OCR モデル群「[Orono Tiny](https://huggingface.co/Mori-kamiyama/orono-tiny)」の独立 Rust クレート実装です。
 
-> 現在のステータス: **E2E OCR 実行可能（PBI-006 まで完了）**。実モデルを配置すれば `OronoOcr::recognize` で縦横混在ページの検出・認識が動作します。設計の詳細は [設計書](docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md) を、実装計画は [pbi/README.md](pbi/README.md) を参照してください。
+> 現在のステータス: **E2E OCR・任意 `download` feature・評価ハーネスまで完了（PBI-001〜008 完了）**。設計の詳細は [設計書](docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md) を、実装計画は [pbi/README.md](pbi/README.md) を参照してください。
 
 ## 特徴
 
@@ -13,7 +13,7 @@
 - **読み順整序は呼び出し側へ委譲**: 検出・認識した生の行（`quad`、`polygon`、`orientation`、スコア付き）を返し、既存のレイアウト整序エンジン（例: `pdfukei`）と疎結合に統合可能
 - **オフライン優先＋SHA-256 検証**: 既定でローカルディレクトリまたはメモリ上のバイト列からモデルを読み込み、公式マニフェストの固定 SHA-256 と照合
 
-## 想定 API（設計案）
+## 使い方
 
 ```rust
 use orono_tiny::{OronoConfig, OronoOcr};
@@ -50,6 +50,8 @@ for line in lines {
 - `kibinago_h_int8.onnx`（6.16 MB）
 - `vocab.json`（51.8 KB）
 
+### 手動取得（既定・完全オフライン）
+
 ```sh
 hf download Mori-kamiyama/orono-tiny \
   koume_int8_light.onnx kibinago_v_int8.onnx kibinago_h_int8.onnx vocab.json \
@@ -58,10 +60,26 @@ hf download Mori-kamiyama/orono-tiny \
 
 既定ではロード時に公式 `manifest.json` 準拠の SHA-256 ダイジェストを自動検証します。
 
+### 自動取得（任意 `--features download`）
+
+`download` feature（`ureq` + `rustls`、OpenSSL・`tokio` 非依存）を有効にすると、Hugging Face の固定コミットリビジョン（`c099dc2d03286baaf9605e90c12b2843df8b488c`）から初回取得→同一ディレクトリ `.part` 一時書き込み→SHA-256 検証→アトミックリネームでキャッシュへ保存します。2 回目以降はキャッシュが検証済みであればネットワーク通信なしでロードされます。
+
+```rust
+#[cfg(feature = "download")]
+let mut ocr = orono_tiny::OronoOcr::from_pretrained(None, orono_tiny::OronoConfig::default())?;
+```
+
+キャッシュディレクトリの解決優先順位:
+
+1. `from_pretrained(Some(dir), ...)` の明示引数
+2. 環境変数 `ORONO_CACHE_DIR`
+3. OS 標準キャッシュ配下（`<os_cache>/orono-tiny/<revision>`）
+
 ## 制限事項（上流モデル仕様）
 
 - 日本語の活字文書向けです。手書き・くずし字・縁取り装飾文字・表の構造復元・数式の LaTeX 化は対象外です。
 - 図・表・数式の領域を誤って行として検出する場合があります。
+- ルビ（ふりがな）付きの縦書きページでは、本文行は保全される一方でルビ文字列が独立した細い縦書き行として検出される傾向があります（詳細は [評価レポート](docs/eval/2026-12-12-ppocrv6-comparison.md) 参照）。
 - 読み順の整序（XY-Cut / Koruri）は本クレートに含みません。
 
 ## ロードマップ

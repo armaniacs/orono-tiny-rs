@@ -27,12 +27,12 @@ Scenario: ダウンロード途中で改ざんまたは通信エラーが発生�
 
 ## 受け入れ基準
 
-- [ ] `feature = "download"` は既定オフであり、純 Rust の HTTP/TLS 実装（`ureq` + `rustls` 等、OpenSSL・`tokio` 非依存）を使用する
-- [ ] 取得先 URL は Hugging Face `Mori-kamiyama/orono-tiny` の **固定コミットハッシュ（revision）** にピン留めされている（`main` 浮動参照にしない）
-- [ ] 一時ファイル（例: `.part`）へストリーム書き込み → SHA-256 検証 → 同一ファイルシステム上でアトミックリネームの手順を守る
-- [ ] 検証失敗または通信失敗時は一時ファイルを削除し、壊れた最終ファイルを残さない
-- [ ] 既にキャッシュ内に 4 ファイルが揃っており SHA-256 が一致する場合はネットワークアクセスせずに即ロードする
-- [ ] キャッシュ先は引数 `Option<PathBuf>` および環境変数（例: `ORONO_CACHE_DIR`）で上書きでき、未指定時はプラットフォーム標準キャッシュ配下（`orono-tiny/<revision>/`）を使う
+- [x] `feature = "download"` は既定オフであり、純 Rust の HTTP/TLS 実装（`ureq` + `rustls`、OpenSSL・`tokio` 非依存）を使用する
+- [x] 取得先 URL は Hugging Face `Mori-kamiyama/orono-tiny` の **固定コミットハッシュ（`c099dc2d03286baaf9605e90c12b2843df8b488c`）** にピン留めされている（`main` 浮動参照にしない）
+- [x] 一時ファイル（`.part`）へストリーム書き込み → SHA-256 検証 → 同一ファイルシステム上でアトミックリネームの手順を守る
+- [x] 検証失敗または通信失敗時は一時ファイルを削除し、壊れた最終ファイルを残さない
+- [x] 既にキャッシュ内に 4 ファイルが揃っており SHA-256 が一致する場合はネットワークアクセスせずに即ロードする
+- [x] キャッシュ先は引数 `Option<PathBuf>` および環境変数（`ORONO_CACHE_DIR`）で上書きでき、未指定時はプラットフォーム標準キャッシュ配下（`orono-tiny/<revision>/`）を使う
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -89,10 +89,10 @@ grep -rn "download\|manifest\|from_dir" src/ Cargo.toml
 
 ## Definition of Done
 
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
-- [ ] `cargo check`（既定）でネットワーク依存がゼロであることを `cargo tree` で確認済み
-- [ ] `cargo fmt` / `cargo clippy --features download` / `cargo test --features download` が警告ゼロで通る
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] `cargo check`（既定）でネットワーク依存がゼロであることを `cargo tree` で確認済み
+- [x] `cargo fmt` / `cargo clippy --features download` / `cargo test --features download` が警告ゼロで通る
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み（`pbi/README.md`・`README.md` 更新）
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み（`pbi/README.md`・`README.md` 更新）

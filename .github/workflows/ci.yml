@@ -33,8 +33,11 @@ jobs:
       - name: Check --no-default-features
         run: cargo check --no-default-features
 
-      - name: Check --features download
-        run: cargo check --features download
+      - name: Lint and test --features download
+        run: |
+          cargo clippy --all-targets --features download -- -D warnings
+          cargo test --features download --lib download::
+          cargo test --features download --test download_flow
 
       - name: Check --features ort
         run: cargo check --features ort

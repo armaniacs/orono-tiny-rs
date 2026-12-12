@@ -8,6 +8,8 @@
 mod backend;
 mod config;
 mod detect;
+#[cfg(feature = "download")]
+mod download;
 mod error;
 mod loader;
 mod manifest;
@@ -29,12 +31,32 @@ use crate::loader::ModelBundle;
 pub use crate::types::{DetectedLine, ModelBytes, Orientation, RuntimeKind, TextLine};
 use crate::vocab::Vocab;
 
+/// Internal test-support helpers for offline loopback HTTP integration tests.
+#[cfg(feature = "download")]
+#[doc(hidden)]
+pub mod __download_test_support {
+    use std::path::Path;
+
+    use crate::error::OronoError;
+
+    pub fn ensure_assets_from_base_url(
+        cache_dir: &Path,
+        base_url: &str,
+        assets: &[(&str, &str)],
+    ) -> Result<(), OronoError> {
+        crate::download::ensure_assets_from_base_url(cache_dir, base_url, assets)
+    }
+
+    pub fn sha256_hex(bytes: &[u8]) -> String {
+        crate::manifest::sha256_hex(bytes)
+    }
+}
+
 /// Entry point for running Orono Tiny line detection and line recognition.
 pub struct OronoOcr {
     #[allow(dead_code)]
     backend: Box<dyn InferenceBackend>,
     config: OronoConfig,
-    /// Set once the runtime backends are wired to a loaded bundle (PBI-006).
     #[allow(dead_code)]
     vocab: Option<Vocab>,
 }
@@ -71,17 +93,20 @@ impl OronoOcr {
 
     /// Downloads (on first run) and caches the pinned Orono Tiny assets from Hugging Face,
     /// verifies SHA-256 digests, and initializes the OCR engine.
+    ///
+    /// Cache directory resolution order:
+    /// 1. Explicit `cache_dir` argument (`Some(dir)`)
+    /// 2. `ORONO_CACHE_DIR` environment variable (when set and non-empty)
+    /// 3. Platform standard cache directory (`<os_cache>/orono-tiny/<revision>`)
     #[cfg(feature = "download")]
     pub fn from_pretrained(
         cache_dir: Option<PathBuf>,
         config: OronoConfig,
     ) -> Result<Self, OronoError> {
         config.validate()?;
-        let _ = cache_dir;
         Self::ensure_runtime_compiled(config.runtime)?;
-        Err(OronoError::Download(
-            "Hugging Face downloader will be wired in PBI-007".to_string(),
-        ))
+        let dir = download::ensure_official_models(cache_dir)?;
+        Self::from_dir(dir, config)
     }
 
     /// Internal constructor for injecting an [`InferenceBackend`] implementation or test mock.

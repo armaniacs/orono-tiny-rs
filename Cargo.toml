@@ -26,8 +26,8 @@ default = ["tract"]
 tract = ["dep:tract-onnx"]
 # Optional ONNX Runtime native backend (`ort` with dynamic loading so offline/pure-Rust checks never download C++ binaries).
 ort = ["dep:ort"]
-# Optional Hugging Face model downloader using pure-Rust HTTP/TLS (wired in PBI-007).
-download = []
+# Optional Hugging Face model downloader using pure-Rust HTTP/TLS (`ureq` + `rustls`, no OpenSSL or tokio).
+download = ["dep:ureq"]
 
 [dependencies]
 image = { version = "0.25", default-features = false }
@@ -36,6 +36,7 @@ sha2 = "0.11"
 thiserror = "2"
 tract-onnx = { version = "0.23", optional = true }
 ort = { version = "2.0.0-rc.15", optional = true, default-features = false, features = ["std", "load-dynamic", "api-24"] }
+ureq = { version = "2.12", optional = true, default-features = false, features = ["tls"] }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
