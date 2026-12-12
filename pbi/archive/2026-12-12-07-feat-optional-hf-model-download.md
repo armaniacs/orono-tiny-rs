@@ -93,6 +93,6 @@ grep -rn "download\|manifest\|from_dir" src/ Cargo.toml
 - [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [x] `cargo check`（既定）でネットワーク依存がゼロであることを `cargo tree` で確認済み
 - [x] `cargo fmt` / `cargo clippy --features download` / `cargo test --features download` が警告ゼロで通る
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] リファクタリング完了（グリーン後）
 - [x] ドキュメント更新済み（`pbi/README.md`・`README.md` 更新）

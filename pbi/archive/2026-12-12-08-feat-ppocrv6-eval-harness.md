@@ -93,5 +93,5 @@ ls -la examples/
 - [x] `--release` での評価・PP-OCRv6 比較手順および合成 5 分類実測レポート（個人情報・本文なし）が作成済み（ローカル実スキャン対 PP-OCRv6 実行は `--baseline-json` で実施可能）
 - [x] 設計書の未確認事項（ルビ挙動）が実測結果で更新済み
 - [x] `cargo fmt` / `cargo clippy` / `cargo test` が警告ゼロで通る
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）

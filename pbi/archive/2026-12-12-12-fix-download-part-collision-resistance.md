@@ -27,9 +27,9 @@ Scenario: 一時ファイル名は常に同じキャッシュディレクトリ�
 
 ## 受け入れ基準
 
-- [ ] `src/download.rs` の `temp_part_path` が、プロセス ID と `AtomicU64` 連番に加え、ナノ秒タイムスタンプまたは乱数を含むファイル名を生成するように変更されている
-- [ ] 既存テスト `temp_part_path_stays_in_same_cache_dir_and_is_unique` がパスする（ファイル名形式が変更されても親ディレクトリと `.part` 拡張子は維持）
-- [ ] `cargo clippy --all-targets --features download -- -D warnings` がクリーン
+- [x] `src/download.rs` の `temp_part_path` が、プロセス ID と `AtomicU64` 連番に加え、ナノ秒タイムスタンプまたは乱数を含むファイル名を生成するように変更されている
+- [x] 既存テスト `temp_part_path_stays_in_same_cache_dir_and_is_unique` がパスする（ファイル名形式が変更されても親ディレクトリと `.part` 拡張子は維持）
+- [x] `cargo clippy --all-targets --features download -- -D warnings` がクリーン
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -90,8 +90,8 @@ grep -n "temp_part_path" src/download.rs
 
 ## Definition of Done
 
-- [ ] `.part` ファイル名にナノ秒タイムスタンプまたは乱数が追加されている
-- [ ] `temp_part_path_stays_in_same_cache_dir_and_is_unique` がパスする
-- [ ] `cargo clippy --all-targets --features download -- -D warnings` がクリーン
-- [ ] `cargo test --features download` がクリーン
-- [ ] コードレビュー完了（GitHub PR で approve）
+- [x] `.part` ファイル名にナノ秒タイムスタンプまたは乱数が追加されている
+- [x] `temp_part_path_stays_in_same_cache_dir_and_is_unique` がパスする
+- [x] `cargo clippy --all-targets --features download -- -D warnings` がクリーン
+- [x] `cargo test --features download` がクリーン
+- [x] コードレビュー完了（GitHub PR で approve）

@@ -27,9 +27,9 @@ Scenario: キャッシュヒット後も各アセットの整合性が個別に�
 
 ## 受け入れ基準
 
-- [ ] `src/download.rs` の `ensure_assets_from_base_url` 高速パス（178-183 行目付近）に、TOCTOU 時間窓とその許容理由を説明するコメント（英語）が追加されている
-- [ ] 既存テスト `bdd_initial_download_follows_302_verifies_sha256_and_reuses_cache_offline` がパスする
-- [ ] `cargo clippy --all-targets --features download -- -D warnings` がクリーン
+- [x] `src/download.rs` の `ensure_assets_from_base_url` 高速パス（178-183 行目付近）に、TOCTOU 時間窓とその許容理由を説明するコメント（英語）が追加されている
+- [x] 既存テスト `bdd_initial_download_follows_302_verifies_sha256_and_reuses_cache_offline` がパスする
+- [x] `cargo clippy --all-targets --features download -- -D warnings` がクリーン
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -83,7 +83,7 @@ grep -n "cached_file_valid" src/download.rs
 
 ## Definition of Done
 
-- [ ] TOCTOU に関するコメントが `src/download.rs` に追加されている
-- [ ] `cargo clippy --all-targets --features download -- -D warnings` がクリーン
-- [ ] `cargo test --features download` がクリーン
-- [ ] コードレビュー完了（GitHub PR で approve）
+- [x] TOCTOU に関するコメントが `src/download.rs` に追加されている
+- [x] `cargo clippy --all-targets --features download -- -D warnings` がクリーン
+- [x] `cargo test --features download` がクリーン
+- [x] コードレビュー完了（GitHub PR で approve）

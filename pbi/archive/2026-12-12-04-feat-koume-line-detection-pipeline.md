@@ -102,6 +102,6 @@ grep -rn "detect\|DetectedLine" src/
 - [x] 全 BDD シナリオが自動テストとして実装されパスする
 - [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [x] `cargo fmt` / `cargo clippy` / `cargo test` が警告ゼロで通る
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] リファクタリング完了（グリーン後）
 - [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）

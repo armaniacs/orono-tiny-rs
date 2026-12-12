@@ -27,9 +27,9 @@ Scenario: CTC デコードは frames ステップを超えない範囲で実行�
 
 ## 受け入れ基準
 
-- [ ] `src/recognize/mod.rs` の 74 行目付近、`steps.min(*frames)` の呼び出しに、なぜ `min(*frames)` を使うかを説明するコメント（英語）が追加されている
-- [ ] 既存テスト `mixed_lines_are_batched_per_orientation_and_returned_in_input_order` がパスする
-- [ ] `cargo clippy --all-targets -- -D warnings` がクリーン
+- [x] `src/recognize/mod.rs` の 74 行目付近、`steps.min(*frames)` の呼び出しに、なぜ `min(*frames)` を使うかを説明するコメント（英語）が追加されている
+- [x] 既存テスト `mixed_lines_are_batched_per_orientation_and_returned_in_input_order` がパスする
+- [x] `cargo clippy --all-targets -- -D warnings` がクリーン
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -82,7 +82,7 @@ grep -n "kibinago_output_steps" tests/runtime_spike.rs
 
 ## Definition of Done
 
-- [ ] `steps.min(*frames)` の意図コメントが `src/recognize/mod.rs` に追加されている
-- [ ] `cargo clippy --all-targets -- -D warnings` がクリーン
-- [ ] `cargo test` がクリーン
-- [ ] コードレビュー完了（GitHub PR で approve）
+- [x] `steps.min(*frames)` の意図コメントが `src/recognize/mod.rs` に追加されている
+- [x] `cargo clippy --all-targets -- -D warnings` がクリーン
+- [x] `cargo test` がクリーン
+- [x] コードレビュー完了（GitHub PR で approve）
