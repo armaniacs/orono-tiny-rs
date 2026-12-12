@@ -1,0 +1,358 @@
+//! Grayscale conversion and perspective rectification of detected lines for Kibinago.
+//!
+//! Numeric conventions follow `orono-ocr-web/src/ctc.mjs` (see NOTICE for the upstream and
+//! OpenCV attributions): 15-bit BT.601 grayscale, OpenCV-style `warpPerspective` with
+//! 5-bit bilinear fixed point, white (255) outside the source image, and `1 - pixel / 255`
+//! inversion so that white is `0.0` and black ink is `1.0`.
+
+use crate::backend::{KIBINAGO_FRAME_WIDTH, KIBINAGO_SHORT_SIDE};
+use crate::detect::round_half_even;
+use crate::types::Orientation;
+
+/// Longest rectified side accepted before a line is treated as unrecognizable.
+///
+/// Sub-pixel-wide quads would otherwise scale to an unbounded crop.
+const MAX_LONG_SIDE: usize = 16_384;
+
+const INTER_TAB: f64 = 32.0;
+
+/// Rectified, padded line crop ready for batching.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RectifiedLine {
+    /// Row-major `[dst_h, dst_w]` values in `[0.0, 1.0]`; vertical lines are
+    /// `[frames * 16, 64]`, horizontal lines are `[64, frames * 16]`.
+    pub data: Vec<f32>,
+    pub frames: usize,
+}
+
+/// `cv2.cvtColor(RGB2GRAY)` with 15-bit BT.601 coefficients on a tightly packed RGB8 buffer.
+pub(crate) fn to_gray(rgb: &[u8]) -> Vec<u8> {
+    rgb.as_chunks::<3>()
+        .0
+        .iter()
+        .map(|p| {
+            ((9798 * u32::from(p[0]) + 19235 * u32::from(p[1]) + 3735 * u32::from(p[2]) + 16384)
+                >> 15) as u8
+        })
+        .collect()
+}
+
+fn length(a: [f32; 2], b: [f32; 2]) -> f32 {
+    let x = b[0] - a[0];
+    let y = b[1] - a[1];
+    (x * x + y * y).sqrt()
+}
+
+fn solve(mut matrix: [[f64; 8]; 8], mut rhs: [f64; 8]) -> Option<[f64; 8]> {
+    for i in 0..8 {
+        let mut pivot = i;
+        for j in i + 1..8 {
+            if matrix[j][i].abs() > matrix[pivot][i].abs() {
+                pivot = j;
+            }
+        }
+        if matrix[pivot][i].abs() < f64::EPSILON * 100.0 {
+            return None;
+        }
+        matrix.swap(i, pivot);
+        rhs.swap(i, pivot);
+        let inverse = -1.0 / matrix[i][i];
+        for j in i + 1..8 {
+            let alpha = matrix[j][i] * inverse;
+            for k in i + 1..8 {
+                matrix[j][k] = alpha.mul_add(matrix[i][k], matrix[j][k]);
+            }
+            rhs[j] = alpha.mul_add(rhs[i], rhs[j]);
+        }
+    }
+    for i in (0..8).rev() {
+        for k in i + 1..8 {
+            rhs[i] = (-matrix[i][k]).mul_add(rhs[k], rhs[i]);
+        }
+        rhs[i] /= matrix[i][i];
+    }
+    Some(rhs)
+}
+
+/// Inverse homography `[ax, bx, cx, ay, by, cy, gx, gy, gz]` mapping the rectified crop
+/// back into source coordinates; all zeros when the quad is degenerate.
+fn projective_map(quad: &[[f32; 2]; 4], width: usize, height: usize) -> [f64; 9] {
+    let us = [0.0f32, (width - 1) as f32, (width - 1) as f32, 0.0];
+    let vs = [0.0f32, 0.0, (height - 1) as f32, (height - 1) as f32];
+    let mut matrix = [[0f64; 8]; 8];
+    let mut rhs = [0f64; 8];
+    for (i, &[x, y]) in quad.iter().enumerate() {
+        // OpenCV rounds these Point2f products to float32 before promoting to double.
+        matrix[i] = [
+            f64::from(x),
+            f64::from(y),
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            f64::from(-x * us[i]),
+            f64::from(-y * us[i]),
+        ];
+        matrix[i + 4] = [
+            0.0,
+            0.0,
+            0.0,
+            f64::from(x),
+            f64::from(y),
+            1.0,
+            f64::from(-x * vs[i]),
+            f64::from(-y * vs[i]),
+        ];
+        rhs[i] = f64::from(us[i]);
+        rhs[i + 4] = f64::from(vs[i]);
+    }
+    let Some([a, b, c, d, e, f0, g, h]) = solve(matrix, rhs) else {
+        return [0.0; 9];
+    };
+    let cofactors = [
+        (-f0).mul_add(h, e),
+        c.mul_add(h, -b),
+        b.mul_add(f0, -c * e),
+        f0.mul_add(g, -d),
+        (-c).mul_add(g, a),
+        c.mul_add(d, -a * f0),
+        d.mul_add(h, -e * g),
+        b.mul_add(g, -a * h),
+        a.mul_add(e, -b * d),
+    ];
+    let determinant = c.mul_add(cofactors[6], a.mul_add(cofactors[0], b * cofactors[3]));
+    let inverse_determinant = if determinant != 0.0 {
+        1.0 / determinant
+    } else {
+        0.0
+    };
+    cofactors.map(|v| v * inverse_determinant)
+}
+
+fn bilinear_fixed(gray: &[u8], width: usize, height: usize, sx: i64, sy: i64) -> u32 {
+    let fx = (sx & 31) as u32;
+    let fy = (sy & 31) as u32;
+    let x = sx >> 5;
+    let y = sy >> 5;
+    let read = |xx: i64, yy: i64| -> u32 {
+        if xx < 0 || xx >= width as i64 || yy < 0 || yy >= height as i64 {
+            255
+        } else {
+            u32::from(gray[yy as usize * width + xx as usize])
+        }
+    };
+    let dx = 32 - fx;
+    let dy = 32 - fy;
+    (read(x, y) * dx * dy
+        + read(x + 1, y) * fx * dy
+        + read(x, y + 1) * dx * fy
+        + read(x + 1, y + 1) * fx * fy
+        + 512)
+        >> 10
+}
+
+fn near_tie(v: f64) -> bool {
+    (v - v.floor() - 0.5).abs() < 1e-8
+}
+
+/// Warps and pads one grayscale crop to the recognizer's directional 16-pixel bucket.
+///
+/// Returns `None` when the quad would require a crop longer than [`MAX_LONG_SIDE`].
+pub(crate) fn rectify_line(
+    gray: &[u8],
+    width: usize,
+    height: usize,
+    quad: &[[f32; 2]; 4],
+    orientation: Orientation,
+) -> Option<RectifiedLine> {
+    let [a, b, c, d] = *quad;
+    let w = (length(a, b) + length(d, c)) / 2.0;
+    let h = (length(a, d) + length(b, c)) / 2.0;
+    let vertical = orientation == Orientation::Vertical;
+    let denominator = f64::from(if vertical { w } else { h }).max(1e-6);
+    let scale = (KIBINAGO_SHORT_SIDE as f64 / denominator) as f32;
+    let scaled = |v: f32| round_half_even(f64::from(v * scale));
+    let (cw_f, ch_f) = (scaled(w).max(2.0), scaled(h).max(2.0));
+    if !(cw_f.is_finite() && ch_f.is_finite())
+        || cw_f > MAX_LONG_SIDE as f64
+        || ch_f > MAX_LONG_SIDE as f64
+    {
+        return None;
+    }
+    let (cw, ch) = (cw_f as usize, ch_f as usize);
+    let frames = (if vertical { ch } else { cw }).div_ceil(KIBINAGO_FRAME_WIDTH);
+    let (dst_w, dst_h) = if vertical {
+        (KIBINAGO_SHORT_SIDE, frames * KIBINAGO_FRAME_WIDTH)
+    } else {
+        (frames * KIBINAGO_FRAME_WIDTH, KIBINAGO_SHORT_SIDE)
+    };
+    let mut data = vec![0f32; dst_h * dst_w];
+
+    let [ax, bx, cx, ay, by, cy, gx, gy, gz] = projective_map(quad, cw, ch);
+    // OpenCV's perspective warp computes a new origin per 1,024-pixel tile.
+    let tile_width = (1024 / ch.min(16)).min(cw);
+    let (x_limit, y_limit) = (cw.min(dst_w), ch.min(dst_h));
+    for y in 0..y_limit {
+        let yf = y as f64;
+        let mut origin = 0;
+        while origin < x_limit {
+            let of = origin as f64;
+            let base_x = ax.mul_add(of, bx * yf) + cx;
+            let base_y = ay.mul_add(of, by * yf) + cy;
+            let base_w = gx.mul_add(of, gy * yf) + gz;
+            let limit = tile_width.min(x_limit - origin);
+            for x in 0..limit {
+                let xf = x as f64;
+                let denominator = gx * xf + base_w;
+                let w_inv = if denominator != 0.0 {
+                    INTER_TAB / denominator
+                } else {
+                    0.0
+                };
+                let mut xx = (ax * xf + base_x) * w_inv;
+                let mut yy = (ay * xf + base_y) * w_inv;
+                if near_tie(xx) || near_tie(yy) {
+                    let w = gx.mul_add(xf, base_w);
+                    let factor = if w != 0.0 { INTER_TAB / w } else { 0.0 };
+                    xx = ax.mul_add(xf, base_x) * factor;
+                    yy = ay.mul_add(xf, base_y) * factor;
+                }
+                let pixel = bilinear_fixed(
+                    gray,
+                    width,
+                    height,
+                    round_half_even(xx) as i64,
+                    round_half_even(yy) as i64,
+                );
+                data[y * dst_w + origin + x] = 1.0 - pixel as f32 / 255.0;
+            }
+            origin += tile_width;
+        }
+    }
+    Some(RectifiedLine { data, frames })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> [[f32; 2]; 4] {
+        [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    }
+
+    #[test]
+    fn gray_uses_bt601_fixed_point_coefficients() {
+        assert_eq!(to_gray(&[0, 0, 0]), vec![0]);
+        assert_eq!(to_gray(&[255, 255, 255]), vec![255]);
+        assert_eq!(to_gray(&[255, 0, 0]), vec![76]);
+        assert_eq!(to_gray(&[0, 255, 0]), vec![150]);
+        assert_eq!(to_gray(&[0, 0, 255]), vec![29]);
+    }
+
+    #[test]
+    fn frames_round_the_long_side_up_to_sixteen_pixels() {
+        let gray = vec![255u8; 200 * 100];
+        for (long, frames) in [
+            (1.0, 1),
+            (2.0, 1),
+            (16.0, 1),
+            (17.0, 2),
+            (64.0, 4),
+            (65.0, 5),
+        ] {
+            let r = rectify_line(
+                &gray,
+                200,
+                100,
+                &rect(0.0, 0.0, long, 64.0),
+                Orientation::Horizontal,
+            )
+            .unwrap();
+            assert_eq!(r.frames, frames, "long side {long}");
+            assert_eq!(r.data.len(), 64 * frames * 16);
+            assert!(
+                r.data.iter().all(|v| *v == 0.0),
+                "white must normalize to 0.0"
+            );
+        }
+    }
+
+    #[test]
+    fn horizontal_crop_has_variable_width_and_zero_padding() {
+        let gray = vec![0u8; 100 * 100];
+        let r = rectify_line(
+            &gray,
+            100,
+            100,
+            &rect(0.0, 0.0, 40.0, 64.0),
+            Orientation::Horizontal,
+        )
+        .unwrap();
+        assert_eq!(r.frames, 3);
+        let dst_w = 48;
+        assert_eq!(
+            r.data[10 * dst_w + 10],
+            1.0,
+            "black ink inside the crop is 1.0"
+        );
+        assert_eq!(r.data[10 * dst_w + 45], 0.0, "padding past the crop is 0.0");
+    }
+
+    #[test]
+    fn vertical_crop_has_variable_height_and_zero_padding() {
+        let gray = vec![0u8; 100 * 100];
+        let r = rectify_line(
+            &gray,
+            100,
+            100,
+            &rect(0.0, 0.0, 64.0, 40.0),
+            Orientation::Vertical,
+        )
+        .unwrap();
+        assert_eq!(r.frames, 3);
+        assert_eq!(r.data.len(), 48 * 64);
+        assert_eq!(r.data[10 * 64 + 10], 1.0);
+        assert_eq!(r.data[45 * 64 + 10], 0.0);
+    }
+
+    #[test]
+    fn samples_outside_the_source_image_are_white() {
+        let gray = vec![0u8; 10 * 10];
+        let r = rectify_line(
+            &gray,
+            10,
+            10,
+            &rect(50.0, 50.0, 90.0, 114.0),
+            Orientation::Horizontal,
+        )
+        .unwrap();
+        assert!(r.data.iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn rotated_quad_is_rectified_upright() {
+        // A black horizontal bar rotated by 90 degrees must become a bar spanning the full
+        // rectified width at the same rows.
+        let mut gray = vec![255u8; 100 * 100];
+        for y in 10..90 {
+            for x in 40..60 {
+                gray[y * 100 + x] = 0;
+            }
+        }
+        // Quad corners walk the vertical bar so that the quad's long edge is vertical.
+        let quad = [[60.0, 10.0], [60.0, 90.0], [40.0, 90.0], [40.0, 10.0]];
+        let r = rectify_line(&gray, 100, 100, &quad, Orientation::Horizontal).unwrap();
+        let dst_w = r.frames * 16;
+        let dark = r.data.iter().filter(|v| **v > 0.5).count();
+        assert!(dark > 64 * 80 * 7 / 10, "dark={dark} of {}", 64 * dst_w);
+    }
+
+    #[test]
+    fn degenerate_and_sub_pixel_quads_do_not_panic() {
+        let gray = vec![255u8; 20 * 20];
+        let point = [[5.0, 5.0]; 4];
+        assert!(rectify_line(&gray, 20, 20, &point, Orientation::Vertical).is_some());
+        let hair = [[5.0, 0.0], [5.0001, 0.0], [5.0001, 19.0], [5.0, 19.0]];
+        assert!(rectify_line(&gray, 20, 20, &hair, Orientation::Vertical).is_none());
+    }
+}

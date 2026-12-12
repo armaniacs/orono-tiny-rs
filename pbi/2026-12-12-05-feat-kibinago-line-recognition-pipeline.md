@@ -27,12 +27,12 @@ Scenario: 全フレームが CTC blank の行や空の検出行一覧を安全�
 
 ## 受け入れ基準
 
-- [ ] BT.601 係数による RGB → グレースケール変換（上流 `ctc.mjs` と一致する 15-bit 固定小数点または等価式）を実装している
-- [ ] 回転 4 点 `quad` から短辺 `64px` への射影変換（ホモグラフィ求解＋バイリニア補間、画像外境界は白 `255`）を純 Rust で実装している
-- [ ] 長辺を 16 の倍数に切り上げて `frames = ceil(long_side / 16)` とし、白背景 `0.0` パディング＋反転正規化 `1.0 - pixel / 255.0` を実装している
-- [ ] 同一 `(orientation, frames)` の行を `config.max_batch_size`（既定 32）上限でバッチ化し、推論後に元の入力インデックス順へ復元して返す
-- [ ] CTC Greedy Decode が先頭 `min(T, frames)` ステップを対象に `argmax` → 連続重複圧縮 → index 0 除去を行い、採用非 blank フレームの数値安定 softmax 最大確率平均を `recognition_confidence` として返す
-- [ ] 出力語彙次元が 8,708 と一致しない場合は `OronoError::UnexpectedOutputShape` を返す
+- [x] BT.601 係数による RGB → グレースケール変換（上流 `ctc.mjs` と一致する 15-bit 固定小数点または等価式）を実装している
+- [x] 回転 4 点 `quad` から短辺 `64px` への射影変換（ホモグラフィ求解＋バイリニア補間、画像外境界は白 `255`）を純 Rust で実装している
+- [x] 長辺を 16 の倍数に切り上げて `frames = ceil(long_side / 16)` とし、白背景 `0.0` パディング＋反転正規化 `1.0 - pixel / 255.0` を実装している
+- [x] 同一 `(orientation, frames)` の行を `config.max_batch_size`（既定 32）上限でバッチ化し、推論後に元の入力インデックス順へ復元して返す
+- [x] CTC Greedy Decode が先頭 `min(T, frames)` ステップを対象に `argmax` → 連続重複圧縮 → index 0 除去を行い、採用非 blank フレームの数値安定 softmax 最大確率平均を `recognition_confidence` として返す
+- [x] 出力語彙次元が 8,708 と一致しない場合は `OronoError::UnexpectedOutputShape` を返す
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -94,9 +94,9 @@ grep -rn "recognize_detected\|TextLine\|Vocab" src/
 
 ## Definition of Done
 
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
-- [ ] `cargo fmt` / `cargo clippy` / `cargo test` が警告ゼロで通る
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] `cargo fmt` / `cargo clippy` / `cargo test` が警告ゼロで通る
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み（`pbi/README.md` ステータス更新）
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）

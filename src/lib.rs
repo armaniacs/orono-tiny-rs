@@ -11,6 +11,7 @@ mod detect;
 mod error;
 mod loader;
 mod manifest;
+mod recognize;
 mod types;
 mod vocab;
 
@@ -26,12 +27,16 @@ pub use crate::config::OronoConfig;
 pub use crate::error::OronoError;
 use crate::loader::ModelBundle;
 pub use crate::types::{DetectedLine, ModelBytes, Orientation, RuntimeKind, TextLine};
+use crate::vocab::Vocab;
 
 /// Entry point for running Orono Tiny line detection and line recognition.
 pub struct OronoOcr {
     #[allow(dead_code)]
     backend: Box<dyn InferenceBackend>,
     config: OronoConfig,
+    /// Set once the runtime backends are wired to a loaded bundle (PBI-006).
+    #[allow(dead_code)]
+    vocab: Option<Vocab>,
 }
 
 impl fmt::Debug for OronoOcr {
@@ -86,7 +91,18 @@ impl OronoOcr {
         config: OronoConfig,
     ) -> Result<Self, OronoError> {
         config.validate()?;
-        Ok(Self { backend, config })
+        Ok(Self {
+            backend,
+            config,
+            vocab: None,
+        })
+    }
+
+    /// Attaches the CTC vocabulary used by [`OronoOcr::recognize_detected`].
+    #[allow(dead_code)]
+    pub(crate) fn with_vocab(mut self, vocab: Vocab) -> Self {
+        self.vocab = Some(vocab);
+        self
     }
 
     fn from_loaded_bundle(bundle: ModelBundle, config: OronoConfig) -> Result<Self, OronoError> {
@@ -127,10 +143,10 @@ impl OronoOcr {
         if lines.is_empty() {
             return Ok(Vec::new());
         }
-        let _ = (&mut self.backend, image);
-        Err(OronoError::Inference(
-            "Kibinago recognition pipeline will be wired in PBI-005 and PBI-006".to_string(),
-        ))
+        let vocab = self.vocab.as_ref().ok_or_else(|| {
+            OronoError::Inference("recognition vocabulary is not loaded".to_string())
+        })?;
+        recognize::recognize_lines(self.backend.as_mut(), vocab, image, lines, &self.config)
     }
 
     fn ensure_runtime_compiled(runtime: RuntimeKind) -> Result<(), OronoError> {
