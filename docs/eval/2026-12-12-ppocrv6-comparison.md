@@ -60,12 +60,16 @@ cargo run --release --features ort --example eval_bench -- \
 
 ```json
 {
+  "engine_name": "PP-OCRv6 (pdfukei / pure-onnx-ocr)",
   "name": "PP-OCRv6 (pdfukei / pure-onnx-ocr)",
   "vertical_cer": 0.2500,
   "horizontal_cer": 0.0200,
+  "median_ms": 1800.0,
   "median_ms_per_page": 1800.0
 }
 ```
+
+> 実装注: `eval_bench` のローダ（`examples/eval_bench/metrics.rs::load_baseline_json`）が読むキーは `engine_name`・`vertical_cer`・`horizontal_cer`・`median_ms` である。旧例の `name`・`median_ms_per_page` のみだと速度判定が無警告で `PENDING` になるため、両表記を併記する。
 
 4. **合格基準の自動判定**: `--baseline-json` を渡すと設計書セクション 7.2 の Pass/Fail 判定表が自動出力され、既定の `--redact-text` により個別本文は一切レポートへ書き出されない。
 
@@ -162,3 +166,20 @@ cargo run --release --example eval_bench -- \
 | 層 2: 縦書き精度 | 対 PP-OCRv6（`pdfukei`）全文 CER | PP-OCRv6 より改善（CER 低下） | `orono-tiny` 合成縦書き単段 0.84%・二段組 0.34%。本リポジトリ環境に PP-OCRv6 実行バイナリと私物実スキャンが存在しないため、ローカル環境で `--baseline-json` を指定して最終比較する | **PENDING (ローカル PP-OCRv6 比較待ち)** |
 | 層 2: 横書き精度 | 対 PP-OCRv6（`pdfukei`）全文 CER | 悪化 `<= +1.0pt` 以内 | `orono-tiny` 合成横書き 0.00%。ローカル PP-OCRv6 ベースライン比較待ち | **PENDING (ローカル PP-OCRv6 比較待ち)** |
 | 層 2: CPU 速度 | 対 PP-OCRv6（`pdfukei`）中央値 ms/page | PP-OCRv6 同等以上（目標 1.5〜2 倍） | `orono-tiny`（Apple M1 `--release`）: `tract` 2356.2 ms/page、`ort` (4T) 675.6 ms/page。ローカル PP-OCRv6 同条件計測との対比待ち | **PENDING (ローカル PP-OCRv6 比較待ち)** |
+
+---
+
+## 5. 実スキャン追補（私物スキャン PDF、GT なし、2026-12-12 実施）
+
+- 対象: 見開き混在の国語スキャン PDF 9 頁（`pdfukei` 既定分割で 16 単頁：`split` 7 見開き→14 頁＋`keep` 2 頁、RTL）。`eval_bench` 入力は pymupdf で 184dpi 相当（pdfukei ラスタライズと同倍率 2.56x）に描画し、分割頁は中央で左右半分に切断（RTL：右半分→左半分の順）して `eval-local/real-scans/kokugo/page_01..16.png` に配置（`.gitignore` 対象、本文の転記 GT は作成していない）。
+- ベースライン: `pdfukei 0.9.3 --ocr --ocr-model medium --dry-run --format json`（既定分割）で warmup 1＋本計測 3 回 → `eval-local/ppocrv6_baseline_kokugo.json`（`median_ms` のみ、`vertical_cer`/`horizontal_cer` は `null` のため精度判定は PENDING のまま）。
+- `orono-tiny` 側: `cargo run --release --example eval_bench -- --dataset-dir eval-local/real-scans/kokugo --runtime tract --warmup 1 --runs 3 --baseline-json eval-local/ppocrv6_baseline_kokugo.json` → `eval-local/kokugo_report_tract.{json,md}`（既定 `--redact-text`）。
+
+| 項目 | `orono-tiny` (`tract`) | PP-OCRv6 (`medium` 実測) | 判定 |
+|---|---|---|---|
+| 速度中央値 | 2156.3 ms/page（p95 2862.8 ms、検出 1275.6 ms＋認識 850.4 ms、初回ロード 739.2 ms） | 3216.0 ms/page（CLI wall/16 の中央値、ラスタライズ＋モデルロード償却込み） | **PASS (1.49x)**（計測定義が異なる点に注意） |
+| 検出総行数 | 290 行（16 頁） | 360 行（16 頁） | 参考値（GT なしでは過不足判定不可） |
+| 縦書き/横書き精度 | CER は GT なしのため N/A | 同左 | **PENDING (GT 転記待ち)** |
+
+- エンジン間乖離（GT ではなく相対乖離 `2*lev/(lenA+lenB)`、本文は非出力・数値のみ）: 16 頁平均 22.3%。頁 `page_07`〜`page_14`（本文頁）は 3.1〜13.0% と概ね一致し、文字数もほぼ同等（例: `page_07` orono 599 ch vs PP-OCRv6 592 ch）。乖離が大きいのは疎な頁（`page_06` 45.3%・約27 ch、`page_15` 73.7%・約30〜50 ch、解答用紙グリッド `page_16` 78.9%・約80〜110 ch、両エンジンとも断片化）と同行数頁の認識差（`page_01` 42.1%、31 行/31 行・約290 ch）であり、真の優劣は GT 転記後の CER 比較が必要。
+- 注意: 合成代理比較（§2／旧 §4 機器値）で観測した「全文 CER への読み順整序の影響」は実スキャンでも同様に成立し得る。GT 転記後は §1.3.1 の共通読み順整序を通した全文比較（または行対応 CER）で再判定すること。

@@ -1,8 +1,8 @@
 # orono-tiny-rs
 
-日本語の縦書き・横書き混在文書向け軽量 OCR モデル群「[Orono Tiny](https://huggingface.co/Mori-kamiyama/orono-tiny)」の独立 Rust クレート実装（`orono-tiny` v0.1.0）です。
+日本語の縦書き・横書き混在文書向け軽量 OCR モデル群「[Orono Tiny](https://huggingface.co/Mori-kamiyama/orono-tiny)」の独立 Rust クレート実装（`orono-tiny` v0.1.1）です。
 
-> 現在のステータス: **v0.1.0 準備完了（全 PBI-001〜009 完了）**。設計の詳細は [設計書](docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md)、変更履歴は [CHANGELOG.md](CHANGELOG.md)、`pdfukei` 連携手順は [docs/pdfukei-integration.md](docs/pdfukei-integration.md) を参照してください。
+> 現在のステータス: **v0.1.1（全 PBI-001〜009 完了＋評価ドキュメント追補）**。設計の詳細は [設計書](docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md)、変更履歴は [CHANGELOG.md](CHANGELOG.md)、`pdfukei` 連携手順は [docs/pdfukei-integration.md](docs/pdfukei-integration.md) を参照してください。
 
 ## 特徴
 
