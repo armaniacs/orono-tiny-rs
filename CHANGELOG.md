@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-12
+
+### Fixed
+
+- **Eval doc baseline JSON keys**: `docs/eval/2026-12-12-ppocrv6-comparison.md` §1.3 example now includes the keys actually read by `load_baseline_json` (`engine_name`, `median_ms`) alongside the legacy spellings (`name`, `median_ms_per_page`). With only the legacy keys, the CPU-speed verdict silently stayed `PENDING`.
+
+### Added
+
+- **Real-scan supplement (numbers only)**: `docs/eval/2026-12-12-ppocrv6-comparison.md` §5 records a private-scan comparison (9-page Japanese scan PDF split into 16 single pages, no ground-truth transcription): `tract` median 2156.3 ms/page vs PP-OCRv6 (`medium`) 3216.0 ms/page (**PASS**, 1.49x with differing timing definitions noted), accuracy verdicts **PENDING** awaiting GT transcription. No image or text content is recorded; all local artifacts remain under gitignored `eval-local/`.
+
 ## [0.1.0] - 2026-12-12
 
 ### Added

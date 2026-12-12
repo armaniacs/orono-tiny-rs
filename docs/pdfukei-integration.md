@@ -13,7 +13,7 @@
 ```toml
 # pdfukei/Cargo.toml（例）
 [dependencies]
-orono-tiny = { git = "https://github.com/armaniacs/orono-tiny-rs", tag = "v0.1.0", optional = true }
+orono-tiny = { git = "https://github.com/armaniacs/orono-tiny-rs", tag = "v0.1.1", optional = true }
 
 [features]
 # 純 Rust の tract バックエンドのみを有効化（既定オフ）
