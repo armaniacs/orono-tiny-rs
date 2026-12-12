@@ -41,6 +41,7 @@ mod download;
 mod error;
 mod loader;
 mod manifest;
+mod parallel;
 mod recognize;
 mod types;
 mod vocab;

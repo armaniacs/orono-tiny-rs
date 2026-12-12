@@ -18,11 +18,12 @@ use tract_onnx::prelude::*;
 
 use crate::backend::{
     require_output_names, validate_kibinago_logits_shape, validate_koume_text_logits_shape,
-    InferenceBackend, KIBINAGO_FRAME_WIDTH, KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE,
+    InferenceBackend, RecognizerBatch, KIBINAGO_FRAME_WIDTH, KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE,
     MAX_PLAN_CACHE_ENTRIES,
 };
 use crate::error::OronoError;
 use crate::loader::ModelBundle;
+use crate::parallel::{default_worker_count, map_ordered};
 use crate::types::Orientation;
 
 /// Koume detector output kept for the OCR pipeline.
@@ -135,6 +136,21 @@ impl TractBackend {
         self.plans.insert(key, plan);
         Ok(())
     }
+
+    fn cached_recognizer_plan(
+        &mut self,
+        vertical: bool,
+        batch: usize,
+        frames: usize,
+    ) -> Option<SharedPlan> {
+        let key = PlanKey {
+            vertical,
+            batch,
+            frames,
+        };
+        let _ = self.concretized_plan(vertical, batch, frames);
+        self.plans.get(&key).cloned()
+    }
 }
 
 impl InferenceBackend for TractBackend {
@@ -179,59 +195,114 @@ impl InferenceBackend for TractBackend {
         x: &[f32],
     ) -> Result<(usize, Vec<f32>), OronoError> {
         let vertical = orientation == Orientation::Vertical;
-        if batch == 0 {
-            return Err(OronoError::Inference(
-                "recognizer batch must be at least 1".to_string(),
-            ));
-        }
-        if frames == 0 {
-            return Err(OronoError::Inference(
-                "recognizer frames must be at least 1".to_string(),
-            ));
-        }
-        let length = frames * KIBINAGO_FRAME_WIDTH;
-        let per_item = length * KIBINAGO_SHORT_SIDE;
-        if x.len() != batch * per_item {
-            return Err(OronoError::Inference(format!(
-                "unexpected recognizer input length: expected {}, got {}",
-                batch * per_item,
-                x.len()
-            )));
-        }
-        let shape4 = if vertical {
-            (batch, 1, length, KIBINAGO_SHORT_SIDE)
+        let plan = if valid_recognizer_input(batch, frames, x.len()) {
+            self.cached_recognizer_plan(vertical, batch, frames)
         } else {
-            (batch, 1, KIBINAGO_SHORT_SIDE, length)
+            None
         };
-        let build_tensor = || {
-            tract_ndarray::Array4::from_shape_vec(shape4, x.to_vec())
-                .map(|array| array.into_tensor())
-                .map_err(|err| OronoError::Inference(format!("invalid recognizer input: {err}")))
-        };
+        let fallback = self.recognizer_fallback[orientation_index(vertical)].clone();
+        run_recognizer_with_plans(plan, fallback, orientation, batch, frames, x)
+    }
 
-        // Prefer the concretized bucket plan; fall back to the native-symbolic
-        // single plan when concretization fails for an unusual shape.
-        let key = PlanKey {
-            vertical,
-            batch,
-            frames,
-        };
-        let _ = self.concretized_plan(vertical, batch, frames);
-        if let Some(plan) = self.plans.get(&key) {
-            let tensor = build_tensor()?;
-            if let Ok(outputs) = plan.run(tvec!(tensor.into())) {
-                if let Ok(decoded) = decode_logits(&outputs, batch, length) {
-                    return Ok(decoded);
-                }
+    fn recognizer_parallelism(&self) -> usize {
+        default_worker_count()
+    }
+
+    fn run_recognizer_batches(
+        &mut self,
+        batches: Vec<RecognizerBatch>,
+    ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
+        let prepared: Vec<(Option<SharedPlan>, SharedPlan)> = batches
+            .iter()
+            .map(|request| {
+                let vertical = request.orientation == Orientation::Vertical;
+                let plan =
+                    if valid_recognizer_input(request.batch, request.frames, request.input.len()) {
+                        self.cached_recognizer_plan(vertical, request.batch, request.frames)
+                    } else {
+                        None
+                    };
+                (
+                    plan,
+                    self.recognizer_fallback[orientation_index(vertical)].clone(),
+                )
+            })
+            .collect();
+        let jobs: Vec<_> = batches.into_iter().zip(prepared).collect();
+        let workers = self.recognizer_parallelism();
+
+        map_ordered(&jobs, workers, |(request, (plan, fallback))| {
+            run_recognizer_with_plans(
+                plan.clone(),
+                fallback.clone(),
+                request.orientation,
+                request.batch,
+                request.frames,
+                &request.input,
+            )
+        })
+    }
+}
+
+fn valid_recognizer_input(batch: usize, frames: usize, input_len: usize) -> bool {
+    batch > 0
+        && frames > 0
+        && input_len == batch * frames * KIBINAGO_FRAME_WIDTH * KIBINAGO_SHORT_SIDE
+}
+
+fn run_recognizer_with_plans(
+    plan: Option<SharedPlan>,
+    fallback: SharedPlan,
+    orientation: Orientation,
+    batch: usize,
+    frames: usize,
+    x: &[f32],
+) -> Result<(usize, Vec<f32>), OronoError> {
+    if batch == 0 {
+        return Err(OronoError::Inference(
+            "recognizer batch must be at least 1".to_string(),
+        ));
+    }
+    if frames == 0 {
+        return Err(OronoError::Inference(
+            "recognizer frames must be at least 1".to_string(),
+        ));
+    }
+    let length = frames * KIBINAGO_FRAME_WIDTH;
+    let per_item = length * KIBINAGO_SHORT_SIDE;
+    if x.len() != batch * per_item {
+        return Err(OronoError::Inference(format!(
+            "unexpected recognizer input length: expected {}, got {}",
+            batch * per_item,
+            x.len()
+        )));
+    }
+    let shape4 = if orientation == Orientation::Vertical {
+        (batch, 1, length, KIBINAGO_SHORT_SIDE)
+    } else {
+        (batch, 1, KIBINAGO_SHORT_SIDE, length)
+    };
+    let build_tensor = || {
+        tract_ndarray::Array4::from_shape_vec(shape4, x.to_vec())
+            .map(|array| array.into_tensor())
+            .map_err(|err| OronoError::Inference(format!("invalid recognizer input: {err}")))
+    };
+
+    // Prefer the concretized bucket plan; fall back to the native-symbolic
+    // single plan when concretization fails for an unusual shape.
+    if let Some(plan) = plan {
+        let tensor = build_tensor()?;
+        if let Ok(outputs) = plan.run(tvec!(tensor.into())) {
+            if let Ok(decoded) = decode_logits(&outputs, batch, length) {
+                return Ok(decoded);
             }
         }
-        let tensor = build_tensor()?;
-        let fallback = &self.recognizer_fallback[orientation_index(vertical)];
-        let outputs = fallback
-            .run(tvec!(tensor.into()))
-            .map_err(|err| OronoError::Inference(format!("kibinago inference failed: {err:?}")))?;
-        decode_logits(&outputs, batch, length)
     }
+    let tensor = build_tensor()?;
+    let outputs = fallback
+        .run(tvec!(tensor.into()))
+        .map_err(|err| OronoError::Inference(format!("kibinago inference failed: {err:?}")))?;
+    decode_logits(&outputs, batch, length)
 }
 
 fn orientation_index(vertical: bool) -> usize {

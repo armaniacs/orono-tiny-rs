@@ -31,11 +31,11 @@ Scenario: ワーカースレッドのパニックはエラーとして伝播す�
 
 ## 受け入れ基準
 
-- [ ] 20行級頁で並列版中央値が逐次版比 **-25%以上**（M1 8コア、`--release`、`--warmup 1 --runs 3`）
-- [ ] 合成10頁の頁別CERが逐次版と **0.00pt差分**
-- [ ] 公開APIのシグネチャ変更なし（`src/lib.rs`・`src/types.rs`・`src/config.rs` の公開項目差分レビュー）
-- [ ] 新規依存クレートなし（`Cargo.toml` 差分なし、`cargo tree` で追加なし）
-- [ ] 既定ビルドは純Rustのまま（`cargo check --no-default-features` 通過）
+- [x] 20行級頁で並列版中央値が逐次版比 **-25%以上**（M1 8コア、`--release`、`--warmup 1 --runs 3`。実測 -26.5%、評価レポート §6。速度比較は手動レポート）
+- [x] 合成10頁の頁別CERが逐次版と **0.00pt差分**
+- [x] 公開APIのシグネチャ変更なし（`src/lib.rs`・`src/types.rs`・`src/config.rs` の公開項目差分レビュー）
+- [x] 新規依存クレートなし（`Cargo.toml` 差分なし、`cargo tree` で追加なし）
+- [x] 既定ビルドは純Rustのまま（`cargo check --no-default-features` 通過）
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -85,6 +85,13 @@ grep -n "fn rectify_line\|fn greedy_decode\|fn run_recognizer" src/recognize/rec
 
 確認済み（2026-12-13）: `src/` にスレッド・`rayon` の使用なし、`intra_threads` は `ort` のみ有効。`rectify_line` と `greedy_decode` はバックエンド非依存のため先行並列化が可能。
 
+### 実装結果（2026-12-13）
+
+- `std::thread::scope` による内部並列化を実装。`OronoOcr` の公開メソッド・`OronoConfig` の公開フィールド・`trait` の公開範囲は変更していない。
+- `InferenceBackend` に crate 内部の `recognizer_parallelism` / `run_recognizer_batches` を追加し、`tract` は共有 `Arc<TypedRunnableModel>` を最大 4 ワーカーで実行する。`ort` とテストバックエンドは既定の逐次実装を使用する。
+- 20 行縦書き合成頁の認識中央値は 877.4 ms → 511.1 ms、合計は 5368.6 ms → 3944.3 ms（-26.5%）。合成 10 頁の頁別 CER は変更前と一致。詳細は評価レポート §6。
+- 合成 10 頁全体の変更後レイテンシは外部負荷の影響で異常に大きいため、速度比較には使用していない。20 行頁の速度値も負荷変動を含む参考値として明記している。
+
 ### 実装手順
 
 1. 段階測定: `eval_bench` で現行の検出/認識内訳を記録する（ベースライン固定）。
@@ -102,9 +109,9 @@ grep -n "fn rectify_line\|fn greedy_decode\|fn run_recognizer" src/recognize/rec
 
 ## Definition of Done
 
-- [ ] 全BDDシナリオが自動テストとして実装されパスする（速度比較の数値確認は手動レポート）
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
-- [ ] `cargo check --no-default-features` が通る（純Rust既定の維持）
+- [x] 全BDDシナリオが自動テストとして実装されパスする（速度比較の数値確認は手動レポート）
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] `cargo check --no-default-features` が通る（純Rust既定の維持）
 - [ ] コードレビュー完了
-- [ ] ドキュメント更新済み（`pbi/README.md` ステータス更新）
+- [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）

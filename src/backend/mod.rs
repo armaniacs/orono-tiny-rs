@@ -83,6 +83,17 @@ pub(crate) const MAX_PLAN_CACHE_ENTRIES: usize = 16;
 /// Representative recognizer frame counts exercised by [`crate::OronoOcr::warmup`].
 pub(crate) const WARMUP_FRAMES: [usize; 2] = [8, 32];
 
+/// One prepared recognizer inference call.
+///
+/// The request owns its packed input so runtime backends may execute independent
+/// calls on scoped worker threads without borrowing temporary buffers.
+pub(crate) struct RecognizerBatch {
+    pub orientation: Orientation,
+    pub batch: usize,
+    pub frames: usize,
+    pub input: Vec<f32>,
+}
+
 /// Checks that a loaded ONNX model exposes every required output name.
 ///
 /// Catches wiring mistakes early (for example, passing recognizer bytes as the
@@ -170,6 +181,41 @@ pub(crate) trait InferenceBackend: Send {
         frames: usize,
         x: &[f32],
     ) -> Result<(usize, Vec<f32>), OronoError>;
+
+    /// Maximum number of independent recognizer batches this backend can run
+    /// concurrently. Backends that do not provide safe concurrent inference
+    /// retain the serial default.
+    fn recognizer_parallelism(&self) -> usize {
+        1
+    }
+
+    /// Runs independent recognizer requests, returning results in request order.
+    ///
+    /// The default implementation is serial. Backends with immutable,
+    /// thread-safe execution plans may override this method.
+    fn run_recognizer_batches(
+        &mut self,
+        batches: Vec<RecognizerBatch>,
+    ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
+        batches
+            .into_iter()
+            .map(|request| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.run_recognizer(
+                        request.orientation,
+                        request.batch,
+                        request.frames,
+                        &request.input,
+                    )
+                }))
+                .unwrap_or_else(|_| {
+                    Err(OronoError::Inference(
+                        "parallel worker panicked".to_string(),
+                    ))
+                })
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
