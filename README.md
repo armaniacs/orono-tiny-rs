@@ -2,7 +2,7 @@
 
 日本語の縦書き・横書き混在文書向け軽量 OCR モデル群「[Orono Tiny](https://huggingface.co/Mori-kamiyama/orono-tiny)」の独立 Rust クレート実装（設計・開発中）。
 
-> 現在のステータス: **設計確定・Phase 0 スパイク準備中**。設計の詳細は [設計書](docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md) を、実装計画は [pbi/README.md](pbi/README.md) を参照してください。
+> 現在のステータス: **E2E OCR 実行可能（PBI-006 まで完了）**。実モデルを配置すれば `OronoOcr::recognize` で縦横混在ページの検出・認識が動作します。設計の詳細は [設計書](docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md) を、実装計画は [pbi/README.md](pbi/README.md) を参照してください。
 
 ## 特徴
 
@@ -34,7 +34,12 @@ for line in lines {
 }
 ```
 
-検出と認識を分けて呼び出す 2 段階 API（`detect` / `recognize_detected`）も提供する予定です。
+検出と認識を分けて呼び出す 2 段階 API（`detect` / `recognize_detected`）も提供します。
+
+## 推論ランタイム
+
+- 既定（`default = ["tract"]`）: 純 Rust の `tract-onnx` バックエンド。C/C++ 依存なしでビルド・実行できます。
+- 任意（`--features ort`）: ネイティブ ONNX Runtime バックエンド。実行時に `ORT_DYLIB_PATH` で `libonnxruntime` を指す必要があり、未設定・不適合の場合はパニックせず `OronoError::BackendInit` を返します。`OronoConfig { runtime: RuntimeKind::Ort, intra_threads: Some(n), .. }` で選択します。
 
 ## モデルの入手と検証
 

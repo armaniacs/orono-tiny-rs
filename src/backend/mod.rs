@@ -1,12 +1,16 @@
 use crate::error::OronoError;
-use crate::types::Orientation;
+use crate::loader::ModelBundle;
+use crate::types::{Orientation, RuntimeKind};
 
-// Runtime crate dependencies are validated in Phase 0 spike (PBI-002) and wired into
-// concrete `InferenceBackend` implementations in PBI-006.
 #[cfg(feature = "ort")]
-use ort as _;
+mod ort;
 #[cfg(feature = "tract")]
-use tract_onnx as _;
+mod tract;
+
+#[cfg(feature = "ort")]
+pub(crate) use ort::OrtBackend;
+#[cfg(feature = "tract")]
+pub(crate) use tract::TractBackend;
 
 /// Fixed square input resolution for `koume_int8_light.onnx`.
 #[allow(dead_code)]
@@ -67,6 +71,74 @@ pub(crate) fn validate_kibinago_logits_shape(
         Err(OronoError::Inference(format!(
             "unexpected kibinago logits shape: expected {expected:?}, got {shape:?}"
         )))
+    }
+}
+
+/// Maximum number of concretized recognizer plans kept per backend instance.
+///
+/// Bounds the `(orientation, batch, frames)` plan cache so long-running processes
+/// cannot grow memory without limit; the least-recently-inserted entry is evicted.
+#[cfg(feature = "tract")]
+pub(crate) const MAX_PLAN_CACHE_ENTRIES: usize = 16;
+/// Representative recognizer frame counts exercised by [`crate::OronoOcr::warmup`].
+pub(crate) const WARMUP_FRAMES: [usize; 2] = [8, 32];
+
+/// Checks that a loaded ONNX model exposes every required output name.
+///
+/// Catches wiring mistakes early (for example, passing recognizer bytes as the
+/// detector) before any inference runs.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) fn require_output_names(
+    model: &str,
+    available: &[String],
+    required: &[&str],
+) -> Result<(), OronoError> {
+    for name in required {
+        if !available.iter().any(|entry| entry == name) {
+            return Err(OronoError::BackendInit(format!(
+                "{model} is missing required output {name:?} \
+                 (available outputs: {available:?})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Builds the configured [`InferenceBackend`] from an already verified bundle.
+///
+/// Returns [`OronoError::UnsupportedRuntime`] when the requested runtime was not
+/// compiled into this build, and [`OronoError::BackendInit`] when the model bytes
+/// fail to parse, miss required inputs/outputs, or cannot be optimized.
+pub(crate) fn create_backend(
+    runtime: RuntimeKind,
+    bundle: &ModelBundle,
+    intra_threads: Option<usize>,
+) -> Result<Box<dyn InferenceBackend>, OronoError> {
+    match runtime {
+        RuntimeKind::Tract => {
+            #[cfg(feature = "tract")]
+            {
+                TractBackend::from_bundle(bundle)
+                    .map(|backend| Box::new(backend) as Box<dyn InferenceBackend>)
+            }
+            #[cfg(not(feature = "tract"))]
+            {
+                let _ = bundle;
+                Err(OronoError::UnsupportedRuntime(RuntimeKind::Tract))
+            }
+        }
+        RuntimeKind::Ort => {
+            #[cfg(feature = "ort")]
+            {
+                OrtBackend::from_bundle(bundle, intra_threads)
+                    .map(|backend| Box::new(backend) as Box<dyn InferenceBackend>)
+            }
+            #[cfg(not(feature = "ort"))]
+            {
+                let _ = (bundle, intra_threads);
+                Err(OronoError::UnsupportedRuntime(RuntimeKind::Ort))
+            }
+        }
     }
 }
 
@@ -135,5 +207,28 @@ mod tests {
         assert!(validate_kibinago_logits_shape(&[2, 8, 8707], 2, 128).is_err());
         assert!(validate_kibinago_logits_shape(&[2, 7, 8708], 2, 128).is_err());
         assert!(validate_kibinago_logits_shape(&[1, 8, 8708], 2, 128).is_err());
+    }
+
+    #[cfg(any(feature = "tract", feature = "ort"))]
+    #[test]
+    fn require_output_names_accepts_contract_and_reports_missing_output() {
+        let available = vec![
+            "lem".to_string(),
+            "page_tokens".to_string(),
+            "text_logits".to_string(),
+            "image_logits".to_string(),
+        ];
+        assert!(require_output_names("koume", &available, &["text_logits"]).is_ok());
+        assert!(require_output_names("koume", &available, &["lem", "page_tokens"]).is_ok());
+
+        let err =
+            require_output_names("koume", &["logits".to_string()], &["text_logits"]).unwrap_err();
+        match err {
+            OronoError::BackendInit(message) => {
+                assert!(message.contains("koume"));
+                assert!(message.contains("text_logits"));
+            }
+            other => panic!("expected BackendInit, got {other:?}"),
+        }
     }
 }

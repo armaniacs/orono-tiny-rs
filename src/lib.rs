@@ -22,7 +22,7 @@ use std::path::PathBuf;
 
 use image::DynamicImage;
 
-use crate::backend::InferenceBackend;
+use crate::backend::{create_backend, InferenceBackend, WARMUP_FRAMES};
 pub use crate::config::OronoConfig;
 pub use crate::error::OronoError;
 use crate::loader::ModelBundle;
@@ -106,10 +106,12 @@ impl OronoOcr {
     }
 
     fn from_loaded_bundle(bundle: ModelBundle, config: OronoConfig) -> Result<Self, OronoError> {
-        let _ = (bundle, config);
-        Err(OronoError::BackendInit(
-            "runtime backends will be wired in PBI-006".to_string(),
-        ))
+        let backend = create_backend(config.runtime, &bundle, config.intra_threads)?;
+        Ok(Self {
+            backend,
+            config,
+            vocab: Some(bundle.vocab),
+        })
     }
 
     /// Returns the active engine configuration.
@@ -118,8 +120,25 @@ impl OronoOcr {
     }
 
     /// Warms up the detector and representative recognizer shapes.
+    ///
+    /// Runs the detector once on a blank page and each recognizer orientation on
+    /// small and large frame buckets so the first real [`OronoOcr::recognize`]
+    /// call does not pay model-optimization or plan-concretization latency.
     pub fn warmup(&mut self) -> Result<(), OronoError> {
-        let _ = &mut self.backend;
+        use crate::backend::{KIBINAGO_FRAME_WIDTH, KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE};
+
+        let size = KOUME_INPUT_SIZE;
+        let blank = vec![0.0f32; 3 * size * size];
+        let valid = vec![true; size * size];
+        self.backend.run_detector(&blank, &valid)?;
+
+        for orientation in [Orientation::Vertical, Orientation::Horizontal] {
+            for frames in WARMUP_FRAMES {
+                let packed = vec![0.0f32; frames * KIBINAGO_FRAME_WIDTH * KIBINAGO_SHORT_SIDE];
+                self.backend
+                    .run_recognizer(orientation, 1, frames, &packed)?;
+            }
+        }
         Ok(())
     }
 
@@ -178,6 +197,8 @@ impl OronoOcr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::VOCAB_SIZE;
+    use crate::vocab::Vocab;
 
     struct MockBackend {
         fail_detector: bool,
@@ -243,6 +264,86 @@ mod tests {
         let err = backend.run_detector(&[], &[]).unwrap_err();
         assert!(matches!(err, OronoError::Inference(_)));
         assert!(err.to_string().contains("simulated failure"));
+    }
+
+    #[test]
+    fn mock_end_to_end_recognize_returns_decoded_lines_with_geometry() {
+        /// Backend with a painted horizontal detection and a scripted CTC peak.
+        struct PipelineBackend {
+            detector_logits: Vec<f32>,
+        }
+
+        impl PipelineBackend {
+            fn with_horizontal_bar() -> Self {
+                const SIZE: usize = 1024;
+                let mut logits = vec![-5.0f32; 2 * SIZE * SIZE];
+                for y in 600..=620 {
+                    for x in 300..=700 {
+                        logits[y * SIZE + x] = 5.0;
+                        logits[SIZE * SIZE + y * SIZE + x] = 5.0;
+                    }
+                }
+                Self {
+                    detector_logits: logits,
+                }
+            }
+        }
+
+        impl InferenceBackend for PipelineBackend {
+            fn run_detector(
+                &mut self,
+                _x: &[f32],
+                _valid: &[bool],
+            ) -> Result<Vec<f32>, OronoError> {
+                Ok(self.detector_logits.clone())
+            }
+
+            fn run_recognizer(
+                &mut self,
+                _orientation: Orientation,
+                batch: usize,
+                frames: usize,
+                _x: &[f32],
+            ) -> Result<(usize, Vec<f32>), OronoError> {
+                // Frame 0 peaks at token 1 ("あ"); every other frame is blank.
+                let mut logits = vec![-1.0f32; batch * frames * VOCAB_SIZE];
+                for item in 0..batch {
+                    let base = item * frames * VOCAB_SIZE;
+                    logits[base] = -1.0;
+                    logits[base + 1] = 10.0;
+                }
+                Ok((frames, logits))
+            }
+        }
+
+        fn fixture_vocab() -> Vocab {
+            let mut entries = vec![String::new(), "あ".to_string()];
+            entries.extend((2..VOCAB_SIZE).map(|index| format!("v{index}")));
+            let json = serde_json::to_vec(&entries).expect("fixture vocab must serialize");
+            Vocab::from_json_bytes(&json).expect("fixture vocab must parse")
+        }
+
+        let config = OronoConfig::default();
+        let mut engine =
+            OronoOcr::from_backend(Box::new(PipelineBackend::with_horizontal_bar()), config)
+                .expect("valid config must construct")
+                .with_vocab(fixture_vocab());
+        assert!(engine.warmup().is_ok());
+
+        let lines = engine
+            .recognize(&DynamicImage::new_rgb8(1024, 1024))
+            .expect("mock pipeline must run end to end");
+        assert_eq!(lines.len(), 1);
+        let line = &lines[0];
+        assert_eq!(line.text, "あ");
+        assert_eq!(line.orientation, Orientation::Horizontal);
+        assert!(line.detection_score > 0.9);
+        assert!((0.0..=1.0).contains(&line.recognition_confidence));
+        assert!(line.recognition_confidence > 0.5);
+        for point in line.quad.iter().chain(line.polygon.iter()) {
+            assert!((0.0..=1023.0).contains(&point[0]));
+            assert!((0.0..=1023.0).contains(&point[1]));
+        }
     }
 
     #[test]
