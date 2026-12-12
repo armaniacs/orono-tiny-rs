@@ -1,0 +1,22 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-12
+
+### Added
+
+- **Public OCR API**: Independent `OronoOcr` entry point (`from_dir`, `from_bytes`, `warmup`, `detect`, `recognize_detected`, `recognize`) and self-contained data types (`Orientation`, `DetectedLine`, `TextLine`, `OronoConfig`, `RuntimeKind`, `ModelBytes`, `OronoError`) without coupling to downstream reading-order engines.
+- **Offline Model Loader & Integrity Verification**: Single-read loader for the 4 official Orono Tiny assets (`koume_int8_light.onnx`, `kibinago_v_int8.onnx`, `kibinago_h_int8.onnx`, `vocab.json`, total 21.96 MB) with pinned SHA-256 verification and strict 8,708-entry CTC vocabulary contract validation.
+- **Pure-Rust Koume Line Detection Pipeline**: OpenCV-free implementation of `1024x1024` letterbox (`INTER_AREA`-equivalent resampling, white padding, ImageNet normalization, separable affine valid mask), Progressive Scale Expansion (PSE), Moore-neighbor outer contour extraction + Douglas-Peucker approximation, rotating-calipers `minAreaRect`, writing-direction classification, and inverse coordinate mapping.
+- **Pure-Rust Kibinago Line Recognition Pipeline**: OpenCV-free BT.601 grayscale conversion, bilinear perspective rectification (`64px` short side, `16px`-aligned long side, white border), `(orientation, frames)` batching (up to `max_batch_size`), and CTC greedy decoding with per-line softmax confidence scoring.
+- **Dual Inference Runtimes**:
+  - Default pure-Rust backend (`default = ["tract"]`) powered by `tract-onnx` with symbolic/bucketed INT8 QDQ execution and zero native dependencies.
+  - Optional native ONNX Runtime backend (`--features ort`) using `ort` (`load-dynamic`) with explicit `ORT_DYLIB_PATH` loading and configurable `intra_threads`.
+- **Optional Pure-Rust Model Downloader (`--features download`)**: `OronoOcr::from_pretrained` powered by `ureq` + `rustls` (no OpenSSL or `tokio`), fetching from pinned Hugging Face commit `c099dc2d03286baaf9605e90c12b2843df8b488c` with streaming SHA-256 verification, same-directory `.part` atomic rename, offline cache reuse, and failure cleanup.
+- **Evaluation Harness & Benchmarks**: `examples/eval_bench/` CLI (CER, median/p95 latency, detect/recognize breakdown, Pass/Fail judgment table, `--redact-text` privacy default, debug-build warning), `scripts/generate_synthetic_eval.py` (rights-cleared 5-category generator), and `docs/eval/2026-12-12-ppocrv6-comparison.md` (synthetic `--release` measurements and empirical ruby behavior findings).
+- **`pdfukei` Integration Guide & Reference Adapter**: `docs/pdfukei-integration.md` and standalone tested `examples/pdfukei_adapter.rs`.
+- **Architecture & Legal Hygiene**: `docs/adr/0001-runtime-selection.md`, dual `MIT OR Apache-2.0` licensing, `NOTICE`, `CONTRIBUTING.md`, `SECURITY.md`, and GitHub Actions CI.

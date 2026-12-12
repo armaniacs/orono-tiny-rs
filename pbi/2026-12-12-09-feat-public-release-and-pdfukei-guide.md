@@ -26,12 +26,12 @@ Scenario: `pdfukei` 側 `OcrBackend` トレイトへの薄いアダプタ実装�
 
 ## 受け入れ基準
 
-- [ ] `README.md` が最終的なランタイム構成・feature 一覧・実測ベンチマークサマリ・モデル取得方法・制限事項・ライセンス/帰属へ更新されている
-- [ ] `CHANGELOG.md`（Keep a Changelog 形式）が v0.1.0 用に作成されている
-- [ ] `docs/pdfukei-integration.md`（または `examples/pdfukei_adapter.rs`）に `pdfukei` の `OcrBackend` へ接続する最小アダプタ実装例（`f32` → `f64` 変換・`warmup_once` 対応・任意 Cargo feature 配線）があり、ビルド検証されている
-- [ ] `cargo doc --no-deps`（`RUSTDOCFLAGS="-D warnings"`）が警告ゼロで通る
-- [ ] `cargo package --list` にモデルバイナリ・評価画像・個人データ・`skills/` が含まれない（`Cargo.toml` の `exclude` / `include` で明示制御）
-- [ ] `NOTICE`・`LICENSE-MIT`・`LICENSE-APACHE` が上流参照および採用依存クレートと矛盾しない（ライセンス監査完了）
+- [x] `README.md` が最終的なランタイム構成・feature 一覧・実測ベンチマークサマリ・モデル取得方法・制限事項・ライセンス/帰属へ更新されている
+- [x] `CHANGELOG.md`（Keep a Changelog 形式）が v0.1.0 用に作成されている
+- [x] `docs/pdfukei-integration.md` および `examples/pdfukei_adapter.rs` に `pdfukei` の `OcrBackend` へ接続する最小アダプタ実装例（`f32` → `f64` 変換・`warmup_once` 対応・任意 Cargo feature 配線）があり、ビルド・テスト検証されている
+- [x] `cargo doc --no-deps`（`RUSTDOCFLAGS="-D warnings"`）が警告ゼロで通る
+- [x] `cargo package --list` にモデルバイナリ・評価画像・個人データ・`skills/` が含まれない（`Cargo.toml` の `exclude` で明示制御、CI でも自動検証）
+- [x] `NOTICE`・`LICENSE-MIT`・`LICENSE-APACHE` が上流参照および採用依存クレートと矛盾しない（`cargo metadata` ライセンス監査完了）
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -88,9 +88,9 @@ cat NOTICE
 
 ## Definition of Done
 
-- [ ] 全 BDD シナリオが自動テスト・検証コマンドとしてパスする
-- [ ] `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps` と `cargo test --doc` が警告ゼロで通る
-- [ ] `cargo package --list` とライセンス監査で問題ゼロを確認済み
+- [x] 全 BDD シナリオが自動テスト・検証コマンドとしてパスする
+- [x] `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps` と `cargo test --doc` が警告ゼロで通る
+- [x] `cargo package --list` とライセンス監査で問題ゼロを確認済み
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み（`README.md`・`CHANGELOG.md`・`pbi/README.md` 更新）
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み（`README.md`・`CHANGELOG.md`・`pbi/README.md` 更新）

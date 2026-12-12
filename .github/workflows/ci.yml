@@ -27,8 +27,11 @@ jobs:
       - name: Run clippy (default pure-Rust)
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Run tests (default pure-Rust)
-        run: cargo test
+      - name: Run tests (default pure-Rust + doctests + adapter example)
+        run: |
+          cargo test
+          cargo test --doc
+          cargo test --example pdfukei_adapter
 
       - name: Check --no-default-features
         run: cargo check --no-default-features
@@ -46,3 +49,14 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --no-deps
+
+      - name: Verify package file list hygiene
+        run: |
+          LIST="$(cargo package --list --allow-dirty)"
+          echo "$LIST"
+          ! echo "$LIST" | grep -E '\.(onnx|pdf)$|^(eval-local|skills|pbi|docs|scripts)/'
+          echo "$LIST" | grep -qx 'LICENSE-MIT'
+          echo "$LIST" | grep -qx 'LICENSE-APACHE'
+          echo "$LIST" | grep -qx 'NOTICE'
+          echo "$LIST" | grep -qx 'README.md'
+          echo "$LIST" | grep -qx 'CHANGELOG.md'

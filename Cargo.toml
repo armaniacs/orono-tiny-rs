@@ -10,6 +10,7 @@ readme = "README.md"
 keywords = ["ocr", "japanese", "vertical-text", "onnx", "orono"]
 categories = ["computer-vision", "text-processing"]
 exclude = [
+    "AGENTS.md",
     "docs/",
     "pbi/",
     "scripts/",
