@@ -209,6 +209,10 @@ pub(crate) fn build_detector_inputs(
     let mut x = vec![0f32; 3 * plane];
     for c in 0..3 {
         x[c * plane..(c + 1) * plane].fill(tables[c][255]);
+        // If the resized nh or nw exceeds the canvas size (oversize input), the
+        // excess rows/columns are skipped and remain as white padding (already
+        // filled with tables[c][255] above). The detector input is always exactly
+        // size x size.
         for row in 0..nh.min(size) {
             for col in 0..nw.min(size) {
                 x[c * plane + row * size + col] =
