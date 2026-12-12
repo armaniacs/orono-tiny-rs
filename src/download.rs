@@ -175,6 +175,9 @@ pub(crate) fn ensure_assets_from_base_url(
     assets: &[(&str, &str)],
 ) -> Result<(), OronoError> {
     // Fast path: if every asset is already cached and matches SHA-256, do zero network I/O.
+    // There is a TOCTOU window between this check and the per-file download below, but
+    // it is benign: each file is re-verified by SHA-256 before the atomic rename, so a
+    // replaced or corrupted file simply triggers a re-download rather than a silent failure.
     if assets
         .iter()
         .all(|(name, expected)| cached_file_valid(&cache_dir.join(name), expected))
