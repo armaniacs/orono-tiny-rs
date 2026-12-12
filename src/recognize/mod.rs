@@ -12,9 +12,52 @@ use crate::parallel::map_ordered;
 use crate::types::{DetectedLine, Orientation, TextLine};
 use crate::vocab::Vocab;
 
+/// Internal recognizer input bucket width in frames (16 pixels per frame).
+///
+/// Nearby line lengths share one tensor shape so the backend can batch them.
+/// The original frame count is retained per line for CTC prefix decoding.
+const FRAME_BUCKET_SIZE: usize = 8;
+
+fn frame_bucket(frames: usize) -> usize {
+    if frames == 0 {
+        0
+    } else {
+        frames.div_ceil(FRAME_BUCKET_SIZE) * FRAME_BUCKET_SIZE
+    }
+}
+
+/// Appends one rectified crop to a batch buffer, padding the long axis with
+/// white (`0.0`) up to `bucket_frames`.
+fn append_padded_crop(
+    packed: &mut Vec<f32>,
+    crop: &rectify::RectifiedLine,
+    orientation: Orientation,
+    bucket_frames: usize,
+) {
+    let target_frames = bucket_frames.max(crop.frames);
+    match orientation {
+        Orientation::Vertical => {
+            packed.extend_from_slice(&crop.data);
+            let padding = (target_frames - crop.frames)
+                * KIBINAGO_FRAME_WIDTH
+                * crate::backend::KIBINAGO_SHORT_SIDE;
+            packed.resize(packed.len() + padding, 0.0);
+        }
+        Orientation::Horizontal => {
+            let source_width = crop.frames * KIBINAGO_FRAME_WIDTH;
+            let target_width = target_frames * KIBINAGO_FRAME_WIDTH;
+            for row in 0..crate::backend::KIBINAGO_SHORT_SIDE {
+                let start = row * source_width;
+                packed.extend_from_slice(&crop.data[start..start + source_width]);
+                packed.resize(packed.len() + (target_width - source_width), 0.0);
+            }
+        }
+    }
+}
+
 /// Recognizes `lines` and returns one [`TextLine`] per input line, in input order.
 ///
-/// Lines sharing `(orientation, frames)` are batched up to `config.max_batch_size`.
+/// Lines sharing `(orientation, frame bucket)` are batched up to `config.max_batch_size`.
 /// Lines that cannot be rectified are returned with empty text and confidence `0.0`.
 pub(crate) fn recognize_lines(
     backend: &mut dyn InferenceBackend,
@@ -40,20 +83,37 @@ pub(crate) fn recognize_lines(
     })
     .into_iter()
     .collect::<Result<_, _>>()?;
-    // Groups keep first-seen order so backend calls are deterministic.
-    let mut groups: Vec<((Orientation, usize), Vec<usize>)> = Vec::new();
+    // Groups keep first-seen order so backend calls are deterministic. The
+    // boolean records whether the bucket contains more than one original frame
+    // length; only those groups need to stay together to realize batching.
+    let mut groups: Vec<((Orientation, usize), Vec<usize>, bool)> = Vec::new();
     for (index, (line, crop)) in lines.iter().zip(&crops).enumerate() {
         if let Some(c) = crop {
-            let key = (line.orientation, c.frames);
-            match groups.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, members)) => members.push(index),
-                None => groups.push((key, vec![index])),
+            let key = (line.orientation, frame_bucket(c.frames));
+            match groups.iter_mut().find(|(k, _, _)| *k == key) {
+                Some((_, members, mixed_frames)) => {
+                    if let Some(&first) = members.first() {
+                        let first_frames = crops[first].as_ref().map(|crop| crop.frames);
+                        if first_frames != Some(c.frames) {
+                            *mixed_frames = true;
+                        }
+                    }
+                    members.push(index);
+                }
+                None => groups.push((key, vec![index], false)),
             }
         }
     }
     let mut batch_jobs = Vec::new();
-    for ((orientation, frames), members) in &groups {
-        let parallel_chunk_size = members.len().div_ceil(parallelism).max(1);
+    for ((orientation, frames), members, mixed_frames) in &groups {
+        // Keep small mixed-length groups in one batch: splitting them into
+        // single-line calls would discard the bucketing benefit. Same-length
+        // groups retain PBI-16's parallel splitting behavior.
+        let parallel_chunk_size = if *mixed_frames && members.len() <= parallelism {
+            members.len()
+        } else {
+            members.len().div_ceil(parallelism).max(1)
+        };
         let chunk_size = config.max_batch_size.min(parallel_chunk_size).max(1);
         for chunk in members.chunks(chunk_size) {
             batch_jobs.push((*orientation, *frames, chunk.to_vec()));
@@ -68,7 +128,7 @@ pub(crate) fn recognize_lines(
                 let mut packed = Vec::with_capacity(members.len() * per_item);
                 for &index in members {
                     if let Some(crop) = &crops[index] {
-                        packed.extend_from_slice(&crop.data);
+                        append_padded_crop(&mut packed, crop, *orientation, *frames);
                     }
                 }
                 RecognizerBatch {
@@ -88,7 +148,7 @@ pub(crate) fn recognize_lines(
             )));
         }
 
-        for (output, (_, frames, members)) in outputs.into_iter().zip(jobs) {
+        for (output, (_, _frames, members)) in outputs.into_iter().zip(jobs) {
             let (steps, logits) = output?;
             let expected = members.len() * steps * VOCAB_SIZE;
             if logits.len() != expected {
@@ -107,13 +167,14 @@ pub(crate) fn recognize_lines(
                 .collect();
             let decoded = map_ordered(&decode_jobs, parallelism, |(slot, index)| {
                 let row = &logits[slot * steps * VOCAB_SIZE..(slot + 1) * steps * VOCAB_SIZE];
+                let original_frames = crops[*index].as_ref().map(|crop| crop.frames).unwrap_or(0);
                 // `steps` is the number of output time steps from the ONNX model. It can
-                // theoretically exceed `frames` due to rounding in the output length formula
-                // (see `kibinago_output_steps`). We decode at most `frames` steps so the CTC
-                // prefix matches the input frame count.
+                // theoretically exceed the input frame count due to rounding in the output
+                // length formula (see `kibinago_output_steps`). Decode only the original
+                // line's prefix so bucket padding cannot append characters.
                 Ok((
                     *index,
-                    ctc::greedy_decode(row, steps.min(*frames), VOCAB_SIZE, vocab),
+                    ctc::greedy_decode(row, steps.min(original_frames), VOCAB_SIZE, vocab),
                 ))
             });
             for decoded_line in decoded {
@@ -152,6 +213,7 @@ mod tests {
         blank_only: bool,
         fail: bool,
         parallelism: usize,
+        mark_each_step: bool,
     }
 
     impl InferenceBackend for RecordingBackend {
@@ -183,9 +245,10 @@ mod tests {
                 for t in 0..steps {
                     let base = (item * steps + t) * VOCAB_SIZE;
                     logits[base] = 5.0;
-                    if t == 0 && !self.blank_only {
+                    if !self.blank_only && (self.mark_each_step || t == 0) {
                         let token = 1
                             + item
+                            + t
                             + if orientation == Orientation::Vertical {
                                 100
                             } else {
@@ -212,8 +275,17 @@ mod tests {
     }
 
     fn horizontal(y: f32) -> DetectedLine {
+        horizontal_width(y, 120.0)
+    }
+
+    fn horizontal_width(y: f32, width: f32) -> DetectedLine {
         line(
-            [[10.0, y], [130.0, y], [130.0, y + 20.0], [10.0, y + 20.0]],
+            [
+                [10.0, y],
+                [10.0 + width, y],
+                [10.0 + width, y + 20.0],
+                [10.0, y + 20.0],
+            ],
             Orientation::Horizontal,
         )
     }
@@ -271,32 +343,39 @@ mod tests {
             .unwrap()
             .with_vocab(test_vocab());
         let lines = [
+            horizontal(100.0),
+            vertical(150.0),
             horizontal(150.0),
             vertical(200.0),
             horizontal(200.0),
-            vertical(240.0),
+            vertical(250.0),
+            horizontal(250.0),
+            vertical(300.0),
         ];
 
         let out = ocr.recognize_detected(&page(), &lines).unwrap();
         let texts: Vec<&str> = out.iter().map(|line| line.text.as_str()).collect();
-        assert_eq!(texts, ["<1>", "<101>", "<1>", "<101>"]);
+        assert_eq!(
+            texts,
+            ["<1>", "<101>", "<2>", "<102>", "<1>", "<101>", "<2>", "<102>"]
+        );
         assert!(out
             .iter()
             .zip(lines)
             .all(|(recognized, detected)| recognized.quad == detected.quad));
 
         let calls = recorded.lock().unwrap();
-        assert_eq!(calls.len(), 4, "each two-line group should split in two");
+        assert_eq!(calls.len(), 4, "each four-line group should split in two");
         assert_eq!(
             calls
                 .iter()
                 .map(|call| (call.0, call.1))
                 .collect::<Vec<_>>(),
             vec![
-                (Orientation::Horizontal, 1),
-                (Orientation::Horizontal, 1),
-                (Orientation::Vertical, 1),
-                (Orientation::Vertical, 1),
+                (Orientation::Horizontal, 2),
+                (Orientation::Horizontal, 2),
+                (Orientation::Vertical, 2),
+                (Orientation::Vertical, 2),
             ]
         );
     }
@@ -344,6 +423,118 @@ mod tests {
             error,
             OronoError::Inference(ref message) if message == "parallel worker panicked"
         ));
+    }
+
+    #[test]
+    fn frame_bucket_rounds_up_to_eight_frame_boundaries() {
+        for (frames, expected) in [
+            (0, 0),
+            (1, 8),
+            (8, 8),
+            (9, 16),
+            (16, 16),
+            (17, 24),
+            (25, 32),
+        ] {
+            assert_eq!(frame_bucket(frames), expected, "frames={frames}");
+        }
+    }
+
+    #[test]
+    fn bucket_padding_appends_white_along_each_orientations_long_axis() {
+        let crop = rectify::RectifiedLine {
+            frames: 2,
+            data: (1..=(2 * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE))
+                .map(|value| value as f32)
+                .collect(),
+        };
+
+        let mut vertical = Vec::new();
+        append_padded_crop(&mut vertical, &crop, Orientation::Vertical, 4);
+        assert_eq!(
+            vertical.len(),
+            4 * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE
+        );
+        assert_eq!(&vertical[..crop.data.len()], &crop.data[..]);
+        assert!(vertical[crop.data.len()..]
+            .iter()
+            .all(|value| *value == 0.0));
+
+        let mut horizontal = Vec::new();
+        append_padded_crop(&mut horizontal, &crop, Orientation::Horizontal, 4);
+        assert_eq!(
+            horizontal.len(),
+            4 * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE
+        );
+        let source_width = crop.frames * KIBINAGO_FRAME_WIDTH;
+        let target_width = 4 * KIBINAGO_FRAME_WIDTH;
+        for row in 0..crate::backend::KIBINAGO_SHORT_SIDE {
+            let source_start = row * source_width;
+            let target_start = row * target_width;
+            assert_eq!(
+                &horizontal[target_start..target_start + source_width],
+                &crop.data[source_start..source_start + source_width]
+            );
+            assert!(
+                horizontal[target_start + source_width..target_start + target_width]
+                    .iter()
+                    .all(|value| *value == 0.0)
+            );
+        }
+    }
+
+    #[test]
+    fn varying_frame_lengths_share_a_bucket_and_keep_input_order() {
+        let backend = RecordingBackend {
+            parallelism: 4,
+            ..RecordingBackend::default()
+        };
+        let recorded = backend.calls.clone();
+        let mut ocr = engine(backend, 32);
+        // These widths rectify to 25, 26, and 27 frames. With an 8-frame
+        // bucket they must share one 32-frame recognizer request.
+        let lines = [
+            horizontal_width(100.0, 121.0),
+            horizontal_width(150.0, 126.0),
+            horizontal_width(200.0, 135.0),
+        ];
+
+        let out = ocr.recognize_detected(&page(), &lines).unwrap();
+        let texts: Vec<&str> = out.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts, ["<1>", "<2>", "<3>"]);
+
+        let calls = recorded.lock().unwrap();
+        assert_eq!(calls.len(), 1, "nearby frame lengths must share one bucket");
+        assert_eq!(calls[0], (Orientation::Horizontal, 3, 32, 3 * 32 * 16 * 64));
+    }
+
+    #[test]
+    fn bucket_padding_cannot_emit_extra_characters() {
+        let backend = RecordingBackend {
+            mark_each_step: true,
+            ..RecordingBackend::default()
+        };
+        let recorded = backend.calls.clone();
+        let mut ocr = engine(backend, 32);
+        let lines = [
+            horizontal_width(100.0, 121.0),
+            horizontal_width(150.0, 126.0),
+            horizontal_width(200.0, 135.0),
+        ];
+
+        let out = ocr.recognize_detected(&page(), &lines).unwrap();
+        let expected = [
+            (1..=25).map(|step| format!("<{step}>")).collect::<String>(),
+            (2..=27).map(|step| format!("<{step}>")).collect::<String>(),
+            (3..=29).map(|step| format!("<{step}>")).collect::<String>(),
+        ];
+        assert_eq!(
+            out.iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(recorded.lock().unwrap().len(), 1);
     }
 
     #[test]
