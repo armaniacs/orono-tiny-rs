@@ -12,6 +12,7 @@ pub(crate) use letterbox::round_half_even;
 use crate::backend::{InferenceBackend, KOUME_INPUT_SIZE};
 use crate::config::OronoConfig;
 use crate::error::OronoError;
+use crate::parallel::{default_worker_count, map_ordered};
 use crate::types::{DetectedLine, Orientation};
 
 /// Runs the full detection pipeline for one page image.
@@ -26,7 +27,7 @@ pub(crate) fn detect_lines(
     }
     let size = KOUME_INPUT_SIZE;
     let rgb = image.to_rgb8();
-    let inputs = letterbox::build_detector_inputs(rgb.as_raw(), width, height, size);
+    let inputs = letterbox::build_detector_inputs(rgb.as_raw(), width, height, size)?;
 
     let logits = backend.run_detector(&inputs.x, &inputs.valid)?;
     let expected = 2 * size * size;
@@ -47,8 +48,7 @@ pub(crate) fn detect_lines(
     );
     let (scale_x, scale_y) = (inputs.geometry.scale_x, inputs.geometry.scale_y);
 
-    let mut lines = Vec::with_capacity(regions.len());
-    for region in regions {
+    let lines: Vec<DetectedLine> = map_ordered(&regions, default_worker_count(), |region| {
         let polygon: Vec<[f32; 2]> = region
             .polygon
             .iter()
@@ -64,13 +64,13 @@ pub(crate) fn detect_lines(
         let Some((quad, horizontal)) =
             rotated_quad::page_quad(&canvas, scale_x, scale_y, width, height)
         else {
-            continue;
+            return Ok(None);
         };
         let mapped: Vec<[f32; 2]> = polygon
             .iter()
             .map(|p| rotated_quad::map_points(&[*p], scale_x, scale_y, width, height)[0])
             .collect();
-        lines.push(DetectedLine {
+        Ok(Some(DetectedLine {
             quad,
             polygon: mapped,
             orientation: if horizontal {
@@ -79,8 +79,13 @@ pub(crate) fn detect_lines(
                 Orientation::Vertical
             },
             detection_score: region.score,
-        });
-    }
+        }))
+    })
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()?
+    .into_iter()
+    .flatten()
+    .collect();
     Ok(lines)
 }
 

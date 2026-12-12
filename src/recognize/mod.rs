@@ -5,9 +5,10 @@ mod rectify;
 
 use image::DynamicImage;
 
-use crate::backend::{InferenceBackend, KIBINAGO_FRAME_WIDTH, VOCAB_SIZE};
+use crate::backend::{InferenceBackend, RecognizerBatch, KIBINAGO_FRAME_WIDTH, VOCAB_SIZE};
 use crate::config::OronoConfig;
 use crate::error::OronoError;
+use crate::parallel::map_ordered;
 use crate::types::{DetectedLine, Orientation, TextLine};
 use crate::vocab::Vocab;
 
@@ -27,55 +28,97 @@ pub(crate) fn recognize_lines(
     }
     let (width, height) = (image.width() as usize, image.height() as usize);
     let gray = rectify::to_gray(image.to_rgb8().as_raw());
+    let parallelism = backend.recognizer_parallelism().max(1);
 
     let mut results: Vec<(String, f32)> = vec![(String::new(), 0.0); lines.len()];
-    let mut crops: Vec<Option<rectify::RectifiedLine>> = Vec::with_capacity(lines.len());
-    // Groups keep first-seen order so backend calls are deterministic.
-    let mut groups: Vec<((Orientation, usize), Vec<usize>)> = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        let crop = if width == 0 || height == 0 {
+    let crops: Vec<Option<rectify::RectifiedLine>> = map_ordered(lines, parallelism, |line| {
+        Ok(if width == 0 || height == 0 {
             None
         } else {
             rectify::rectify_line(&gray, width, height, &line.quad, line.orientation)
-        };
-        if let Some(c) = &crop {
+        })
+    })
+    .into_iter()
+    .collect::<Result<_, _>>()?;
+    // Groups keep first-seen order so backend calls are deterministic.
+    let mut groups: Vec<((Orientation, usize), Vec<usize>)> = Vec::new();
+    for (index, (line, crop)) in lines.iter().zip(&crops).enumerate() {
+        if let Some(c) = crop {
             let key = (line.orientation, c.frames);
             match groups.iter_mut().find(|(k, _)| *k == key) {
                 Some((_, members)) => members.push(index),
                 None => groups.push((key, vec![index])),
             }
         }
-        crops.push(crop);
+    }
+    let mut batch_jobs = Vec::new();
+    for ((orientation, frames), members) in &groups {
+        let parallel_chunk_size = members.len().div_ceil(parallelism).max(1);
+        let chunk_size = config.max_batch_size.min(parallel_chunk_size).max(1);
+        for chunk in members.chunks(chunk_size) {
+            batch_jobs.push((*orientation, *frames, chunk.to_vec()));
+        }
     }
 
-    for ((orientation, frames), members) in &groups {
-        for chunk in members.chunks(config.max_batch_size) {
-            let per_item = frames * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE;
-            let mut packed = Vec::with_capacity(chunk.len() * per_item);
-            for &index in chunk {
-                if let Some(crop) = &crops[index] {
-                    packed.extend_from_slice(&crop.data);
+    for jobs in batch_jobs.chunks(parallelism) {
+        let requests: Vec<RecognizerBatch> = jobs
+            .iter()
+            .map(|(orientation, frames, members)| {
+                let per_item = frames * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE;
+                let mut packed = Vec::with_capacity(members.len() * per_item);
+                for &index in members {
+                    if let Some(crop) = &crops[index] {
+                        packed.extend_from_slice(&crop.data);
+                    }
                 }
-            }
-            let (steps, logits) =
-                backend.run_recognizer(*orientation, chunk.len(), *frames, &packed)?;
-            let expected = chunk.len() * steps * VOCAB_SIZE;
+                RecognizerBatch {
+                    orientation: *orientation,
+                    batch: members.len(),
+                    frames: *frames,
+                    input: packed,
+                }
+            })
+            .collect();
+        let outputs = backend.run_recognizer_batches(requests);
+        if outputs.len() != jobs.len() {
+            return Err(OronoError::Inference(format!(
+                "recognizer backend returned {} results for {} batch requests",
+                outputs.len(),
+                jobs.len()
+            )));
+        }
+
+        for (output, (_, frames, members)) in outputs.into_iter().zip(jobs) {
+            let (steps, logits) = output?;
+            let expected = members.len() * steps * VOCAB_SIZE;
             if logits.len() != expected {
                 return Err(OronoError::UnexpectedOutputShape {
                     expected: format!(
                         "[{}, {steps}, {VOCAB_SIZE}] ({expected} values)",
-                        chunk.len()
+                        members.len()
                     ),
                     actual: format!("{} values", logits.len()),
                 });
             }
-            for (slot, &index) in chunk.iter().enumerate() {
+            let decode_jobs: Vec<(usize, usize)> = members
+                .iter()
+                .enumerate()
+                .map(|(slot, &index)| (slot, index))
+                .collect();
+            let decoded = map_ordered(&decode_jobs, parallelism, |(slot, index)| {
                 let row = &logits[slot * steps * VOCAB_SIZE..(slot + 1) * steps * VOCAB_SIZE];
                 // `steps` is the number of output time steps from the ONNX model. It can
                 // theoretically exceed `frames` due to rounding in the output length formula
                 // (see `kibinago_output_steps`). We decode at most `frames` steps so the CTC
                 // prefix matches the input frame count.
-                results[index] = ctc::greedy_decode(row, steps.min(*frames), VOCAB_SIZE, vocab);
+                Ok((
+                    *index,
+                    ctc::greedy_decode(row, steps.min(*frames), VOCAB_SIZE, vocab),
+                ))
+            });
+            for decoded_line in decoded {
+                let (index, decoded_line) = decoded_line?;
+                results[index] = decoded_line;
             }
         }
     }
@@ -108,9 +151,14 @@ mod tests {
         wrong_length: bool,
         blank_only: bool,
         fail: bool,
+        parallelism: usize,
     }
 
     impl InferenceBackend for RecordingBackend {
+        fn recognizer_parallelism(&self) -> usize {
+            self.parallelism.max(1)
+        }
+
         fn run_detector(&mut self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
             Err(OronoError::Inference("unused".to_string()))
         }
@@ -210,6 +258,92 @@ mod tests {
             // 1 / (1 + e^-5 + 8706 * e^-11) ~= 0.87 for the scripted logits.
             assert!((text_line.recognition_confidence - 0.87).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn parallel_backend_splits_large_groups_and_keeps_original_line_order() {
+        let backend = RecordingBackend {
+            parallelism: 2,
+            ..RecordingBackend::default()
+        };
+        let recorded = backend.calls.clone();
+        let mut ocr = OronoOcr::from_backend(Box::new(backend), OronoConfig::default())
+            .unwrap()
+            .with_vocab(test_vocab());
+        let lines = [
+            horizontal(150.0),
+            vertical(200.0),
+            horizontal(200.0),
+            vertical(240.0),
+        ];
+
+        let out = ocr.recognize_detected(&page(), &lines).unwrap();
+        let texts: Vec<&str> = out.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts, ["<1>", "<101>", "<1>", "<101>"]);
+        assert!(out
+            .iter()
+            .zip(lines)
+            .all(|(recognized, detected)| recognized.quad == detected.quad));
+
+        let calls = recorded.lock().unwrap();
+        assert_eq!(calls.len(), 4, "each two-line group should split in two");
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| (call.0, call.1))
+                .collect::<Vec<_>>(),
+            vec![
+                (Orientation::Horizontal, 1),
+                (Orientation::Horizontal, 1),
+                (Orientation::Vertical, 1),
+                (Orientation::Vertical, 1),
+            ]
+        );
+    }
+
+    struct PanicBackend;
+
+    impl InferenceBackend for PanicBackend {
+        fn recognizer_parallelism(&self) -> usize {
+            2
+        }
+
+        fn run_detector(&mut self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+            Err(OronoError::Inference("unused".to_string()))
+        }
+
+        fn run_recognizer(
+            &mut self,
+            _orientation: Orientation,
+            _batch: usize,
+            _frames: usize,
+            _x: &[f32],
+        ) -> Result<(usize, Vec<f32>), OronoError> {
+            panic!("simulated recognizer panic");
+        }
+    }
+
+    #[test]
+    fn recognizer_panic_becomes_an_error_without_crashing_the_process() {
+        let mut ocr = OronoOcr::from_backend(Box::new(PanicBackend), OronoConfig::default())
+            .unwrap()
+            .with_vocab(test_vocab());
+
+        let error = ocr
+            .recognize_detected(
+                &page(),
+                &[
+                    horizontal(100.0),
+                    horizontal(125.0),
+                    horizontal(150.0),
+                    horizontal(175.0),
+                ],
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            OronoError::Inference(ref message) if message == "parallel worker panicked"
+        ));
     }
 
     #[test]
