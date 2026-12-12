@@ -4,6 +4,14 @@ use sha2::{Digest, Sha256};
 
 use crate::error::OronoError;
 
+/// Official Hugging Face repository hosting the Orono Tiny model bundle.
+#[cfg(feature = "download")]
+pub(crate) const OFFICIAL_HF_REPO: &str = "Mori-kamiyama/orono-tiny";
+
+/// Pinned immutable Hugging Face commit revision matching [`OFFICIAL_CHECKSUMS`].
+#[cfg(feature = "download")]
+pub(crate) const OFFICIAL_HF_REVISION: &str = "c099dc2d03286baaf9605e90c12b2843df8b488c";
+
 /// Official filename for the Koume INT8 line detector ONNX model.
 pub(crate) const DETECTOR_FILENAME: &str = "koume_int8_light.onnx";
 /// Official filename for the vertical Kibinago INT8 line recognizer ONNX model.
@@ -29,6 +37,21 @@ pub(crate) const OFFICIAL_CHECKSUMS: ExpectedChecksums<'static> = ExpectedChecks
     recognizer_horizontal_onnx: "f64c19aed6794bbdde06f903adea7f34d7ea82177d957d68275e6237f7ae7cb6",
     vocab_json: "14e1a00790f8665b46f05ed118340a22baa266490b63f48f75a1d9f311c4815e",
 };
+
+/// Single-source list of `(filename, expected_sha256)` pairs for all four required assets.
+#[cfg(feature = "download")]
+pub(crate) const OFFICIAL_ASSETS: [(&str, &str); 4] = [
+    (DETECTOR_FILENAME, OFFICIAL_CHECKSUMS.detector_onnx),
+    (
+        RECOGNIZER_VERTICAL_FILENAME,
+        OFFICIAL_CHECKSUMS.recognizer_vertical_onnx,
+    ),
+    (
+        RECOGNIZER_HORIZONTAL_FILENAME,
+        OFFICIAL_CHECKSUMS.recognizer_horizontal_onnx,
+    ),
+    (VOCAB_FILENAME, OFFICIAL_CHECKSUMS.vocab_json),
+];
 
 /// Computes the lowercase hexadecimal SHA-256 digest of `bytes`.
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
