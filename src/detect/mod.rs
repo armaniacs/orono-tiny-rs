@@ -7,6 +7,8 @@ mod rotated_quad;
 
 use image::DynamicImage;
 
+pub(crate) use letterbox::round_half_even;
+
 use crate::backend::{InferenceBackend, KOUME_INPUT_SIZE};
 use crate::config::OronoConfig;
 use crate::error::OronoError;
