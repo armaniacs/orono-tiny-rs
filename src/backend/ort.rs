@@ -52,6 +52,9 @@ impl OrtBackend {
         bundle: &ModelBundle,
         intra_threads: Option<usize>,
     ) -> Result<Self, OronoError> {
+        // AssertUnwindSafe is safe here because build_inner only constructs ORT
+        // sessions and validates output names; it does not hold mutable references
+        // to external state that could be left inconsistent by an unwind.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             Self::build_inner(bundle, intra_threads)
         }));
