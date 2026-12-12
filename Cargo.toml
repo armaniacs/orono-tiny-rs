@@ -10,6 +10,7 @@ readme = "README.md"
 keywords = ["ocr", "japanese", "vertical-text", "onnx", "orono"]
 categories = ["computer-vision", "text-processing"]
 exclude = [
+    "AGENTS.md",
     "docs/",
     "pbi/",
     "scripts/",
@@ -26,7 +27,7 @@ default = ["tract"]
 tract = ["dep:tract-onnx"]
 # Optional ONNX Runtime native backend (`ort` with dynamic loading so offline/pure-Rust checks never download C++ binaries).
 ort = ["dep:ort"]
-# Optional Hugging Face model downloader using pure-Rust HTTP/TLS (`ureq` + `rustls`, no OpenSSL or tokio).
+# Optional Hugging Face model downloader using pure-Rust HTTP/TLS (`ureq``ureq` ++ `rustls`, no OpenSSL or tokio`rustls`, no OpenSSL or tokio).
 download = ["dep:ureq"]
 
 [dependencies]

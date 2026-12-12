@@ -4,6 +4,34 @@
 //! This crate intentionally returns raw detected and recognized text lines without
 //! imposing a reading-order algorithm, keeping model footprint under 30 MB and
 //! allowing callers (such as `pdfukei`) to apply their own layout ordering.
+//!
+//! # Quick Start
+//!
+//! ```no_run
+//! use orono_tiny::{OronoConfig, OronoOcr};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let image = image::open("page.png")?;
+//! let mut ocr = OronoOcr::from_dir("./orono-tiny-models", OronoConfig::default())?;
+//! ocr.warmup()?;
+//!
+//! for line in ocr.recognize(&image)? {
+//!     println!("[{:?}] {}", line.orientation, line.text);
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Configuration Defaults
+//!
+//! ```
+//! use orono_tiny::{OronoConfig, RuntimeKind};
+//!
+//! let cfg = OronoConfig::default();
+//! assert_eq!(cfg.runtime, RuntimeKind::Tract);
+//! assert!(cfg.verify_sha256);
+//! assert_eq!(cfg.max_batch_size, 32);
+//! ```
 
 mod backend;
 mod config;

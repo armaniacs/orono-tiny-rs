@@ -1,17 +1,25 @@
 # orono-tiny-rs
 
-日本語の縦書き・横書き混在文書向け軽量 OCR モデル群「[Orono Tiny](https://huggingface.co/Mori-kamiyama/orono-tiny)」の独立 Rust クレート実装です。
+日本語の縦書き・横書き混在文書向け軽量 OCR モデル群「[Orono Tiny](https://huggingface.co/Mori-kamiyama/orono-tiny)」の独立 Rust クレート実装です`orono-tiny` v0.1.0です。
 
-> 現在のステータス: **E2E OCR・任意 `download` feature・評価ハーネスまで完了（PBI-001〜008 完了）**。設計の詳細は [設計書](docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md) を、実装計画は [pbi/README.md](pbi/README.md) を参照してください。
+> 現在のステータス: **v0.1.0 準備完了（全 PBI-001〜008001〜009 完了完了）**。設計の詳細は [設計書](docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md)、変更履歴は [CHANGELOG.md](CHANGELOG.md)、`pdfukei` 連携手順は [docs/pdfukei-integration.md](docs/pdfukei-integration.md) を参照してください。
 
 ## 特徴
 
 - **縦書き・横書き混在対応**: 行検出器 `koume_int8_light.onnx` と縦横別行認識器 `kibinago_v_int8.onnx` / `kibinago_h_int8.onnx` の 2 段階パイプライン
 - **軽量モデル（合計 約 21.96 MB）**: 検出・縦認識・横認識・語彙（8,707 文字 + CTC blank）の 4 ファイル合計で 30 MB 未満
-- **純 Rust 既定ビルド**: 既定ビルドは純 Rust で完結し、ネイティブ依存（`ort`）や自動ダウンロード機能（`download`）は任意の Cargo feature として分離
+- **純 Rust 既定ビルド**: 既定ビルドは純 Rust で完結（C/C++・OpenCV・ONNX Runtime・OpenSSL・`tokio` 非依存）。ネイティブ高速化（`ort`）や自動ダウンロード（`download`）は任意の Cargo feature で分離
 - **OpenCV 非依存の前処理・後処理**: Letterbox・PSE・輪郭抽出・最小外接回転矩形・射影変換・CTC デコードを純 Rust で実装
 - **読み順整序は呼び出し側へ委譲**: 検出・認識した生の行（`quad`、`polygon`、`orientation`、スコア付き）を返し、既存のレイアウト整序エンジン（例: `pdfukei`）と疎結合に統合可能
 - **オフライン優先＋SHA-256 検証**: 既定でローカルディレクトリまたはメモリ上のバイト列からモデルを読み込み、公式マニフェストの固定 SHA-256 と照合
+
+## Cargo Features
+
+| Feature | 既定 | 概要 | 追加依存 |
+|---|---|---|---|
+| `tract` | **ON** | 純 Rust ONNX 推論バックエンド | `tract-onnx` |
+| `ort` | OFF | ネイティブ ONNX Runtime 推論（動的ロード・`ORT_DYLIB_PATH`） | `ort` (`load-dynamic`) |
+| `download` | OFF | Hugging Face 固定リビジョン初回自動取得＋SHA-256 検証キャッシュ | `ureq` + `rustls`（OpenSSL・`tokio` 非依存） |
 
 ## 使い方
 
@@ -34,12 +42,19 @@ for line in lines {
 }
 ```
 
-検出と認識を分けて呼び出す 2 段階 API（`detect` / `recognize_detected`）も提供します。
+検出と認識を分けて呼び出す 2 段階 API（`detect` / `recognize_detected`）も提供します。`pdfukei` の `OcrBackend` へ接続する実装例は [`docs/pdfukei-integration.md`](docs/pdfukei-integration.md) および [`examples/pdfukei_adapter.rs`](examples/pdfukei_adapter.rs) を参照してください。
 
-## 推論ランタイム
+## 推論ランタイムと実測ベンチマーク（合成 5 分類・`--release`）
 
-- 既定（`default = ["tract"]`）: 純 Rust の `tract-onnx` バックエンド。C/C++ 依存なしでビルド・実行できます。
-- 任意（`--features ort`）: ネイティブ ONNX Runtime バックエンド。実行時に `ORT_DYLIB_PATH` で `libonnxruntime` を指す必要があり、未設定・不適合の場合はパニックせず `OronoError::BackendInit` を返します。`OronoConfig { runtime: RuntimeKind::Ort, intra_threads: Some(n), .. }` で選択します。
+Apple M1 (`macos` / `aarch64`) における権利クリアな合成 10 頁（`1200x1600`、`--release`、`--warmup 1 --runs 2`）での実測サマリです。詳細なカテゴリ別数値・再現手順・ルビ観察所見・ローカル実スキャン対 PP-OCRv6 比較手順は [評価レポート](docs/eval/2026-12-12-ppocrv6-comparison.md) を参照してください。
+
+| ランタイム | 初回ロード (ms) | 非ルビ 4 分類平均 CER (8 頁) | 1 頁中央値 (ms) | 1 頁 p95 (ms) |
+|---|---:|---:|---:|---:|
+| `tract`（既定・純 Rust） | 1169.5 | 0.40% | 2356.2 | 2449.0 |
+| `ort`（`--features ort`, 4 スレッド, ORT 1.25.1） | 262.7 | 0.40% | 675.6 | 832.0 |
+
+- `tract` と `ort` の CER 差分は全 10 頁で **0.00pt**（`horizontal` 0.00%、`vertical_two_col` 0.34%、`mixed` 0.41%、`vertical_single` 0.84%）。
+- ランタイム選定の経緯と INT8 ONNX 演算子検査結果は [ADR 0001](docs/adr/0001-runtime-selection.md) を参照してください。
 
 ## モデルの入手と検証
 
@@ -62,7 +77,7 @@ hf download Mori-kamiyama/orono-tiny \
 
 ### 自動取得（任意 `--features download`）
 
-`download` feature（`ureq` + `rustls`、OpenSSL・`tokio` 非依存）を有効にすると、Hugging Face の固定コミットリビジョン（`c099dc2d03286baaf9605e90c12b2843df8b488c`）から初回取得→同一ディレクトリ `.part` 一時書き込み→SHA-256 検証→アトミックリネームでキャッシュへ保存します。2 回目以降はキャッシュが検証済みであればネットワーク通信なしでロードされます。
+`download` feature を有効にすると、Hugging Face の固定コミットリビジョン（`c099dc2d03286baaf9605e90c12b2843df8b488c`）から初回取得→同一ディレクトリ `.part` 一時書き込み→SHA-256 検証→アトミックリネームでキャッシュへ保存します。2 回目以降はキャッシュが検証済みであればネットワーク通信なしでロードされます。
 
 ```rust
 #[cfg(feature = "download")]
@@ -79,21 +94,8 @@ let mut ocr = orono_tiny::OronoOcr::from_pretrained(None, orono_tiny::OronoConfi
 
 - 日本語の活字文書向けです。手書き・くずし字・縁取り装飾文字・表の構造復元・数式の LaTeX 化は対象外です。
 - 図・表・数式の領域を誤って行として検出する場合があります。
-- ルビ（ふりがな）付きの縦書きページでは、本文行は保全される一方でルビ文字列が独立した細い縦書き行として検出される傾向があります（詳細は [評価レポート](docs/eval/2026-12-12-ppocrv6-comparison.md) 参照）。
+- ルビ（ふりがな）付きの縦書きページでは、本文行は保全される一方でルビ文字列が独立した細い縦書き行として検出される傾向があります（呼び出し側での行幅フィルタ方針は [評価レポート](docs/eval/2026-12-12-ppocrv6-comparison.md) および [`docs/pdfukei-integration.md`](docs/pdfukei-integration.md) を参照）。
 - 読み順の整序（XY-Cut / Koruri）は本クレートに含みません。
-
-## ロードマップ
-
-詳細なバックログは [pbi/README.md](pbi/README.md) を参照してください。
-
-1. クレート骨組み・公開 API 型定義・CI 基盤（PBI-001）
-2. Phase 0 スパイク: INT8 ONNX 演算子検査および `tract-onnx` 互換性・性能検証（PBI-002）
-3. モデルローダと SHA-256 検証（PBI-003）
-4. Koume 行検出・Kibinago 行認識の純 Rust パイプライン（PBI-004, PBI-005）
-5. 推論バックエンド本実装と E2E 統合（PBI-006）
-6. 任意 `download` feature（PBI-007）
-7. PP-OCRv6 比較評価ハーネスと採用判定（PBI-008）
-8. 初回リリースおよび `pdfukei` 連携ガイド整備（PBI-009）
 
 ## ライセンスと帰属
 
