@@ -215,6 +215,10 @@ fn is_supported_image(path: &Path) -> bool {
 
 /// Evaluation-only reading-order helper so page-level CER compares consistently against GT.
 ///
+/// This is a **provisional, eval-bench-only implementation** of reading order. It is
+/// intentionally NOT part of `orono-tiny` core: reading-order sequencing (XY-Cut / Koruri)
+/// is delegated to the caller (e.g. `pdfukei`). Do not promote this function to the core crate.
+///
 /// Sorts horizontal lines top-to-bottom (then left-to-right) before vertical lines grouped into
 /// top-to-bottom tiers (by top-edge y relative to the uppermost vertical line) and sorted
 /// right-to-left within each tier. Reading order is intentionally outside `orono-tiny` core.
