@@ -71,6 +71,10 @@ pub(crate) fn recognize_lines(
             }
             for (slot, &index) in chunk.iter().enumerate() {
                 let row = &logits[slot * steps * VOCAB_SIZE..(slot + 1) * steps * VOCAB_SIZE];
+                // `steps` is the number of output time steps from the ONNX model. It can
+                // theoretically exceed `frames` due to rounding in the output length formula
+                // (see `kibinago_output_steps`). We decode at most `frames` steps so the CTC
+                // prefix matches the input frame count.
                 results[index] = ctc::greedy_decode(row, steps.min(*frames), VOCAB_SIZE, vocab);
             }
         }
