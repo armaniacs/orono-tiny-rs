@@ -95,7 +95,7 @@
 ### 2.4 縦書き・横書き・ルビ・段組みの対応状況と不明点
 
 - **縦書き・横書き**: 混在ページおよび回転行に対応。Koume の回転 `quad` から行ごとに `Vertical` / `Horizontal` を判定し、対応する Kibinago グラフへ振り分ける。
-- **ルビ（ふりがな）**: **不明（一次情報に専用仕様の記載なし）**。PSE 閾値（1024px キャンバス上の `min_area = 8`、幅・高さ `>= 2px`）次第で独立行として検出されるか無視される挙動になるとみられるため、実スキャン評価フェーズで実測する。
+- **ルビ（ふりがな）**: **合成縦書き評価で実測済み（実スキャン書籍はローカル追加確認要）**。本文 44px に対し 19px のルビを配置した合成ページ評価（[比較レポート](../../eval/2026-12-12-ppocrv6-comparison.md)）では、本文 8/8 行は誤読 0 文字で保全された一方、ルビ箇所の 92.3%（24/26 箇所）が独立した細い縦書き行（`Orientation::Vertical`）として検出・認識された。呼び出し側（`pdfukei`）では `TextLine.quad` の短辺幅比でルビ候補行を除外・分離できる。
 - **段組み**: Koume の行検出自体は段組み内の各行を検出可能。ただし段組みの読み順解決は読み順段（Koruri / NDLOCR-Lite ブロック XY-cut、または呼び出し側）の責務であり、本クレート（検出＋認識のみ）は段組み構造や読み順を保証しない。
 - **明記された制限**: 日本語活字文書向け。手書き・くずし字・縁取り装飾文字・表の構造復元・数式の LaTeX 化は対象外。図・表・数式の領域は誤って行として拾うことがある。
 - **INT8 ONNX 内部演算子一覧（Phase 0 スパイク実測済み）**: 全 3 モデルとも IR version 8・producer `onnx.quantize 0.1.0`・標準 `ai.onnx` opset 17 の QDQ（`QuantizeLinear` + `DequantizeLinear`）構成であり、`com.microsoft::*` カスタム演算子や `QLinearConv`/`ConvInteger`/`MatMulInteger`/`DynamicQuantizeLinear` は未使用。全演算子カウントおよび `tract-onnx 0.23.11` / `ort 2.0.0-rc.15` 実行結果は [ADR 0001](../../adr/0001-runtime-selection.md) を参照。

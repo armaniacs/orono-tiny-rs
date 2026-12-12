@@ -12,6 +12,7 @@ categories = ["computer-vision", "text-processing"]
 exclude = [
     "docs/",
     "pbi/",
+    "scripts/",
     "eval-local/",
     "models/",
     "orono-tiny-models/",
@@ -37,4 +38,4 @@ tract-onnx = { version = "0.23", optional = true }
 ort = { version = "2.0.0-rc.15", optional = true, default-features = false, features = ["std", "load-dynamic", "api-24"] }
 
 [dev-dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
