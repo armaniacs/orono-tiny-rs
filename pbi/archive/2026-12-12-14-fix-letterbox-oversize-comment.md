@@ -27,9 +27,9 @@ Scenario: 正常サイズ入力ではレターボックスが完全に適用さ�
 
 ## 受け入れ基準
 
-- [ ] `src/detect/letterbox.rs` の `build_detector_inputs` 内、`nh.min(size)` / `nw.min(size)` のループに、oversize 時の白パディング挙動を説明するコメント（英語）が追加されている
-- [ ] 既存テスト `padding_is_normalized_white_and_valid_mask_matches_content` がパスする
-- [ ] `cargo clippy --all-targets -- -D warnings` がクリーン
+- [x] `src/detect/letterbox.rs` の `build_detector_inputs` 内、`nh.min(size)` / `nw.min(size)` のループに、oversize 時の白パディング挙動を説明するコメント（英語）が追加されている
+- [x] 既存テスト `padding_is_normalized_white_and_valid_mask_matches_content` がパスする
+- [x] `cargo clippy --all-targets -- -D warnings` がクリーン
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -82,7 +82,7 @@ grep -n "build_detector_inputs" src/detect/letterbox.rs
 
 ## Definition of Done
 
-- [ ] oversize 時の白パディング挙動コメントが `src/detect/letterbox.rs` に追加されている
-- [ ] `cargo clippy --all-targets -- -D warnings` がクリーン
-- [ ] `cargo test` がクリーン
-- [ ] コードレビュー完了（GitHub PR で approve）
+- [x] oversize 時の白パディング挙動コメントが `src/detect/letterbox.rs` に追加されている
+- [x] `cargo clippy --all-targets -- -D warnings` がクリーン
+- [x] `cargo test` がクリーン
+- [x] コードレビュー完了（GitHub PR で approve）

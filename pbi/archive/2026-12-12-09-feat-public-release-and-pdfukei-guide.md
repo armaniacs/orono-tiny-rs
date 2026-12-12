@@ -91,6 +91,6 @@ cat NOTICE
 - [x] 全 BDD シナリオが自動テスト・検証コマンドとしてパスする
 - [x] `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps` と `cargo test --doc` が警告ゼロで通る
 - [x] `cargo package --list` とライセンス監査で問題ゼロを確認済み
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] リファクタリング完了（グリーン後）
 - [x] ドキュメント更新済み（`README.md`・`CHANGELOG.md`・`pbi/README.md` 更新）

@@ -92,6 +92,6 @@ ls -la docs/superpowers/specs/
 
 - [x] 全 BDD シナリオが検証され、スパイク再現手順が文書化されている
 - [x] テストカバレッジが基準を満たす（単体＋`#[ignore]` 実モデル統合テスト）
-- [ ] `docs/adr/0001-runtime-selection.md` が作成・レビュー済み
+- [x] `docs/adr/0001-runtime-selection.md` が作成・レビュー済み
 - [x] 設計書の未確認事項（INT8 演算子）が実測値で更新済み
 - [x] モデルバイナリが git 管理外であることを `git status` で確認済み

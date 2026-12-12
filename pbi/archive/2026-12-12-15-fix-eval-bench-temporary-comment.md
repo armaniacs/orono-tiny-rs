@@ -27,9 +27,9 @@ Scenario: `join_lines_for_eval` は垂直行を 450px 帯域分割＋右左逆�
 
 ## 受け入れ基準
 
-- [ ] `examples/eval_bench/main.rs` の `join_lines_for_eval` 関数に、「評価ハーン専用・暫定実装」かつ「読み順整序は `orono-tiny` コアの契約外」を明記するドキュメントコメント（英語）が追加されている
-- [ ] 既存テスト `cargo test` がクリーン（評価ハーンはテスト対象外だがコンパイルは通ること）
-- [ ] `cargo clippy --all-targets -- -D warnings` がクリーン
+- [x] `examples/eval_bench/main.rs` の `join_lines_for_eval` 関数に、「評価ハーン専用・暫定実装」かつ「読み順整序は `orono-tiny` コアの契約外」を明記するドキュメントコメント（英語）が追加されている
+- [x] 既存テスト `cargo test` がクリーン（評価ハーンはテスト対象外だがコンパイルは通ること）
+- [x] `cargo clippy --all-targets -- -D warnings` がクリーン
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -89,7 +89,7 @@ grep -n "Reading order is intentionally outside" examples/eval_bench/main.rs
 
 ## Definition of Done
 
-- [ ] `join_lines_for_eval` に「評価ハーン専用・暫定実装」コメントが `examples/eval_bench/main.rs` に追加されている
-- [ ] `cargo clippy --all-targets -- -D warnings` がクリーン
-- [ ] `cargo build --example eval_bench` が通る
-- [ ] コードレビュー完了（GitHub PR で approve）
+- [x] `join_lines_for_eval` に「評価ハーン専用・暫定実装」コメントが `examples/eval_bench/main.rs` に追加されている
+- [x] `cargo clippy --all-targets -- -D warnings` がクリーン
+- [x] `cargo build --example eval_bench` が通る
+- [x] コードレビュー完了（GitHub PR で approve）

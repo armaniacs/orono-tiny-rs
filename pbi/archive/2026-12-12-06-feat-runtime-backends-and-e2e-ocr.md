@@ -98,7 +98,7 @@ grep -rn "InferenceBackend" src/
 - [x] 全 BDD シナリオが自動テストとして実装されパスする
 - [x] 実モデル E2E テストが公式 Python 比 CER 差分 ≤ 0.2pt でパスする
 - [x] `cargo fmt` / `cargo clippy` / `cargo test` / `cargo check --no-default-features` が警告ゼロで通る
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] リファクタリング完了（グリーン後）
 - [x] ドキュメント更新済み（`pbi/README.md`・`README.md` 更新）
 

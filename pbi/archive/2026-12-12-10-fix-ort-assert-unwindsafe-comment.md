@@ -27,9 +27,9 @@ Scenario: ORT 初期化パニックが BackendInit エラーに変換される
 
 ## 受け入れ基準
 
-- [ ] `src/backend/ort.rs` の `from_bundle` 内 `catch_unwind` 呼び出し直前に、`AssertUnwindSafe` が安全な理由を説明するコメント（英語）が追加されている
-- [ ] 既存テスト `from_bundle_rejects_garbage_bytes` がパスする
-- [ ] `cargo clippy --all-targets --features ort -- -D warnings` がクリーン
+- [x] `src/backend/ort.rs` の `from_bundle` 内 `catch_unwind` 呼び出し直前に、`AssertUnwindSafe` が安全な理由を説明するコメント（英語）が追加されている
+- [x] 既存テスト `from_bundle_rejects_garbage_bytes` がパスする
+- [x] `cargo clippy --all-targets --features ort -- -D warnings` がクリーン
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -83,7 +83,7 @@ grep -n "catch_unwind" src/backend/ort.rs
 
 ## Definition of Done
 
-- [ ] rationale コメントが `src/backend/ort.rs` に追加されている
-- [ ] `cargo clippy --all-targets --features ort -- -D warnings` がクリーン
-- [ ] `cargo test --features ort` がクリーン（ORT 環境ありの場合）
-- [ ] コードレビュー完了（GitHub PR で approve）
+- [x] rationale コメントが `src/backend/ort.rs` に追加されている
+- [x] `cargo clippy --all-targets --features ort -- -D warnings` がクリーン
+- [x] `cargo test --features ort` がクリーン（ORT 環境ありの場合）
+- [x] コードレビュー完了（GitHub PR で approve）
