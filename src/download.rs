@@ -12,7 +12,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
@@ -122,7 +122,11 @@ pub(crate) fn asset_url(base_url: &str, filename: &str) -> String {
 fn temp_part_path(cache_dir: &Path, filename: &str) -> PathBuf {
     let seq = PART_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    cache_dir.join(format!(".{filename}.{pid}.{seq}.part"))
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    cache_dir.join(format!(".{filename}.{pid}.{seq}.{nanos}.part"))
 }
 
 /// Computes the lowercase hexadecimal SHA-256 digest of a file via streaming I/O.
