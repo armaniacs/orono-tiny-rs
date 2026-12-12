@@ -231,3 +231,19 @@ cargo run --release --example eval_bench -- \
 
 - 条件: Apple M1、`--release`、`--warmup 1 --runs 3`。速度は変更前/後バイナリを交互に実行して系統負荷の差を抑えた。RSS は `/usr/bin/time -l` の単発値で、割当て戦略の違いにより差は小さい。
 - 自動テスト: `Tensor::from_shape` が従来の `Array4`/`Array3 -> Tensor` 変換とバイト単位で一致すること、実モデルの ONNX Runtime 参照テスト、合成 10 頁の CER 一致。`cargo test` 98 passed、`cargo check --features ort` 通過。
+
+---
+
+## 9. PBI-19 CTCデコード高速化の付加測定（2026-12-13 実施）
+
+CTC の softmax 分母計算を `f64::exp` から `f32::exp` へ変更し、確率の累積は引き続き `f64` で行う。文字列・CTC collapsing・公開 API は変更していない。
+
+| 対象 | 変更前 | 変更後 | 差分 |
+|---|---:|---:|---:|
+| 200 ステップのデコード（同一バイナリ内 A/B 3 回の中央値） | 7.33 ms/decode | 5.71 ms/decode | 約 -22% |
+| 実モデル合成 10 頁の文字列 | 92 行 | 92 行 | 全行一致 |
+| 実モデル合成 10 頁の信頼度最大差分 | - | `5.960464477539063e-08` | `<= 1e-6` |
+| 合成 10 頁の頁別 CER | 13.83%（全体平均） | 13.83%（全体平均） | 0.00pt |
+
+- マイクロベンチは `cargo test --release --lib recognize::ctc::tests::bench_decode -- --ignored --nocapture`。参照実装と最適化実装を同一プロセスで交互に 20 回ずつ実行し、3 回の中央値を採用した。
+- 自動テスト: ランダム logits（1・2・17・200 ステップ）と極端 logits（`1e30`・`±Infinity`）で、参照実装と文字列が完全一致し信頼度差が `1e-6` 以内であることを確認。`cargo test` 99 passed、`cargo check --features ort` 通過。
