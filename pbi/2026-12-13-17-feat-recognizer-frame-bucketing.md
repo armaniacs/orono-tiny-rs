@@ -31,10 +31,10 @@ Scenario: 極端な長短行が混在しても精度が変わらない
 
 ## 受け入れ基準
 
-- [ ] 合成 `mixed` 2頁の `run_recognizer` 呼び出し回数が現行以下（テストで計数）
-- [ ] 合成10頁の頁別CERが現行と **0.00pt差分**
-- [ ] 認識中央値が回帰しない（`eval_bench` 着手前後比較、悪化なし）
-- [ ] 公開API・`OronoConfig` の変更なし
+- [x] 合成 `mixed` 2頁の `run_recognizer` 呼び出し回数が現行以下（テストで計数）
+- [x] 合成10頁の頁別CERが現行と **0.00pt差分**
+- [x] 認識中央値が回帰しない（`eval_bench` 着手前後比較、悪化なし）
+- [x] 公開API・`OronoConfig` の変更なし
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -84,6 +84,13 @@ grep -n "max_batch_size" src/config.rs
 
 確認済み（2026-12-13）: グループ化は `(orientation, frames)` 完全一致（`src/recognize/mod.rs`）。`max_batch_size` 既定 32。バケット統合は未実装。
 
+### 実装結果（2026-12-13）
+
+- 内部定数 `FRAME_BUCKET_SIZE = 8` でフレーム数を切り上げ、近い行長を同じ `(orientation, bucket)` グループにまとめた。
+- Crop の長軸末尾に白（`0.0`）を padding して詰める。CTC デコードは `crops[index].frames` までに制限し、padding 由来の文字を防ぐ。
+- 同じ元フレーム長だけのグループは PBI-16 の並列分割を維持し、複数の元フレーム長を含む小グループは 1 バッチにまとめる。
+- 合成 10 頁の頁別 CER は変更前と全頁で一致（0.00pt）。最終計測の認識中央値は 113.4 ms → 79.2 ms、合計中央値は 1883.2 ms → 1374.6 ms（速度は負荷変動を含む参考値）。詳細は評価レポート §7。
+
 ### 実装手順
 
 1. 散らばり fixture での呼び出し回数テストを Red で書く。
@@ -98,8 +105,8 @@ grep -n "max_batch_size" src/config.rs
 
 ## Definition of Done
 
-- [ ] 全BDDシナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] 全BDDシナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 - [ ] コードレビュー完了
-- [ ] ドキュメント更新済み（`pbi/README.md` ステータス更新）
+- [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）
