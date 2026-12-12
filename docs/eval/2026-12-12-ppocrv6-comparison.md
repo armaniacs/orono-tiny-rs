@@ -214,3 +214,20 @@ cargo run --release --example eval_bench -- \
 
 - 条件: Apple M1、`--release`、`--warmup 1 --runs 3`。CER は全 10 頁で完全一致。速度はシステム負荷の変動を含む参考値である。
 - 自動テスト: フレーム→バケット境界（0・1・8・9・16・17・25）、縦横両方向の padding 内容、近い行長の 1 バッチ化、`max_batch_size=1`、元フレーム prefix を超える文字が出力されないこと、並列結果順序。`cargo test` 97 passed。
+
+---
+
+## 8. PBI-18 ホットループのコピー排除（2026-12-13 実施）
+
+`tract` バックエンドの検出・認識入力について、`slice -> Vec -> ndarray -> Tensor` の経路を `Tensor::from_shape(slice)` の直接コピーへ置き換えた。連続な出力は `iter().copied().collect()` ではなく `as_slice().to_vec()` で一括コピーする。公開 API・`OronoConfig`・モデル演算は変更していない。
+
+| 対象 | 変更前 | 変更後 | 差分 |
+|---|---:|---:|---:|
+| ピークRSS（10 頁連続） | 522,076,160 B | 516,849,664 B | -5,226,496 B（約 -1.0%） |
+| ピークメモリ footprint | 511,607,648 B | 506,479,432 B | -5,128,216 B |
+| 合計中央値（交互 A/B の各3回の中央値） | 1667.8 ms | 1645.2 ms | -1.4% |
+| 認識中央値（同 A/B） | 100.2 ms | 93.8 ms | -6.4% |
+| 合成 10 頁の頁別 CER | 13.83%（全体平均） | 13.83%（全体平均） | 0.00pt |
+
+- 条件: Apple M1、`--release`、`--warmup 1 --runs 3`。速度は変更前/後バイナリを交互に実行して系統負荷の差を抑えた。RSS は `/usr/bin/time -l` の単発値で、割当て戦略の違いにより差は小さい。
+- 自動テスト: `Tensor::from_shape` が従来の `Array4`/`Array3 -> Tensor` 変換とバイト単位で一致すること、実モデルの ONNX Runtime 参照テスト、合成 10 頁の CER 一致。`cargo test` 98 passed、`cargo check --features ort` 通過。

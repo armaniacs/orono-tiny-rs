@@ -31,10 +31,10 @@ Scenario: 空画像・極小画像でもコピー排除パスが正しく動作�
 
 ## 受け入れ基準
 
-- [ ] 合成10頁連続処理のピークRSSが着手前から **増加しない**
-- [ ] 合成10頁の頁別CERが着手前と **0.00pt差分**（テキスト一字一句同一でも可）
-- [ ] レイテンシ中央値が回帰しない（`eval_bench` 着手前後比較）
-- [ ] 公開APIの変更なし
+- [x] 合成10頁連続処理のピークRSSが着手前から **増加しない**
+- [x] 合成10頁の頁別CERが着手前と **0.00pt差分**（テキスト一字一句同一でも可）
+- [x] レイテンシ中央値が回帰しない（`eval_bench` 着手前後比較）
+- [x] 公開APIの変更なし
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -84,6 +84,14 @@ grep -n "to_vec()\|vec!\|collect()\|clone()" src/backend/tract.rs src/recognize/
 - `src/recognize/mod.rs:54` `packed.extend_from_slice`（バッチ詰め直し。形状上必要な場合は残す）
 - `src/recognize/mod.rs:90` `polygon.clone()`（出力に必要なため残す可能性大。変更可否を検討）
 
+### 実装結果（2026-12-13）
+
+- `tract` の検出・認識入力を `Tensor::from_shape` の直接コピーへ変更し、中間 `Vec`/`ndarray` を排除した。
+- 連続出力の flatten を `as_slice().to_vec()` に変更し、要素走査コピーを一括コピーへ置き換えた。
+- 合成 10 頁の CER は全頁で一致。ピークRSS は 522,076,160 B → 516,849,664 B（約 5 MB 減）。
+- 変更前/後バイナリの交互 A/B では、合計中央値 1667.8 ms → 1645.2 ms、認識中央値 100.2 ms → 93.8 ms とわずかに改善。詳細は評価レポート §8。
+- `ort` バックエンドは変更していない（任意 native feature、実行用 dylib なしのため compile check のみ）。
+
 ### 実装手順
 
 1. 全文一致の統合テストを書く（現行でグリーン確認）。
@@ -98,8 +106,8 @@ grep -n "to_vec()\|vec!\|collect()\|clone()" src/backend/tract.rs src/recognize/
 
 ## Definition of Done
 
-- [ ] 全BDDシナリオが自動テストとして実装されパスする（RSS比較は手動レポート）
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] 全BDDシナリオが自動テストとして実装されパスする（RSS比較は手動レポート）
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 - [ ] コードレビュー完了
-- [ ] ドキュメント更新済み（`pbi/README.md` ステータス更新）
+- [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）

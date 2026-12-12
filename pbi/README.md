@@ -8,7 +8,7 @@
 |---|---|---|---|---|---|---|---|---|
 | 16 | [2026-12-13-16-feat-line-level-parallelism.md](2026-12-13-16-feat-line-level-parallelism.md) | 行単位並列化（認識＋検出前後処理、`std::thread::scope`、公開API不変） | feat | なし | High（最大の高速化余地） | 8 | - | DONE (レビュー待ち) |
 | 17 | [2026-12-13-17-feat-recognizer-frame-bucketing.md](2026-12-13-17-feat-recognizer-frame-bucketing.md) | 認識器フレームバケット統合（推論呼び出し削減、公開API不変） | feat | なし | Medium | 3 | - | DONE (レビュー待ち) |
-| 18 | [2026-12-13-18-feat-eliminate-hot-loop-copies.md](2026-12-13-18-feat-eliminate-hot-loop-copies.md) | ホットループのコピー排除（ピークメモリ削減、公開API不変） | feat | なし | Medium（hygiene） | 3 | - | READY |
+| 18 | [2026-12-13-18-feat-eliminate-hot-loop-copies.md](2026-12-13-18-feat-eliminate-hot-loop-copies.md) | ホットループのコピー排除（ピークメモリ削減、公開API不変） | feat | なし | Medium（hygiene） | 3 | - | DONE (レビュー待ち) |
 | 19 | [2026-12-13-19-feat-ctc-decode-pruning.md](2026-12-13-19-feat-ctc-decode-pruning.md) | CTCデコード高速化（等価性保証つき、公開API不変） | feat | なし | Low（効果検証後に判断） | 3 | - | READY |
 
 ## 完了・アーカイブ済み（`pbi/archive/`）
