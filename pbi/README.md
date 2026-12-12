@@ -15,6 +15,12 @@
 | 07 | [2026-12-12-07-feat-optional-hf-model-download.md](2026-12-12-07-feat-optional-hf-model-download.md) | 任意 `download` feature（純 Rust HTTP/TLS、HF 固定リビジョン取得＋SHA-256 検証） | feat | 03 | Medium | 5 | DONE |
 | 08 | [2026-12-12-08-feat-ppocrv6-eval-harness.md](2026-12-12-08-feat-ppocrv6-eval-harness.md) | 合成＋ローカル実スキャン評価ハーネスと PP-OCRv6 精度・速度・ルビ比較レポート | feat | 06 | High | 5 | DONE |
 | 09 | [2026-12-12-09-feat-public-release-and-pdfukei-guide.md](2026-12-12-09-feat-public-release-and-pdfukei-guide.md) | `github.com/armaniacs/orono-tiny-rs` 初回公開チェックリストと `pdfukei` アダプタ連携ガイド | feat | 06, 08 | Medium | 3 | DONE |
+| 10 | [2026-12-12-10-fix-ort-assert-unwindsafe-comment.md](2026-12-12-10-fix-ort-assert-unwindsafe-comment.md) | ort `catch_unwind(AssertUnwindSafe)` の rationale コメント追加 | fix | なし | Low | 1 | TODO |
+| 11 | [2026-12-12-11-fix-download-fast-path-toc-tou-comment.md](2026-12-12-11-fix-download-fast-path-toc-tou-comment.md) | download 高速パスの TOCTOU 時間窓をコメントで明記 | fix | なし | Low | 1 | TODO |
+| 12 | [2026-12-12-12-fix-download-part-collision-resistance.md](2026-12-12-12-fix-download-part-collision-resistance.md) | download `.part` 一時ファイル名の衝突耐性向上 | fix | なし | Low | 2 | TODO |
+| 13 | [2026-12-12-13-fix-recognize-steps-min-comment.md](2026-12-12-13-fix-recognize-steps-min-comment.md) | recognize `steps.min(*frames)` の意図をコメントで明記 | fix | なし | Low | 1 | TODO |
+| 14 | [2026-12-12-14-fix-letterbox-oversize-comment.md](2026-12-12-14-fix-letterbox-oversize-comment.md) | letterbox 入力 oversize 時の白パディング挙動をコメントで明記 | fix | なし | Low | 1 | TODO |
+| 15 | [2026-12-12-15-fix-eval-bench-temporary-comment.md](2026-12-12-15-fix-eval-bench-temporary-comment.md) | eval_bench `join_lines_for_eval` を評価ハーン専用・暫定実装と明記 | fix | なし | Low | 1 | TODO |
 
 ## 依存関係と並列化の目安
 
