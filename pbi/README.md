@@ -9,7 +9,7 @@
 | 01 | [2026-12-12-01-feat-crate-skeleton-and-ci.md](2026-12-12-01-feat-crate-skeleton-and-ci.md) | クレート骨組み・公開 API 型定義・feature 設計・CI 基盤 | feat | なし | High (基盤) | 3 | DONE |
 | 02 | [2026-12-12-02-feat-int8-runtime-spike.md](2026-12-12-02-feat-int8-runtime-spike.md) | Phase 0 スパイク: INT8 ONNX 演算子検査・`tract-onnx` 実行検証・Python パリティ比較 | feat (Spike) | 01 | Highest (ゲート) | 5 | DONE |
 | 03 | [2026-12-12-03-feat-model-bundle-loader-sha256.md](2026-12-12-03-feat-model-bundle-loader-sha256.md) | オフラインモデルローダ（`from_dir`/`from_bytes`）・SHA-256 検証・`vocab.json` パーサ | feat | 01 | High | 3 | DONE |
-| 04 | [2026-12-12-04-feat-koume-line-detection-pipeline.md](2026-12-12-04-feat-koume-line-detection-pipeline.md) | Koume 行検出前処理・後処理の純 Rust 実装（Letterbox/PSE/輪郭/回転 quad/書字方向） | feat | 01 | High | 8 | READY |
+| 04 | [2026-12-12-04-feat-koume-line-detection-pipeline.md](2026-12-12-04-feat-koume-line-detection-pipeline.md) | Koume 行検出前処理・後処理の純 Rust 実装（Letterbox/PSE/輪郭/回転 quad/書字方向） | feat | 01 | High | 8 | DONE |
 | 05 | [2026-12-12-05-feat-kibinago-line-recognition-pipeline.md](2026-12-12-05-feat-kibinago-line-recognition-pipeline.md) | Kibinago 縦横認識前処理・後処理の純 Rust 実装（射影変換/16px パディング/CTC+信頼度） | feat | 01, 03 | High | 5 | READY |
 | 06 | [2026-12-12-06-feat-runtime-backends-and-e2e-ocr.md](2026-12-12-06-feat-runtime-backends-and-e2e-ocr.md) | 推論バックエンド本実装（`tract` / 任意 `ort`）と `OronoOcr` E2E 統合 | feat | 02, 03, 04, 05 | High | 8 | BLOCKED (04, 05) |
 | 07 | [2026-12-12-07-feat-optional-hf-model-download.md](2026-12-12-07-feat-optional-hf-model-download.md) | 任意 `download` feature（純 Rust HTTP/TLS、HF 固定リビジョン取得＋SHA-256 検証） | feat | 03 | Medium | 5 | READY |

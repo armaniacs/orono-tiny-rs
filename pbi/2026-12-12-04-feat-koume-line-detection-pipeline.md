@@ -26,11 +26,11 @@ Scenario: スコア不足や極小ノイズ領域・空ページを安全に除�
 
 ## 受け入れ基準
 
-- [ ] Letterbox 前処理が `scale = 1024 / max(h, w)`、偶数丸め（half-to-even）、エリア平均縮小、左上白（255）パディング後 ImageNet 正規化（NCHW `[1, 3, 1024, 1024]`）、分離最近傍 `valid` マスク（`[1, 1024, 1024]` bool）を上流 `letterbox.mjs` / `_pipeline.py` と一致する仕様で実装している
-- [ ] PSE（Progressive Scale Expansion）が `logit > 0 && valid` の 2 値化、`core &= full`、4 近傍連結成分（`min_area = 8`）、上下左右順 FIFO BFS 拡張、平均確率スコア `>= 0.85` フィルタを実装している
-- [ ] 輪郭抽出・`approxPolyDP`（`0.002 * arcLength`）・凸包＋回転キャリパー法による最小外接回転矩形（`minAreaRect`）で `+x` 最接近辺から時計回りの 4 点 `quad` と元画像座標系の `polygon` を返す
-- [ ] 書字方向判定が上流と同一基準（`norm(q3 - q0) < norm(q1 - q0)` で `Horizontal`、それ以外で `Vertical`）である
-- [ ] 1x1 画像・極端なアスペクト比（例: 4000x50）・全背景画像・傾いた矩形でパニックや NaN が発生しない
+- [x] Letterbox 前処理が `scale = 1024 / max(h, w)`、偶数丸め（half-to-even）、エリア平均縮小、左上白（255）パディング後 ImageNet 正規化（NCHW `[1, 3, 1024, 1024]`）、分離最近傍 `valid` マスク（`[1, 1024, 1024]` bool）を上流 `letterbox.mjs` / `_pipeline.py` と一致する仕様で実装している
+- [x] PSE（Progressive Scale Expansion）が `logit > 0 && valid` の 2 値化、`core &= full`、4 近傍連結成分（`min_area = 8`）、上下左右順 FIFO BFS 拡張、平均確率スコア `>= 0.85` フィルタを実装している
+- [x] 輪郭抽出・`approxPolyDP`（`0.002 * arcLength`）・凸包＋回転キャリパー法による最小外接回転矩形（`minAreaRect`）で `+x` 最接近辺から時計回りの 4 点 `quad` と元画像座標系の `polygon` を返す
+- [x] 書字方向判定が上流と同一基準（`norm(q3 - q0) < norm(q1 - q0)` で `Horizontal`、それ以外で `Vertical`）である
+- [x] 1x1 画像・極端なアスペクト比（例: 4000x50）・全背景画像・傾いた矩形でパニックや NaN が発生しない
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -99,9 +99,9 @@ grep -rn "detect\|DetectedLine" src/
 
 ## Definition of Done
 
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
-- [ ] `cargo fmt` / `cargo clippy` / `cargo test` が警告ゼロで通る
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] `cargo fmt` / `cargo clippy` / `cargo test` が警告ゼロで通る
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み（`pbi/README.md` ステータス更新）
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）

@@ -7,6 +7,7 @@
 
 mod backend;
 mod config;
+mod detect;
 mod error;
 mod loader;
 mod manifest;
@@ -114,10 +115,7 @@ impl OronoOcr {
 
     /// Runs Koume line detection only, returning raw line geometries and orientations.
     pub fn detect(&mut self, image: &DynamicImage) -> Result<Vec<DetectedLine>, OronoError> {
-        let _ = (&mut self.backend, image);
-        Err(OronoError::Inference(
-            "Koume detection pipeline will be wired in PBI-004 and PBI-006".to_string(),
-        ))
+        detect::detect_lines(self.backend.as_mut(), image, &self.config)
     }
 
     /// Runs Kibinago line recognition on pre-detected lines.
