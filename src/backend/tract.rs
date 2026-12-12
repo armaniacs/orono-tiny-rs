@@ -1,0 +1,593 @@
+//! Pure-Rust `tract-onnx` inference backend (default runtime).
+//!
+//! Loading and execution patterns follow the Phase 0 spike results recorded in
+//! `docs/adr/0001-runtime-selection.md`:
+//!
+//! - Koume detector: pin input facts, keep only the `text_logits` output outlet,
+//!   optimize once, and reuse the runnable plan for every page.
+//! - Kibinago recognizers: keep the decluttered `TypedModel` base, serve frequent
+//!   `(batch, frames)` shapes from a bounded concretized-plan cache built with
+//!   `TypedModel::set_symbols`, and fall back to a single native-symbolic plan for
+//!   uncached shapes (never call `set_input_fact` on the existing `batch`/`length`
+//!   symbols — that fails with `Impossible to unify Sym(batch)`).
+
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
+
+use tract_onnx::prelude::*;
+
+use crate::backend::{
+    require_output_names, validate_kibinago_logits_shape, validate_koume_text_logits_shape,
+    InferenceBackend, KIBINAGO_FRAME_WIDTH, KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE,
+    MAX_PLAN_CACHE_ENTRIES,
+};
+use crate::error::OronoError;
+use crate::loader::ModelBundle;
+use crate::types::Orientation;
+
+/// Koume detector output kept for the OCR pipeline.
+const DETECTOR_OUTPUT: &str = "text_logits";
+/// Canonical Koume outputs; all four must exist so swapped model bytes fail fast.
+const DETECTOR_OUTPUTS: [&str; 4] = ["lem", "page_tokens", "text_logits", "image_logits"];
+/// Kibinago recognizer output carrying CTC logits.
+const RECOGNIZER_OUTPUT: &str = "logits";
+
+/// Cache key for concretized recognizer plans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct PlanKey {
+    vertical: bool,
+    batch: usize,
+    frames: usize,
+}
+
+/// Bounded FIFO cache for concretized recognizer plans.
+///
+/// Insertion order decides eviction so a long-running process serving many
+/// distinct `(batch, frames)` shapes cannot grow memory without limit.
+struct BoundedCache<K: Eq + Hash + Copy, V> {
+    map: HashMap<K, V>,
+    order: VecDeque<K>,
+    capacity: usize,
+}
+
+impl<K: Eq + Hash + Copy, V> BoundedCache<K, V> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+            capacity: capacity.max(1),
+        }
+    }
+
+    fn get(&self, key: &K) -> Option<&V> {
+        self.map.get(key)
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        if self.map.contains_key(&key) {
+            return;
+        }
+        while self.map.len() >= self.capacity {
+            match self.order.pop_front() {
+                Some(oldest) => {
+                    self.map.remove(&oldest);
+                }
+                None => break,
+            }
+        }
+        self.order.push_back(key);
+        self.map.insert(key, value);
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+}
+
+/// Shared-ownership runnable plan (`into_runnable` returns `Arc`-wrapped plans).
+type SharedPlan = Arc<TypedRunnableModel>;
+
+/// Pure-Rust inference backend built on `tract-onnx`.
+pub(crate) struct TractBackend {
+    detector: SharedPlan,
+    recognizer_base: [TypedModel; 2],
+    recognizer_fallback: [SharedPlan; 2],
+    plans: BoundedCache<PlanKey, SharedPlan>,
+}
+
+impl TractBackend {
+    /// Parses and optimizes all three models from an already verified bundle.
+    pub(crate) fn from_bundle(bundle: &ModelBundle) -> Result<Self, OronoError> {
+        let detector = load_detector(&bundle.detector_onnx)?;
+        let (base_v, fallback_v) = load_recognizer(&bundle.recognizer_vertical_onnx, "kibinago_v")?;
+        let (base_h, fallback_h) =
+            load_recognizer(&bundle.recognizer_horizontal_onnx, "kibinago_h")?;
+        Ok(Self {
+            detector,
+            recognizer_base: [base_v, base_h],
+            recognizer_fallback: [fallback_v, fallback_h],
+            plans: BoundedCache::new(MAX_PLAN_CACHE_ENTRIES),
+        })
+    }
+
+    /// Returns the cached concretized plan for `(vertical, batch, frames)`,
+    /// building and caching it on a miss.
+    fn concretized_plan(
+        &mut self,
+        vertical: bool,
+        batch: usize,
+        frames: usize,
+    ) -> Result<(), OronoError> {
+        let key = PlanKey {
+            vertical,
+            batch,
+            frames,
+        };
+        if self.plans.get(&key).is_some() {
+            return Ok(());
+        }
+        let plan = concretize(
+            &self.recognizer_base[orientation_index(vertical)],
+            batch,
+            frames,
+        )?;
+        self.plans.insert(key, plan);
+        Ok(())
+    }
+}
+
+impl InferenceBackend for TractBackend {
+    fn run_detector(&mut self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        let size = KOUME_INPUT_SIZE;
+        if x.len() != 3 * size * size {
+            return Err(OronoError::Inference(format!(
+                "unexpected koume input length: expected {}, got {}",
+                3 * size * size,
+                x.len()
+            )));
+        }
+        if valid.len() != size * size {
+            return Err(OronoError::Inference(format!(
+                "unexpected koume valid-mask length: expected {}, got {}",
+                size * size,
+                valid.len()
+            )));
+        }
+        let x_tensor = tract_ndarray::Array4::from_shape_vec((1, 3, size, size), x.to_vec())
+            .map_err(|err| OronoError::Inference(format!("invalid koume input shape: {err}")))?
+            .into_tensor();
+        let valid_tensor = tract_ndarray::Array3::from_shape_vec((1, size, size), valid.to_vec())
+            .map_err(|err| OronoError::Inference(format!("invalid koume mask shape: {err}")))?
+            .into_tensor();
+        let outputs = self
+            .detector
+            .run(tvec!(x_tensor.into(), valid_tensor.into()))
+            .map_err(|err| OronoError::Inference(format!("koume inference failed: {err:?}")))?;
+        let view = outputs[0]
+            .to_plain_array_view::<f32>()
+            .map_err(|err| OronoError::Inference(format!("invalid koume output: {err:?}")))?;
+        validate_koume_text_logits_shape(view.shape())?;
+        Ok(view.iter().copied().collect())
+    }
+
+    fn run_recognizer(
+        &mut self,
+        orientation: Orientation,
+        batch: usize,
+        frames: usize,
+        x: &[f32],
+    ) -> Result<(usize, Vec<f32>), OronoError> {
+        let vertical = orientation == Orientation::Vertical;
+        if batch == 0 {
+            return Err(OronoError::Inference(
+                "recognizer batch must be at least 1".to_string(),
+            ));
+        }
+        if frames == 0 {
+            return Err(OronoError::Inference(
+                "recognizer frames must be at least 1".to_string(),
+            ));
+        }
+        let length = frames * KIBINAGO_FRAME_WIDTH;
+        let per_item = length * KIBINAGO_SHORT_SIDE;
+        if x.len() != batch * per_item {
+            return Err(OronoError::Inference(format!(
+                "unexpected recognizer input length: expected {}, got {}",
+                batch * per_item,
+                x.len()
+            )));
+        }
+        let shape4 = if vertical {
+            (batch, 1, length, KIBINAGO_SHORT_SIDE)
+        } else {
+            (batch, 1, KIBINAGO_SHORT_SIDE, length)
+        };
+        let build_tensor = || {
+            tract_ndarray::Array4::from_shape_vec(shape4, x.to_vec())
+                .map(|array| array.into_tensor())
+                .map_err(|err| OronoError::Inference(format!("invalid recognizer input: {err}")))
+        };
+
+        // Prefer the concretized bucket plan; fall back to the native-symbolic
+        // single plan when concretization fails for an unusual shape.
+        let key = PlanKey {
+            vertical,
+            batch,
+            frames,
+        };
+        let _ = self.concretized_plan(vertical, batch, frames);
+        if let Some(plan) = self.plans.get(&key) {
+            let tensor = build_tensor()?;
+            if let Ok(outputs) = plan.run(tvec!(tensor.into())) {
+                if let Ok(decoded) = decode_logits(&outputs, batch, length) {
+                    return Ok(decoded);
+                }
+            }
+        }
+        let tensor = build_tensor()?;
+        let fallback = &self.recognizer_fallback[orientation_index(vertical)];
+        let outputs = fallback
+            .run(tvec!(tensor.into()))
+            .map_err(|err| OronoError::Inference(format!("kibinago inference failed: {err:?}")))?;
+        decode_logits(&outputs, batch, length)
+    }
+}
+
+fn orientation_index(vertical: bool) -> usize {
+    usize::from(!vertical)
+}
+
+/// Loads the Koume detector, keeping only the `text_logits` output outlet.
+fn load_detector(bytes: &[u8]) -> Result<SharedPlan, OronoError> {
+    let mut model = tract_onnx::onnx()
+        .model_for_read(&mut &bytes[..])
+        .map_err(|err| OronoError::BackendInit(format!("failed to parse koume model: {err:?}")))?;
+    require_output_names("koume", &output_labels(&model), &DETECTOR_OUTPUTS)?;
+    model
+        .set_input_fact(
+            0,
+            f32::fact([1, 3, KOUME_INPUT_SIZE, KOUME_INPUT_SIZE]).into(),
+        )
+        .map_err(|err| OronoError::BackendInit(format!("invalid koume input x: {err:?}")))?;
+    model
+        .set_input_fact(
+            1,
+            bool::fact([1, KOUME_INPUT_SIZE, KOUME_INPUT_SIZE]).into(),
+        )
+        .map_err(|err| OronoError::BackendInit(format!("invalid koume input valid: {err:?}")))?;
+    let outlets: Vec<OutletId> = model
+        .output_outlets()
+        .map_err(|err| OronoError::BackendInit(format!("koume has no outputs: {err:?}")))?
+        .to_vec();
+    let text_logits = outlets
+        .iter()
+        .find(|outlet| model.outlet_label(**outlet) == Some(DETECTOR_OUTPUT))
+        .copied()
+        .ok_or_else(|| {
+            OronoError::BackendInit("koume is missing required output \"text_logits\"".to_string())
+        })?;
+    model.select_output_outlets(&[text_logits]).map_err(|err| {
+        OronoError::BackendInit(format!("failed to prune koume outputs: {err:?}"))
+    })?;
+    model
+        .into_optimized()
+        .map_err(|err| OronoError::BackendInit(format!("failed to optimize koume: {err:?}")))?
+        .into_runnable()
+        .map_err(|err| OronoError::BackendInit(format!("failed to build koume plan: {err:?}")))
+}
+
+/// Loads one Kibinago recognizer, returning the decluttered base model plus a
+/// native-symbolic fallback plan for uncached shapes.
+fn load_recognizer(bytes: &[u8], tag: &str) -> Result<(TypedModel, SharedPlan), OronoError> {
+    let fail = |what: &str, err: String| OronoError::BackendInit(format!("{tag}: {what}: {err}"));
+    let parse = || {
+        tract_onnx::onnx()
+            .model_for_read(&mut &bytes[..])
+            .map_err(|err| fail("failed to parse model", format!("{err:?}")))
+    };
+    let model = parse()?;
+    require_output_names(tag, &output_labels(&model), &[RECOGNIZER_OUTPUT])?;
+    let base = model
+        .into_typed()
+        .map_err(|err| fail("failed to type model", format!("{err:?}")))?
+        .into_decluttered()
+        .map_err(|err| fail("failed to declutter model", format!("{err:?}")))?;
+    // The fallback plan is built from a fresh parse so the decluttered base
+    // stays untouched for `set_symbols` concretization.
+    let fallback = parse()?
+        .into_optimized()
+        .map_err(|err| fail("failed to optimize fallback plan", format!("{err:?}")))?
+        .into_runnable()
+        .map_err(|err| fail("failed to build fallback plan", format!("{err:?}")))?;
+    Ok((base, fallback))
+}
+
+/// Builds a concretized plan for one `(batch, frames)` bucket.
+fn concretize(base: &TypedModel, batch: usize, frames: usize) -> Result<SharedPlan, OronoError> {
+    let length = frames * KIBINAGO_FRAME_WIDTH;
+    let mut subs: HashMap<Symbol, TDim> = HashMap::new();
+    if let Some(symbol) = base.symbols.get("batch") {
+        subs.insert(symbol, (batch as i64).to_dim());
+    }
+    if let Some(symbol) = base.symbols.get("length") {
+        subs.insert(symbol, (length as i64).to_dim());
+    }
+    if subs.is_empty() {
+        return Err(OronoError::Inference(
+            "recognizer model has no batch/length symbols to concretize".to_string(),
+        ));
+    }
+    base.set_symbols(&subs)
+        .map_err(|err| {
+            OronoError::Inference(format!("failed to bind recognizer symbols: {err:?}"))
+        })?
+        .into_optimized()
+        .map_err(|err| OronoError::Inference(format!("failed to optimize recognizer: {err:?}")))?
+        .into_runnable()
+        .map_err(|err| OronoError::Inference(format!("failed to build recognizer plan: {err:?}")))
+}
+
+/// Validates output shape and flattens logits to row-major `(batch, steps, 8708)`.
+fn decode_logits(
+    outputs: &[TValue],
+    batch: usize,
+    length: usize,
+) -> Result<(usize, Vec<f32>), OronoError> {
+    let view = outputs
+        .first()
+        .ok_or_else(|| OronoError::Inference("recognizer returned no outputs".to_string()))?
+        .to_plain_array_view::<f32>()
+        .map_err(|err| OronoError::Inference(format!("invalid recognizer output: {err:?}")))?;
+    let steps = validate_kibinago_logits_shape(view.shape(), batch, length)?;
+    Ok((steps, view.iter().copied().collect()))
+}
+
+/// Collects ONNX output names in outlet order for contract validation.
+fn output_labels(model: &InferenceModel) -> Vec<String> {
+    let Ok(outlets) = model.output_outlets() else {
+        return Vec::new();
+    };
+    outlets
+        .iter()
+        .filter_map(|outlet| model.outlet_label(*outlet))
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::VOCAB_SIZE;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn plan_cache_returns_hits_and_evicts_oldest_first() {
+        let mut cache: BoundedCache<u32, u32> = BoundedCache::new(2);
+        assert!(cache.get(&1).is_none());
+
+        cache.insert(1, 10);
+        cache.insert(2, 20);
+        assert_eq!(cache.get(&1), Some(&10));
+        assert_eq!(cache.get(&2), Some(&20));
+        assert_eq!(cache.len(), 2);
+
+        // Re-inserting an existing key keeps the original value and order.
+        cache.insert(1, 99);
+        assert_eq!(cache.get(&1), Some(&10));
+
+        // Inserting past capacity evicts the least-recently-inserted key.
+        cache.insert(3, 30);
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&1).is_none());
+        assert_eq!(cache.get(&2), Some(&20));
+        assert_eq!(cache.get(&3), Some(&30));
+    }
+
+    #[test]
+    fn load_detector_rejects_garbage_bytes() {
+        let err = load_detector(b"not-an-onnx-model").unwrap_err();
+        assert!(matches!(err, OronoError::BackendInit(_)));
+    }
+
+    #[test]
+    fn load_recognizer_rejects_garbage_bytes() {
+        let err = load_recognizer(b"not-an-onnx-model", "kibinago_v").unwrap_err();
+        assert!(matches!(err, OronoError::BackendInit(_)));
+        assert!(err.to_string().contains("kibinago_v"));
+    }
+
+    /// Deterministic filler input when no `ORONO_SPIKE_REF_DIR` bins exist.
+    fn pseudo_random(len: usize, seed: u64) -> Vec<f32> {
+        let mut state = seed | 1;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                ((state >> 11) as f32) / (u64::MAX as f32) - 0.5
+            })
+            .collect()
+    }
+
+    fn read_f32_bin(path: &Path) -> Option<Vec<f32>> {
+        let bytes = std::fs::read(path).ok()?;
+        if bytes.len() % 4 != 0 {
+            return None;
+        }
+        Some(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|chunk| f32::from_le_bytes(*chunk))
+                .collect(),
+        )
+    }
+
+    fn max_abs_diff(a: &[f32], b: &[f32]) -> Option<f32> {
+        if a.len() != b.len() {
+            return None;
+        }
+        Some(
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f32, f32::max),
+        )
+    }
+
+    fn argmax_match_rate(a: &[f32], b: &[f32], steps: usize, classes: usize) -> Option<f64> {
+        if classes == 0 || a.len() < steps * classes || b.len() < steps * classes {
+            return None;
+        }
+        if steps == 0 {
+            return Some(1.0);
+        }
+        let mut matches = 0usize;
+        for t in 0..steps {
+            let arg = |logits: &[f32]| {
+                logits[t * classes..(t + 1) * classes]
+                    .iter()
+                    .enumerate()
+                    .max_by(|(_, x), (_, y)| x.total_cmp(y))
+                    .map(|(index, _)| index)
+                    .unwrap_or(0)
+            };
+            if arg(a) == arg(b) {
+                matches += 1;
+            }
+        }
+        Some(matches as f64 / steps as f64)
+    }
+
+    fn binary_mask_match_rate(a: &[f32], b: &[f32]) -> f64 {
+        if a.is_empty() || a.len() != b.len() {
+            return 0.0;
+        }
+        let matches = a
+            .iter()
+            .zip(b.iter())
+            .filter(|(&x, &y)| (x > 0.0) == (y > 0.0))
+            .count();
+        matches as f64 / a.len() as f64
+    }
+
+    fn models_dir() -> PathBuf {
+        std::env::var("ORONO_MODELS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("orono-tiny-models"))
+    }
+
+    /// Real-model parity: identical inputs must decode identically to
+    /// Python `onnxruntime` reference outputs.
+    ///
+    /// Requires `ORONO_MODELS_DIR` (defaults to `./orono-tiny-models`,
+    /// git-ignored). When `ORONO_SPIKE_REF_DIR` points at reference bins
+    /// (little-endian `f32`, spike naming: `koume_x.f32`,
+    /// `koume_text_logits_pyort.f32`, `{kib_v,kib_h}_f{frames}_{x,logits_pyort}.f32`),
+    /// numerical parity is asserted; otherwise only I/O contract shapes are checked.
+    ///
+    /// Reference bins can be regenerated with stock `onnxruntime`:
+    ///
+    /// ```sh
+    /// python3 - <<'EOF'
+    /// import numpy as np, onnxruntime as ort
+    /// rng = np.random.default_rng(20261212)
+    /// ko = ort.InferenceSession("orono-tiny-models/koume_int8_light.onnx",
+    ///                           providers=["CPUExecutionProvider"])
+    /// x = rng.standard_normal((1,3,1024,1024), dtype=np.float32)
+    /// valid = np.ones((1,1024,1024), dtype=bool)
+    /// tl = ko.run(["text_logits"], {"x": x, "valid": valid})[0]
+    /// x.astype('<f4').tofile("koume_x.f32")
+    /// tl.astype('<f4').tofile("koume_text_logits_pyort.f32")
+    /// EOF
+    /// ```
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn real_models_match_onnxruntime_reference_outputs() {
+        let dir = models_dir();
+        assert!(
+            dir.exists(),
+            "models directory not found: {} (set ORONO_MODELS_DIR)",
+            dir.display()
+        );
+        let ref_dir = std::env::var("ORONO_SPIKE_REF_DIR").ok().map(PathBuf::from);
+
+        let bundle =
+            ModelBundle::from_dir(&dir, true).expect("verified bundle must load from models dir");
+        let mut backend = TractBackend::from_bundle(&bundle).expect("tract backend must build");
+
+        // Koume detector parity.
+        let size = KOUME_INPUT_SIZE;
+        let koume_x = ref_dir
+            .as_ref()
+            .and_then(|dir| read_f32_bin(&dir.join("koume_x.f32")))
+            .unwrap_or_else(|| vec![0.0; 3 * size * size]);
+        let koume_valid = vec![true; size * size];
+        let text_logits = backend
+            .run_detector(&koume_x, &koume_valid)
+            .expect("koume run must succeed");
+        assert_eq!(text_logits.len(), 2 * size * size);
+        if let Some(expected) = ref_dir
+            .as_ref()
+            .and_then(|dir| read_f32_bin(&dir.join("koume_text_logits_pyort.f32")))
+        {
+            let diff = max_abs_diff(&text_logits, &expected).expect("lengths must agree");
+            let mask = binary_mask_match_rate(&text_logits, &expected);
+            println!("koume max_abs_diff={diff:.4} mask_match={mask:.6}");
+            // Noise input stresses borderline logits, so the mask bound is
+            // looser than the 99.9998% measured on natural pages in the Phase 0
+            // spike (ADR 0001 §3.2). A wiring bug (wrong output, wrong layout)
+            // would collapse the mask toward ~50% and blow up `diff`.
+            assert!(
+                diff < 1.0,
+                "koume logits diverge from onnxruntime: max_abs_diff={diff:.4}"
+            );
+            assert!(
+                mask >= 0.999,
+                "koume binarized mask must match onnxruntime (>= 99.9%), got {mask:.6}"
+            );
+        }
+
+        // Kibinago recognizer parity across orientations and frame buckets.
+        for (tag, vertical) in [("kib_v", true), ("kib_h", false)] {
+            for frames in [4usize, 8, 16, 32] {
+                let length = frames * KIBINAGO_FRAME_WIDTH;
+                let input = ref_dir
+                    .as_ref()
+                    .and_then(|dir| read_f32_bin(&dir.join(format!("{tag}_f{frames}_x.f32"))))
+                    .unwrap_or_else(|| {
+                        pseudo_random(
+                            length * KIBINAGO_SHORT_SIDE,
+                            0x9E37_79B9 + frames as u64 + vertical as u64,
+                        )
+                    });
+                let orientation = if vertical {
+                    Orientation::Vertical
+                } else {
+                    Orientation::Horizontal
+                };
+                let (steps, logits) = backend
+                    .run_recognizer(orientation, 1, frames, &input)
+                    .expect("kibinago run must succeed");
+                assert_eq!(steps, frames, "{tag} frames={frames}");
+                assert_eq!(logits.len(), steps * VOCAB_SIZE);
+                if let Some(expected) = ref_dir.as_ref().and_then(|dir| {
+                    read_f32_bin(&dir.join(format!("{tag}_f{frames}_logits_pyort.f32")))
+                }) {
+                    let rate = argmax_match_rate(&logits, &expected, steps, VOCAB_SIZE)
+                        .expect("lengths must agree");
+                    let diff = max_abs_diff(&logits, &expected).expect("lengths must agree");
+                    println!(
+                        "{tag} frames={frames}: max_abs_diff={diff:.4} argmax_match={rate:.4}"
+                    );
+                    assert_eq!(
+                        rate, 1.0,
+                        "{tag} frames={frames}: every frame must agree with onnxruntime"
+                    );
+                }
+            }
+        }
+    }
+}
