@@ -170,12 +170,10 @@ impl InferenceBackend for TractBackend {
                 valid.len()
             )));
         }
-        let x_tensor = tract_ndarray::Array4::from_shape_vec((1, 3, size, size), x.to_vec())
-            .map_err(|err| OronoError::Inference(format!("invalid koume input shape: {err}")))?
-            .into_tensor();
-        let valid_tensor = tract_ndarray::Array3::from_shape_vec((1, size, size), valid.to_vec())
-            .map_err(|err| OronoError::Inference(format!("invalid koume mask shape: {err}")))?
-            .into_tensor();
+        let x_tensor = Tensor::from_shape(&[1, 3, size, size], x)
+            .map_err(|err| OronoError::Inference(format!("invalid koume input shape: {err}")))?;
+        let valid_tensor = Tensor::from_shape(&[1, size, size], valid)
+            .map_err(|err| OronoError::Inference(format!("invalid koume mask shape: {err}")))?;
         let outputs = self
             .detector
             .run(tvec!(x_tensor.into(), valid_tensor.into()))
@@ -184,7 +182,10 @@ impl InferenceBackend for TractBackend {
             .to_plain_array_view::<f32>()
             .map_err(|err| OronoError::Inference(format!("invalid koume output: {err:?}")))?;
         validate_koume_text_logits_shape(view.shape())?;
-        Ok(view.iter().copied().collect())
+        Ok(view
+            .as_slice()
+            .ok_or_else(|| OronoError::Inference("koume output is not contiguous".to_string()))?
+            .to_vec())
     }
 
     fn run_recognizer(
@@ -277,14 +278,13 @@ fn run_recognizer_with_plans(
             x.len()
         )));
     }
-    let shape4 = if orientation == Orientation::Vertical {
-        (batch, 1, length, KIBINAGO_SHORT_SIDE)
+    let shape4: [usize; 4] = if orientation == Orientation::Vertical {
+        [batch, 1, length, KIBINAGO_SHORT_SIDE]
     } else {
-        (batch, 1, KIBINAGO_SHORT_SIDE, length)
+        [batch, 1, KIBINAGO_SHORT_SIDE, length]
     };
     let build_tensor = || {
-        tract_ndarray::Array4::from_shape_vec(shape4, x.to_vec())
-            .map(|array| array.into_tensor())
+        Tensor::from_shape(&shape4, x)
             .map_err(|err| OronoError::Inference(format!("invalid recognizer input: {err}")))
     };
 
@@ -411,7 +411,14 @@ fn decode_logits(
         .to_plain_array_view::<f32>()
         .map_err(|err| OronoError::Inference(format!("invalid recognizer output: {err:?}")))?;
     let steps = validate_kibinago_logits_shape(view.shape(), batch, length)?;
-    Ok((steps, view.iter().copied().collect()))
+    Ok((
+        steps,
+        view.as_slice()
+            .ok_or_else(|| {
+                OronoError::Inference("recognizer output is not contiguous".to_string())
+            })?
+            .to_vec(),
+    ))
 }
 
 /// Collects ONNX output names in outlet order for contract validation.
@@ -431,6 +438,29 @@ mod tests {
     use super::*;
     use crate::backend::VOCAB_SIZE;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn tensor_from_slice_matches_legacy_array_conversion() {
+        let shape = [2usize, 3, 4, 5];
+        let data: Vec<f32> = (0..shape.iter().product::<usize>())
+            .map(|index| index as f32 * 0.25 - 3.0)
+            .collect();
+        let legacy = tract_ndarray::Array4::from_shape_vec(shape, data.clone())
+            .unwrap()
+            .into_tensor();
+        let direct = Tensor::from_shape(&shape, &data).unwrap();
+        assert_eq!(direct.shape(), legacy.shape());
+        assert_eq!(direct.as_bytes(), legacy.as_bytes());
+
+        let mask_shape = [1usize, 8, 8];
+        let mask = [true, false].repeat(32);
+        let legacy_mask = tract_ndarray::Array3::from_shape_vec(mask_shape, mask.clone())
+            .unwrap()
+            .into_tensor();
+        let direct_mask = Tensor::from_shape(&mask_shape, &mask).unwrap();
+        assert_eq!(direct_mask.shape(), legacy_mask.shape());
+        assert_eq!(direct_mask.as_bytes(), legacy_mask.as_bytes());
+    }
 
     #[test]
     fn plan_cache_returns_hits_and_evicts_oldest_first() {

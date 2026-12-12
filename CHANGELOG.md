@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Internal CPU parallelism without API changes**: detector letterbox/normalization and per-region geometry mapping, line rectification, `tract` recognizer batches, and CTC decoding now use bounded `std::thread::scope` workers. Public types, function signatures, `OronoConfig`, and runtime feature behavior are unchanged; no new dependency was added. Measured on a 20-line synthetic page: recognition median 877.4 ms -> 511.1 ms, page total 5368.6 ms -> 3944.3 ms (-26.5%); synthetic 10-page CER values are unchanged.
 - **Recognizer frame bucketing without API changes**: nearby line lengths now share an internal 8-frame input bucket with white padding, while CTC decoding remains limited to each line's original frame prefix. Same-length groups retain parallel splitting; mixed-length groups stay batched. Synthetic 10-page CER values are unchanged (0.00pt difference); measured recognition median 113.4 ms -> 79.2 ms in the final comparison run.
+- **Lower-allocation `tract` tensor conversion**: detector and recognizer inputs now use `Tensor::from_shape` directly instead of copying through an intermediate `Vec`/`ndarray`, and contiguous outputs are flattened with a bulk slice copy. Public API and decoded text are unchanged. Alternating before/after runs showed overall median 1667.8 ms -> 1645.2 ms and recognition median 100.2 ms -> 93.8 ms; peak RSS decreased by about 5 MB and synthetic CER remained identical.
 
 ## [0.1.1] - 2026-12-12
 
