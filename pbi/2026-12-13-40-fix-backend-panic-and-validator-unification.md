@@ -36,11 +36,11 @@ Scenario: RGB バッファ長が不正な letterbox 入力
 ```
 
 ## 受け入れ基準
-- [ ] `plain_view_slice` の `debug_assert` を Err に統一
-- [ ] `run_detector` / `for_each_chunk_mut` fast path で panic を捕捉し、payload 文字列を保持（detector crash と mock panic を区別）
-- [ ] 「batch>=1, frames>=1, len==batch*frames*16*64」を 1 つの validator に集約し空 tensor 契約も統一
-- [ ] pse / contour の長さ検証、contour の partial chain を closed として返さない
-- [ ] letterbox 入力の長さ検証
+- [x] `plain_view_slice` の `debug_assert` を Err に統一
+- [x] `run_detector` / `for_each_chunk_mut` fast path で panic を捕捉し、payload 文字列を保持（detector crash と mock panic を区別）
+- [x] 「batch>=1, frames>=1, len==batch*frames*16*64」を 1 つの validator に集約し空 tensor 契約も統一
+- [x] pse / contour の長さ検証、contour の partial chain を closed として返さない
+- [x] letterbox 入力の長さ検証
 
 ## テスト戦略（t_wadaスタイル）
 

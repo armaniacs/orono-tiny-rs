@@ -1,6 +1,8 @@
 //! Progressive scale expansion with the upstream detector's FIFO rules
 //! (`orono-ocr-web/src/pse.mjs`; see NOTICE for attribution).
 
+use crate::error::OronoError;
+
 use super::contour::{approximate_contour, contour_for_label, Point};
 
 /// A connected text region recovered by PSE.
@@ -180,8 +182,24 @@ pub(crate) fn expand_detector_logits(
     height: usize,
     score_threshold: f32,
     min_area: usize,
-) -> Vec<PseRegion> {
-    let size = width * height;
+) -> Result<Vec<PseRegion>, OronoError> {
+    const CHANNELS: usize = 2;
+    let size = width.checked_mul(height).ok_or_else(|| {
+        OronoError::Inference(format!("detector map size overflows: {width}x{height}"))
+    })?;
+    if logits.len() != size * CHANNELS {
+        return Err(OronoError::Inference(format!(
+            "unexpected koume text_logits length: expected {}, got {}",
+            size * CHANNELS,
+            logits.len()
+        )));
+    }
+    if valid.len() != size {
+        return Err(OronoError::Inference(format!(
+            "unexpected detector valid-mask length: expected {size}, got {}",
+            valid.len()
+        )));
+    }
     let mut full = vec![false; size];
     let mut core = vec![false; size];
     let mut probabilities = vec![0f32; size];
@@ -196,14 +214,14 @@ pub(crate) fn expand_detector_logits(
         probabilities[i] = 1.0 / (1.0 + e);
     }
     let (labels, count) = expand_labels(&full, &core, width, height, min_area);
-    trace_regions(
+    Ok(trace_regions(
         &labels,
         count,
         &probabilities,
         width,
         height,
         score_threshold,
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -283,6 +301,25 @@ mod tests {
         assert_eq!(labels[5 * w + 2], 1);
         assert_eq!(labels[5 * w + 4], 2);
         assert_eq!(labels[5 * w + 3], 1);
+    }
+
+    #[test]
+    fn detector_logits_with_wrong_length_are_rejected() {
+        let (w, h) = (4usize, 3usize);
+        let valid = vec![true; w * h];
+        let ok = vec![0.0f32; 2 * w * h];
+        assert!(expand_detector_logits(&ok, &valid, w, h, 0.5, 1).is_ok());
+        for len in [0, 2 * w * h - 1, 2 * w * h + 1, w * h] {
+            let logits = vec![0.0f32; len];
+            assert!(
+                matches!(
+                    expand_detector_logits(&logits, &valid, w, h, 0.5, 1),
+                    Err(OronoError::Inference(_))
+                ),
+                "len={len}"
+            );
+        }
+        assert!(expand_detector_logits(&ok, &valid[1..], w, h, 0.5, 1).is_err());
     }
 
     #[test]

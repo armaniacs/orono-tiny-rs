@@ -13,7 +13,7 @@ use ort::value::Tensor;
 
 use crate::backend::{
     require_output_names, validate_kibinago_logits_shape, validate_koume_text_logits_shape,
-    InferenceBackend, KIBINAGO_FRAME_WIDTH, KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE,
+    validate_recognizer_input, InferenceBackend, KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE,
 };
 use crate::error::OronoError;
 use crate::loader::ModelBundle;
@@ -165,25 +165,7 @@ impl InferenceBackend for OrtBackend {
         x: &[f32],
     ) -> Result<(usize, Vec<f32>), OronoError> {
         let vertical = orientation == Orientation::Vertical;
-        if batch == 0 {
-            return Err(OronoError::Inference(
-                "recognizer batch must be at least 1".to_string(),
-            ));
-        }
-        if frames == 0 {
-            return Err(OronoError::Inference(
-                "recognizer frames must be at least 1".to_string(),
-            ));
-        }
-        let length = frames * KIBINAGO_FRAME_WIDTH;
-        let per_item = length * KIBINAGO_SHORT_SIDE;
-        if x.len() != batch * per_item {
-            return Err(OronoError::Inference(format!(
-                "unexpected recognizer input length: expected {}, got {}",
-                batch * per_item,
-                x.len()
-            )));
-        }
+        let length = validate_recognizer_input(batch, frames, x.len())?;
         let x_value = if vertical {
             Tensor::from_array(([batch, 1, length, KIBINAGO_SHORT_SIDE], x.to_vec()))
         } else {

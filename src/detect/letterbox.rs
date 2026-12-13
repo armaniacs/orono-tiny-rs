@@ -231,6 +231,12 @@ fn build_detector_inputs_with_workers(
     size: usize,
     workers: usize,
 ) -> Result<DetectorInputs, OronoError> {
+    if width.checked_mul(height).and_then(|n| n.checked_mul(3)) != Some(rgb.len()) {
+        return Err(OronoError::Inference(format!(
+            "unexpected rgb buffer length: expected {width}x{height}x3, got {}",
+            rgb.len()
+        )));
+    }
     let workers = workers.max(1);
     let geometry = letterbox_geometry(height, width, size);
     let (nh, nw) = (geometry.nh, geometry.nw);
@@ -297,6 +303,16 @@ fn build_detector_inputs_with_workers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgb_buffer_with_wrong_length_is_rejected_without_worker_panic() {
+        for len in [0usize, 4 * 3 * 3 - 1, 4 * 3 * 3 + 1] {
+            let rgb = vec![0u8; len];
+            let result = build_detector_inputs(&rgb, 4, 3, 64);
+            assert!(matches!(result, Err(OronoError::Inference(_))), "len={len}");
+        }
+        assert!(build_detector_inputs(&[0u8; 4 * 3 * 3], 4, 3, 64).is_ok());
+    }
 
     /// FNV-1a over raw bytes, used to pin whole-buffer outputs bit for bit.
     fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
