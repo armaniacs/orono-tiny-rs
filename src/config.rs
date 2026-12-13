@@ -39,6 +39,10 @@ pub struct OronoConfig {
     /// return [`crate::OronoError::BudgetExceeded`] before any crop is allocated.
     /// See section 10 of the [evaluation report](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-12-ppocrv6-comparison.md) for measured
     /// peak RSS and the estimation formula.
+    ///
+    /// Output may depend on this value: changing it changes which lines share a
+    /// padded input width. Identical output across batch sizes is not guaranteed
+    /// for the real models.
     pub max_batch_size: usize,
     /// Whether to verify loaded files against pinned official SHA-256 digests.
     pub verify_sha256: bool,

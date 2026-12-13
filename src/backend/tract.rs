@@ -95,6 +95,9 @@ pub(crate) struct TractBackend {
     recognizer_base: [TypedModel; 2],
     recognizer_fallback: [SharedPlan; 2],
     plans: BoundedCache<PlanKey, SharedPlan>,
+    /// Test seam: lets real-model tests vary the worker count, which otherwise
+    /// follows the host CPU count and cannot be pinned.
+    recognizer_workers: Option<usize>,
 }
 
 impl TractBackend {
@@ -109,7 +112,13 @@ impl TractBackend {
             recognizer_base: [base_v, base_h],
             recognizer_fallback: [fallback_v, fallback_h],
             plans: BoundedCache::new(MAX_PLAN_CACHE_ENTRIES),
+            recognizer_workers: None,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_recognizer_workers(&mut self, workers: Option<usize>) {
+        self.recognizer_workers = workers;
     }
 
     /// Returns the cached concretized plan for `(vertical, batch, frames)`,
@@ -203,7 +212,7 @@ impl InferenceBackend for TractBackend {
     }
 
     fn recognizer_parallelism(&self) -> usize {
-        default_worker_count()
+        self.recognizer_workers.unwrap_or_else(default_worker_count)
     }
 
     fn run_recognizer_batches(

@@ -287,6 +287,11 @@ impl OronoOcr {
     }
 
     /// Runs line detection followed by line recognition on `image`, returning raw lines.
+    ///
+    /// Output may depend on the batching configuration (`max_batch_size` and the
+    /// internal worker count): lines in one batch share a padded input width, which
+    /// can change the model input. Identical output across configurations is not
+    /// guaranteed for the real models.
     pub fn recognize(&mut self, image: &DynamicImage) -> Result<Vec<TextLine>, OronoError> {
         let detected = self.detect(image)?;
         self.recognize_detected(image, &detected)
@@ -298,6 +303,11 @@ impl OronoOcr {
     }
 
     /// Runs Kibinago line recognition on pre-detected lines.
+    ///
+    /// Output may depend on the batching configuration (`max_batch_size` and the
+    /// internal worker count): lines in one batch share a padded input width, which
+    /// can change the model input. Identical output across configurations is not
+    /// guaranteed for the real models.
     pub fn recognize_detected(
         &mut self,
         image: &DynamicImage,

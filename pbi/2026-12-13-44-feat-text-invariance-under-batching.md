@@ -21,9 +21,24 @@ Scenario: 差が出た場合は許容方針が決まる
 ```
 
 ## 受け入れ基準
-- [ ] fake の幅不変モデルでは検出できない差を、実モデルで比較する `#[ignore]` テストを CI 外の手順として整備（モデルは非コミット）
-- [ ] 結果を実測値として ADR/設計書へ記録
-- [ ] 保証できない場合は rustdoc に「出力は構成に依存し得る」旨を明記
+- [x] fake の幅不変モデルでは検出できない差を、実モデルで比較する `#[ignore]` テストを CI 外の手順として整備（モデルは非コミット）。実行は未実施（下記「実装結果」）
+- [ ] 結果を実測値として ADR/設計書へ記録（実測未実施のため未達）
+- [x] 保証できない場合は rustdoc に「出力は構成に依存し得る」旨を明記
+
+## 実装結果（2026-12-13）
+
+- 実モデル比較: `src/recognize/mod.rs` の `real_model_text_is_recorded_over_workers_and_max_batch_size`（`#[ignore]`）を追加。`workers` は `TractBackend::set_recognizer_workers`（`#[cfg(test)]`）で固定し、`workers=1,2,4` × `max_batch_size=1,4,16` の行テキスト差分を標準出力に列挙する。差分の有無ではなく行数の一致のみを表明する。
+- 実行: **未実施**。モデル（`ORONO_MODELS_DIR`）と代表頁（`ORONO_E2E_PAGE`）がリポジトリ・実行環境に無いため。モデル無しで実行すると `models dir not found` で失敗することのみ確認した。
+- 測定値: **なし**。差分の有無、件数、条件（モデル版・頁）はいずれも未記録。したがって ADR/設計書への実測記録は未達。
+- 単位・統合テスト（fake）: `request_frames`（旧 `job_frames` 相当の決定表）を単体テスト化。`chunk_composition_keeps_text_for_full_partial_and_mixed_chunks` で満杯・端数・混在の chunk 構成ごとに要求形状と行テキストを検証（fake の幅不変モデルでのみ成立する主張）。
+- 方針: 実モデルでの構成間不変性は未検証のため「保証しない」を採用。`OronoConfig::max_batch_size`、`OronoOcr::recognize`、`OronoOcr::recognize_detected` の rustdoc に「出力は構成に依存し得る」旨を記載。
+- 残課題: 代表頁は1枚のみ。複数頁・複数モデル版での計測が必要。結果次第で不変性を保証する設計変更の PBI を追加する。
+
+## Definition of Done
+- [ ] 測定結果が記録されている（未実施）
+- [x] 方針（保証 or 非保証の明文化）が反映されている
+- [ ] コードレビュー完了（PR 作成後）
+- [ ] ドキュメント更新済み（rustdoc のみ。ADR/設計書は実測後）
 
 ## テスト戦略（t_wadaスタイル）
 
