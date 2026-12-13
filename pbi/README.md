@@ -4,7 +4,7 @@
 
 ## アクティブバックログ
 
-PBI-16〜31 は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54 として追加しています。
+PBI-16〜31 は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。
 
 | 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
 |---|---|---|---|---|---|---|---|
@@ -31,6 +31,11 @@ PBI-16〜31 は `pbi/archive/` にあります。v0.1.2 時点の全体コード
 | 52 | [2026-12-13-52-fix-download-redirect-host-policy.md](2026-12-13-52-fix-download-redirect-host-policy.md) | download redirect の許可ホスト最小化 | fix | 35 | Low | 2 | 実装済み・レビュー待ち (#59) |
 | 53 | [2026-12-13-53-backlog-relative-redirect-resolution.md](2026-12-13-53-backlog-relative-redirect-resolution.md) | redirect の相対 Location 解決 | backlog | 52 | Low | 3 | 未着手 |
 | 54 | [2026-12-13-54-fix-readme-version-sync.md](2026-12-13-54-fix-readme-version-sync.md) | README のバージョン表記同期 | fix | 38 | Low | 1 | 実装済み・レビュー待ち (#60) |
+| 55 | [2026-12-14-55-fix-recognize-detected-error-order-doc.md](2026-12-14-55-fix-recognize-detected-error-order-doc.md) | recognize_detected rustdoc のエラー順序修正 | fix | 37, 33 | Medium | 1 | 未着手 |
+| 56 | [2026-12-14-56-fix-homography-inverse-components-finite.md](2026-12-14-56-fix-homography-inverse-components-finite.md) | invert_homography の全成分有限性 | fix | 48 | Medium | 1 | 未着手 |
+| 57 | [2026-12-14-57-fix-redirect-policy-strictness.md](2026-12-14-57-fix-redirect-policy-strictness.md) | redirect ポリシーの定数・scheme 整理 | fix | 52 | Low | 1 | 未着手 |
+| 58 | [2026-12-14-58-fix-plan-cache-test-comment.md](2026-12-14-58-fix-plan-cache-test-comment.md) | plan cache 容量テストのコメント更新 | fix | 42, 45 | Low | 1 | 未着手 |
+| 59 | [2026-12-14-59-fix-bounded-cache-insert-contract.md](2026-12-14-59-fix-bounded-cache-insert-contract.md) | BoundedCache::insert 契約の明示 | fix | 45 | Low | 1 | 未着手 |
 
 ## コードレビュー指摘のトレーサビリティ（2026-12-13）
 
