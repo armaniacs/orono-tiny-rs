@@ -116,6 +116,10 @@ where
 ///
 /// The row count is taken over the whole slice, so rows of several concatenated
 /// planes share one budget and the thread count never exceeds `workers`.
+///
+/// `items.len()` must be a multiple of `row_len` (after the zero guard); a
+/// partial trailing row would be handed to `f` as a short row, so it returns
+/// [`OronoError::Inference`] instead.
 pub(crate) fn for_each_row_chunk_mut<T, F>(
     items: &mut [T],
     row_len: usize,
@@ -127,6 +131,12 @@ where
     F: Fn(usize, &mut [T]) + Sync,
 {
     let row_len = row_len.max(1);
+    if !items.len().is_multiple_of(row_len) {
+        return Err(OronoError::Inference(format!(
+            "row chunk length {} is not a multiple of the row length {row_len}",
+            items.len()
+        )));
+    }
     let rows = items.len() / row_len;
     let rows_per_chunk = rows.div_ceil(workers.max(1)).max(1);
     for_each_chunk_mut(items, rows_per_chunk * row_len, |start, chunk| {
@@ -190,6 +200,22 @@ mod tests {
         for (row, cells) in values.chunks(3).enumerate() {
             assert!(cells.iter().all(|v| *v == row));
         }
+    }
+
+    #[test]
+    fn row_chunks_reject_a_partial_row() {
+        let mut values = vec![0u8; 10];
+        let result = for_each_row_chunk_mut(&mut values, 3, 2, |_, _| {});
+        assert!(
+            matches!(result, Err(OronoError::Inference(_))),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn row_chunks_accept_zero_rows() {
+        let mut empty: Vec<u8> = Vec::new();
+        assert!(for_each_row_chunk_mut(&mut empty, 3, 4, |_, _| {}).is_ok());
     }
 
     #[test]

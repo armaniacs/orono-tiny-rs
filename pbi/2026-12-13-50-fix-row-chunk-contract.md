@@ -21,10 +21,10 @@ Scenario: 正しい長さは従来どおり処理される
 ```
 
 ## 受け入れ基準
-- [ ] rustdoc に「`items.len()` は `row_len` の倍数でなければならない」と明記
-- [ ] `debug_assert_eq!(items.len() % row_len, 0)`（または明示 Err）
-- [ ] `#[cfg(debug_assertions)] #[should_panic]` テスト
-- [ ] letterbox の全呼び出しが倍数であることをテストで確認（既存テストで間接的に担保済み）
+- [x] rustdoc に「`items.len()` は `row_len` の倍数でなければならない」と明記
+- [x] 倍数でない場合は `OronoError::Inference` を返す（`debug_assert` ではなく明示 Err）
+- [x] 半端行の Err テストと 0 行の Ok テスト（debug/release 共通）
+- [x] letterbox の全呼び出しが倍数であることをテストで確認（既存の worker 数テストが間接的に担保）
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -69,8 +69,8 @@ grep -n "items.len() / row_len" src/parallel.rs
 - `row_len == 0` は `max(1)` で 1 になる既存挙動を変えない。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み
