@@ -70,11 +70,12 @@ fn resize_integer_area(
     nh: usize,
     sx: usize,
     sy: usize,
+    workers: usize,
 ) -> Result<Vec<u8>, OronoError> {
     let mut out = vec![0u8; nw * nh * 3];
     let stride = nw * 3;
     let inv = (1.0 / (sx * sy) as f64) as f32 as f64;
-    let rows_per_chunk = nh.div_ceil(default_worker_count()).max(1);
+    let rows_per_chunk = nh.div_ceil(workers).max(1);
     for_each_chunk_mut(&mut out, rows_per_chunk * stride, |start, output| {
         let first_row = start / stride;
         for (local_row, row) in output.chunks_mut(stride).enumerate() {
@@ -126,13 +127,14 @@ fn resize_linear_area(
     height: usize,
     nw: usize,
     nh: usize,
+    workers: usize,
 ) -> Result<Vec<u8>, OronoError> {
     let tx = linear_area_taps(width, nw);
     let ty = linear_area_taps(height, nh);
     let mut out = vec![0u8; nw * nh * 3];
     let stride = nw * 3;
     let px = |y: usize, x: usize, c: usize| i32::from(rgb[(y * width + x) * 3 + c]);
-    let rows_per_chunk = nh.div_ceil(default_worker_count()).max(1);
+    let rows_per_chunk = nh.div_ceil(workers).max(1);
     for_each_chunk_mut(&mut out, rows_per_chunk * stride, |start, output| {
         let first_row = start / stride;
         for (local_row, row) in output.chunks_mut(stride).enumerate() {
@@ -152,24 +154,25 @@ fn resize_linear_area(
 }
 
 /// RGB8 resize with the 8-bit `cv2.INTER_AREA` branches.
-pub(crate) fn resize_area_rgb(
+fn resize_area_rgb(
     rgb: &[u8],
     width: usize,
     height: usize,
     nw: usize,
     nh: usize,
+    workers: usize,
 ) -> Result<Vec<u8>, OronoError> {
     if nw > width || nh > height {
-        return resize_linear_area(rgb, width, height, nw, nh);
+        return resize_linear_area(rgb, width, height, nw, nh, workers);
     }
     if width.is_multiple_of(nw) && height.is_multiple_of(nh) {
-        return resize_integer_area(rgb, width, nw, nh, width / nw, height / nh);
+        return resize_integer_area(rgb, width, nw, nh, width / nw, height / nh, workers);
     }
     let tx = axis_taps(width, nw);
     let ty = axis_taps(height, nh);
     let stride = nw * 3;
     let mut horiz = vec![0f32; height * stride];
-    let rows_per_chunk = height.div_ceil(default_worker_count()).max(1);
+    let rows_per_chunk = height.div_ceil(workers).max(1);
     for_each_chunk_mut(&mut horiz, rows_per_chunk * stride, |start, output| {
         let first_row = start / stride;
         for (local_row, row) in output.chunks_mut(stride).enumerate() {
@@ -189,7 +192,7 @@ pub(crate) fn resize_area_rgb(
     })?;
 
     let mut out = vec![0u8; nh * stride];
-    let output_rows_per_chunk = nh.div_ceil(default_worker_count()).max(1);
+    let output_rows_per_chunk = nh.div_ceil(workers).max(1);
     for_each_chunk_mut(&mut out, output_rows_per_chunk * stride, |start, output| {
         let first_row = start / stride;
         let mut row = vec![0f32; stride];
@@ -228,7 +231,8 @@ pub(crate) fn build_detector_inputs(
 ) -> Result<DetectorInputs, OronoError> {
     let geometry = letterbox_geometry(height, width, size);
     let (nh, nw) = (geometry.nh, geometry.nw);
-    let small = resize_area_rgb(rgb, width, height, nw, nh)?;
+    let workers = default_worker_count();
+    let small = resize_area_rgb(rgb, width, height, nw, nh, workers)?;
 
     // Padding is white *before* normalization, so padded pixels become (1 - mean) / std.
     let tables: Vec<Vec<f32>> = (0..3)
@@ -240,27 +244,31 @@ pub(crate) fn build_detector_inputs(
         .collect();
     let plane = size * size;
     let mut x = vec![0f32; 3 * plane];
-    let rows_per_chunk = size.div_ceil(default_worker_count()).max(1);
-    for c in 0..3 {
-        let output_plane = &mut x[c * plane..(c + 1) * plane];
-        let table = &tables[c];
-        // If the resized nh or nw exceeds the canvas size (oversize input), the
-        // excess rows/columns remain white padding. The detector input is always
-        // exactly size x size.
-        for_each_chunk_mut(output_plane, rows_per_chunk * size, |start, output| {
-            let first_row = start / size;
-            for (local_row, row) in output.chunks_mut(size).enumerate() {
-                let source_row = first_row + local_row;
-                for (col, value) in row.iter_mut().enumerate() {
-                    *value = if source_row < nh.min(size) && col < nw.min(size) {
-                        table[usize::from(small[(source_row * nw + col) * 3 + c])]
-                    } else {
-                        table[255]
-                    };
-                }
+    let rows_per_chunk = size.div_ceil(workers).max(1);
+    // One scope covers all three colour planes. The chunk size is a whole number
+    // of rows, so a chunk never splits a row, and `start / size` is the global row
+    // index across the concatenated planes (row -> plane = row / size). Every row
+    // keeps the original per-column evaluation order, so the output is identical
+    // to the previous one-scope-per-plane loop.
+    for_each_chunk_mut(&mut x, rows_per_chunk * size, |start, output| {
+        let first_row = start / size;
+        for (local_row, row) in output.chunks_mut(size).enumerate() {
+            let global_row = first_row + local_row;
+            let c = global_row / size;
+            let source_row = global_row % size;
+            let table = &tables[c];
+            // If the resized nh or nw exceeds the canvas size (oversize input), the
+            // excess rows/columns remain white padding. The detector input is always
+            // exactly size x size.
+            for (col, value) in row.iter_mut().enumerate() {
+                *value = if source_row < nh.min(size) && col < nw.min(size) {
+                    table[usize::from(small[(source_row * nw + col) * 3 + c])]
+                } else {
+                    table[255]
+                };
             }
-        })?;
-    }
+        }
+    })?;
 
     // warpAffine INTER_NEAREST rounds the inverse coordinate at 10-bit precision.
     let inverse_x = 1.0 / f64::from(geometry.scale_x as f32);
@@ -278,21 +286,45 @@ pub(crate) fn build_detector_inputs(
         valid_height += 1;
     }
     let mut valid = vec![false; plane];
-    for_each_chunk_mut(&mut valid, rows_per_chunk * size, |start, output| {
-        let first_row = start / size;
-        for (local_row, row) in output.chunks_mut(size).enumerate() {
-            let y = first_row + local_row;
-            if y < valid_height {
-                row[..valid_width].fill(true);
-            }
-        }
-    })?;
+    // Contiguous row-prefix fill: this is memset-like work, so it stays serial and
+    // the function keeps a single thread scope for the whole page.
+    for row in valid.chunks_mut(size).take(valid_height) {
+        row[..valid_width].fill(true);
+    }
     Ok(DetectorInputs { x, valid, geometry })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FNV-1a over raw bytes, used to pin whole-buffer outputs bit for bit.
+    fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    fn hash_f32(values: &[f32]) -> u64 {
+        fnv1a(values.iter().flat_map(|v| v.to_bits().to_le_bytes()))
+    }
+
+    fn hash_u8(values: &[u8]) -> u64 {
+        fnv1a(values.iter().copied())
+    }
+
+    fn hash_bool(values: &[bool]) -> u64 {
+        fnv1a(values.iter().map(|v| u8::from(*v)))
+    }
+
+    fn patterned_rgb(width: usize, height: usize, step: usize, offset: usize) -> Vec<u8> {
+        (0..width * height * 3)
+            .map(|i| ((i * step + offset) % 256) as u8)
+            .collect()
+    }
 
     #[test]
     fn round_half_even_matches_python_round() {
@@ -352,7 +384,7 @@ mod tests {
             (1, 1, 8, 8),
         ] {
             let rgb = vec![200u8; w * h * 3];
-            let out = resize_area_rgb(&rgb, w, h, nw, nh).unwrap();
+            let out = resize_area_rgb(&rgb, w, h, nw, nh, 4).unwrap();
             assert_eq!(out.len(), nw * nh * 3);
             assert!(
                 out.iter().all(|v| (i32::from(*v) - 200).abs() <= 1),
@@ -368,5 +400,129 @@ mod tests {
         let wide = build_detector_inputs(&vec![255u8; 4000 * 50 * 3], 4000, 50, 1024).unwrap();
         assert!(wide.x.iter().all(|v| v.is_finite()));
         assert!(wide.valid.iter().any(|v| *v));
+    }
+
+    /// Pins `x`, `valid` and the letterbox geometry for representative shapes so
+    /// the thread-scope refactor cannot change a single bit of the output.
+    #[test]
+    fn build_detector_inputs_matches_golden_for_representative_shapes() {
+        // (width, height, expected nh, expected nw, golden x hash, golden valid hash)
+        let cases = [
+            (
+                1024usize,
+                512usize,
+                512,
+                1024,
+                0x0a7b_c0b0_4cee_5325,
+                0x48e4_31b1_0a6a_2325,
+            ),
+            (
+                1,
+                1,
+                1024,
+                1024,
+                0x9c5f_be3c_6502_2325,
+                0xe6b5_7e79_e3e6_2325,
+            ),
+            (
+                4000,
+                50,
+                13,
+                1024,
+                0x6a8a_253f_6025_ede9,
+                0x64c2_a211_8006_d725,
+            ),
+            (
+                1025,
+                2050,
+                1024,
+                512,
+                0xbd18_ea6e_6ce4_4873,
+                0x4a70_956d_2a6a_2325,
+            ),
+            (
+                1024,
+                1024,
+                1024,
+                1024,
+                0x1342_4c1e_c6fa_8325,
+                0x4dbf_0b5b_7772_2325,
+            ),
+        ];
+        for (width, height, want_nh, want_nw, want_x, want_valid) in cases {
+            let rgb = patterned_rgb(width, height, 37, 11);
+            let inputs = build_detector_inputs(&rgb, width, height, 1024).unwrap();
+            assert_eq!(
+                (inputs.geometry.nh, inputs.geometry.nw),
+                (want_nh, want_nw),
+                "{width}x{height} geometry"
+            );
+            assert_eq!(hash_f32(&inputs.x), want_x, "{width}x{height} x");
+            assert_eq!(
+                hash_bool(&inputs.valid),
+                want_valid,
+                "{width}x{height} valid"
+            );
+        }
+    }
+
+    /// Pins every `resize_area_rgb` branch (integer / non-integer downscale and
+    /// upscale) so sharing the worker count cannot change the bytes.
+    #[test]
+    fn area_resize_matches_golden_in_every_branch() {
+        // (width, height, nw, nh, golden output hash)
+        let cases = [
+            (4usize, 4usize, 2usize, 2usize, 0x7ef9_2c5f_da59_6abd), // integer downscale, 2x2 box
+            (6, 6, 2, 2, 0x3870_059c_b776_5e1e),                     // integer downscale, 3x3 box
+            (7, 5, 3, 2, 0xca4f_db14_d0d5_5410),                     // fractional downscale
+            (10, 10, 3, 3, 0x133c_2e27_fb66_f34c),                   // fractional downscale
+            (2, 2, 5, 5, 0x9420_69e3_7ef3_2bdc),                     // upscale
+            (1, 1, 8, 8, 0xd7b3_eb10_a358_a525),                     // single-pixel upscale
+        ];
+        for (width, height, nw, nh, want) in cases {
+            let rgb = patterned_rgb(width, height, 53, 7);
+            // workers = 1 takes the serial path; 4 exercises chunked scopes.
+            for workers in [1usize, 4] {
+                let out = resize_area_rgb(&rgb, width, height, nw, nh, workers).unwrap();
+                assert_eq!(
+                    hash_u8(&out),
+                    want,
+                    "{width}x{height}->{nw}x{nh} workers={workers}"
+                );
+            }
+        }
+    }
+
+    /// The valid mask must be exactly the content rectangle: every true element
+    /// lies inside `[0..=max_row] x [0..=max_col]` and the element right after
+    /// each boundary is false.
+    #[test]
+    fn valid_mask_boundary_is_exactly_after_content() {
+        let size = 1024;
+        for (width, height) in [(1024usize, 512usize), (4000, 50), (1025, 2050), (1, 1)] {
+            let rgb = vec![128u8; width * height * 3];
+            let inputs = build_detector_inputs(&rgb, width, height, size).unwrap();
+            let mut max_row = 0;
+            let mut max_col = 0;
+            for y in 0..size {
+                for x in 0..size {
+                    if inputs.valid[y * size + x] {
+                        max_row = max_row.max(y);
+                        max_col = max_col.max(x);
+                    }
+                }
+            }
+            assert_eq!(
+                inputs.valid.iter().filter(|v| **v).count(),
+                (max_row + 1) * (max_col + 1),
+                "{width}x{height} content rectangle"
+            );
+            if max_row + 1 < size {
+                assert!(!inputs.valid[(max_row + 1) * size], "{width}x{height} row");
+            }
+            if max_col + 1 < size {
+                assert!(!inputs.valid[max_col + 1], "{width}x{height} col");
+            }
+        }
     }
 }
