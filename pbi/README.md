@@ -4,15 +4,11 @@
 
 ## アクティブバックログ
 
-| 順序 | ID / ファイル | 概要 | 種別 | 依存 | RICE 優先度 | SP | PR | 状態 |
-|---|---|---|---|---|---|---|---|---|
-| 31 | [2026-12-13-31-fix-nonfinite-logits-policy.md](2026-12-13-31-fix-nonfinite-logits-policy.md) | 非有限 logits（NaN/Infinity）の方針決定と文字欠落の解消 | fix | 23 | Medium | 2 | - | READY (方針決定待ち) |
-
-> PBI-16〜30 は実装・レビュー完了に伴い `pbi/archive/` へ移動しました。
+現在アクティブな PBI はありません。PBI-16〜31 は `pbi/archive/` にあります。
 
 ## コードレビュー指摘のトレーサビリティ（2026-12-13）
 
-`f7dab0c..HEAD`（PR #20〜#23）のコードレビューで挙げた指摘と対応 PBI の対応表です。全 13 件が PBI 化され、NaN の残課題（PBI-31）を除き対応済みです。
+`f7dab0c..HEAD`（PR #20〜#23）のコードレビューで挙げた指摘と対応 PBI の対応表です。全 13 件が PBI 化され、対応済みです。
 
 | 指摘 ID | 内容 | 対応 PBI |
 |---|---|---|
@@ -64,6 +60,7 @@
 | 28 | [2026-12-13-28-fix-sync-design-doc-and-config.md](archive/2026-12-13-28-fix-sync-design-doc-and-config.md) | 設計書・`max_batch_size` 説明と実装の整合 | fix | 21, 22 | Medium | 2 | #27 | ARCHIVED |
 | 29 | [2026-12-13-29-backlog-reduce-wasted-bucket-padding.md](archive/2026-12-13-29-backlog-reduce-wasted-bucket-padding.md) | 分割チャンクでの無駄なバケットパディング削減 | backlog | 25 | Low | 2 | #30 | ARCHIVED |
 | 30 | [2026-12-13-30-backlog-letterbox-thread-spawn-overhead.md](archive/2026-12-13-30-backlog-letterbox-thread-spawn-overhead.md) | letterbox 前処理のスレッド生成回数削減 | backlog | なし | Low | 2 | #24 | ARCHIVED |
+| 31 | [2026-12-13-31-fix-nonfinite-logits-policy.md](archive/2026-12-13-31-fix-nonfinite-logits-policy.md) | 非有限 logits（NaN/Infinity）の方針決定と文字欠落の解消 | fix | 23 | Medium | 2 | #33 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 

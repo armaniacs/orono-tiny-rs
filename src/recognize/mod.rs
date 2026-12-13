@@ -325,10 +325,9 @@ fn recognize_lines_with_budget(
                 // theoretically exceed the input frame count due to rounding in the output
                 // length formula (see `kibinago_output_steps`). Decode only the original
                 // line's prefix so bucket padding cannot append characters.
-                Ok((
-                    *index,
-                    ctc::greedy_decode(row, steps.min(original_frames), VOCAB_SIZE, vocab),
-                ))
+                let decoded =
+                    ctc::greedy_decode(row, steps.min(original_frames), VOCAB_SIZE, vocab)?;
+                Ok((*index, decoded))
             });
             for decoded_line in decoded {
                 let (index, decoded_line) = decoded_line?;
@@ -367,6 +366,7 @@ mod tests {
         wrong_length: bool,
         blank_only: bool,
         fail: bool,
+        nonfinite: bool,
         parallelism: usize,
         mark_each_step: bool,
     }
@@ -412,6 +412,9 @@ mod tests {
                         logits[base + token] = 10.0;
                     }
                 }
+            }
+            if self.nonfinite {
+                logits[3] = f32::NAN;
             }
             if self.wrong_length {
                 logits.pop();
@@ -1086,6 +1089,20 @@ mod tests {
         assert_eq!(bucket_keys.len(), 2, "{bucket_keys:?}");
         assert!(bucket_keys.contains(&single_key));
         assert!(exact_keys.contains(&single_key));
+    }
+
+    #[test]
+    fn nonfinite_backend_output_is_an_error_instead_of_a_partial_page() {
+        let backend = RecordingBackend {
+            nonfinite: true,
+            ..RecordingBackend::default()
+        };
+        let mut ocr = engine(backend, 32);
+        let err = ocr
+            .recognize_detected(&page(), &[horizontal(100.0)])
+            .unwrap_err();
+        assert!(matches!(err, OronoError::Inference(_)), "{err:?}");
+        assert!(format!("{err}").contains("non-finite"), "{err}");
     }
 
     #[test]
