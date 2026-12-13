@@ -19,7 +19,7 @@
 | 26 | [2026-12-13-26-feat-parallelism-invariance-test.md](2026-12-13-26-feat-parallelism-invariance-test.md) | 並列度・バッチ構成に対する認識結果の不変性テスト | feat | なし | Medium | 2 | - | DONE (レビュー待ち) |
 | 27 | [2026-12-13-27-fix-remove-unreachable-contiguity-branches.md](2026-12-13-27-fix-remove-unreachable-contiguity-branches.md) | 到達不能な「not contiguous」エラー分岐の削除 | fix | なし | Low | 1 | - | DONE (レビュー待ち) |
 | 28 | [2026-12-13-28-fix-sync-design-doc-and-config.md](2026-12-13-28-fix-sync-design-doc-and-config.md) | 設計書・`max_batch_size` 説明と実装の整合 | fix | 21, 22 | Medium | 2 | - | DONE (レビュー待ち) |
-| 29 | [2026-12-13-29-backlog-reduce-wasted-bucket-padding.md](2026-12-13-29-backlog-reduce-wasted-bucket-padding.md) | 分割チャンクでの無駄なバケットパディング削減 | backlog | 25 | Low | 2 | - | READY |
+| 29 | [2026-12-13-29-backlog-reduce-wasted-bucket-padding.md](2026-12-13-29-backlog-reduce-wasted-bucket-padding.md) | 分割チャンクでの無駄なバケットパディング削減 | backlog | 25 | Low | 2 | - | DONE (レビュー待ち) |
 | 30 | [2026-12-13-30-backlog-letterbox-thread-spawn-overhead.md](2026-12-13-30-backlog-letterbox-thread-spawn-overhead.md) | letterbox 前処理のスレッド生成回数削減 | backlog | なし | Low | 2 | - | DONE (レビュー待ち) |
 
 ## コードレビュー指摘のトレーサビリティ（2026-12-13）

@@ -248,7 +248,18 @@ fn recognize_lines_with_budget(
         };
         let chunk_size = config.max_batch_size.min(parallel_chunk_size).max(1);
         for chunk in members.chunks(chunk_size) {
-            batch_jobs.push((*orientation, *frames, chunk.to_vec()));
+            // A single-line chunk cannot benefit from bucketing. Use the crop's
+            // true frame count so its tensor is not padded to the bucket width;
+            // CTC still decodes only the original prefix, so text is unchanged.
+            let job_frames = if chunk.len() == 1 {
+                crops[chunk[0]]
+                    .as_ref()
+                    .map(|crop| crop.frames)
+                    .unwrap_or(*frames)
+            } else {
+                *frames
+            };
+            batch_jobs.push((*orientation, job_frames, chunk.to_vec()));
         }
     }
 
@@ -918,7 +929,7 @@ mod tests {
             horizontal_width(110.0, 200.0),
             horizontal_width(140.0, 121.0),
         ];
-        let mut baseline: Option<(Snapshot, Vec<usize>)> = None;
+        let mut baseline: Option<Snapshot> = None;
 
         for parallelism in [1, 2, 4] {
             for max_batch_size in [1, 32] {
@@ -950,31 +961,125 @@ mod tests {
                         )
                     })
                     .collect();
-                let mut frames: Vec<usize> = calls
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(|(_, _, frames, _)| *frames)
-                    .collect();
-                frames.sort_unstable();
-                frames.dedup();
+
+                // PBI-29 lets a single-line chunk use its exact frame count, so
+                // the set of request frames legitimately depends on how the
+                // group is split. Multi-line chunks must still use bucket widths.
+                for (_, batch, frames, _) in calls.lock().unwrap().iter() {
+                    assert!(
+                        *batch < 2 || frames.is_multiple_of(FRAME_BUCKET_SIZE),
+                        "multi-line chunks must use bucket frames (parallelism={parallelism}, \
+                         max_batch_size={max_batch_size}, batch={batch}, frames={frames})"
+                    );
+                }
 
                 match &baseline {
-                    Some((baseline_snapshot, baseline_frames)) => {
+                    Some(baseline_snapshot) => {
                         assert_eq!(
                             &snapshot, baseline_snapshot,
                             "parallelism={parallelism}, max_batch_size={max_batch_size}"
                         );
-                        assert_eq!(
-                            &frames, baseline_frames,
-                            "request frame buckets must not depend on parallelism or batch size \
-                             (parallelism={parallelism}, max_batch_size={max_batch_size})"
-                        );
                     }
-                    None => baseline = Some((snapshot, frames)),
+                    None => baseline = Some(snapshot),
                 }
             }
         }
+    }
+
+    #[test]
+    fn single_line_chunks_use_exact_frames_without_changing_text() {
+        let vocab = test_vocab();
+        let image = page();
+        let lines: Vec<_> = [125.0, 129.0, 133.0, 137.0, 141.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, width)| horizontal_width(10.0 + i as f32 * 30.0, width))
+            .collect();
+        let config = OronoConfig {
+            max_batch_size: 32,
+            ..OronoConfig::default()
+        };
+
+        let bucket_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut backend = ContentAddressedBackend {
+            parallelism: 4,
+            calls: bucket_calls.clone(),
+        };
+        let bucket = recognize_lines_with(
+            &mut backend,
+            &vocab,
+            &image,
+            &lines,
+            &config,
+            Grouping::Bucket,
+        )
+        .unwrap();
+
+        let exact_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut backend = ContentAddressedBackend {
+            parallelism: 4,
+            calls: exact_calls.clone(),
+        };
+        let exact = recognize_lines_with(
+            &mut backend,
+            &vocab,
+            &image,
+            &lines,
+            &config,
+            Grouping::Exact,
+        )
+        .unwrap();
+
+        assert_eq!(bucket.len(), exact.len());
+        for (a, b) in bucket.iter().zip(&exact) {
+            assert_eq!(a.text, b.text);
+            assert_eq!(
+                a.recognition_confidence.to_bits(),
+                b.recognition_confidence.to_bits()
+            );
+        }
+
+        // Five mixed-length lines with parallelism 4 split as (2, 2, 1).
+        let single = bucket_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .copied()
+            .find(|(_, batch, _, _)| *batch == 1)
+            .expect("the (2, 2, 1) split must contain a single-line chunk");
+        assert!(
+            single.2 < 32,
+            "a single-line chunk must use its exact frame count, got {}",
+            single.2
+        );
+        assert!(
+            exact_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, _, frames, _)| *frames == single.2),
+            "the exact run must contain the same frame count as the single-line chunk"
+        );
+
+        // Plan-cache keys are `(orientation, batch, frames)`. The bucket run
+        // still has two distinct shapes (multi-line bucket + single-line exact),
+        // and the single-line shape is one the per-line exact run also uses.
+        let single_key = (single.0, single.1, single.2);
+        let bucket_keys: std::collections::HashSet<_> = bucket_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(orientation, batch, frames, _)| (*orientation, *batch, *frames))
+            .collect();
+        let exact_keys: std::collections::HashSet<_> = exact_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(orientation, batch, frames, _)| (*orientation, *batch, *frames))
+            .collect();
+        assert_eq!(bucket_keys.len(), 2, "{bucket_keys:?}");
+        assert!(bucket_keys.contains(&single_key));
+        assert!(exact_keys.contains(&single_key));
     }
 
     #[test]
