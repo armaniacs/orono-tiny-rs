@@ -1437,6 +1437,23 @@ mod tests {
     }
 
     #[test]
+    fn degenerate_quad_wins_over_the_line_budget() {
+        // The degenerate-quad check runs before the crop budget, so a page that
+        // is over budget *and* has a bad quad reports the quad (documented order).
+        let backend = RecordingBackend {
+            fail: true,
+            ..RecordingBackend::default()
+        };
+        let mut ocr = engine(backend, 32);
+        let mut lines: Vec<_> = (0..50_000).map(|_| horizontal(10.0)).collect();
+        lines[1] = line([[50.0, 50.0]; 4], Orientation::Vertical);
+        let err = ocr.recognize_detected(&page(), &lines).unwrap_err();
+        assert!(matches!(err, OronoError::Inference(_)), "{err:?}");
+        let msg = format!("{err}");
+        assert!(msg.contains("line 1 ("), "{msg}");
+    }
+
+    #[test]
     fn all_blank_output_yields_empty_text_with_zero_confidence() {
         let backend = RecordingBackend {
             blank_only: true,
