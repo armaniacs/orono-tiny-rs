@@ -10,6 +10,37 @@
 | 17 | [2026-12-13-17-feat-recognizer-frame-bucketing.md](2026-12-13-17-feat-recognizer-frame-bucketing.md) | 認識器フレームバケット統合（推論呼び出し削減、公開API不変） | feat | なし | Medium | 3 | - | DONE (レビュー待ち) |
 | 18 | [2026-12-13-18-feat-eliminate-hot-loop-copies.md](2026-12-13-18-feat-eliminate-hot-loop-copies.md) | ホットループのコピー排除（ピークメモリ削減、公開API不変） | feat | なし | Medium（hygiene） | 3 | - | DONE (レビュー待ち) |
 | 19 | [2026-12-13-19-feat-ctc-decode-pruning.md](2026-12-13-19-feat-ctc-decode-pruning.md) | CTCデコード高速化（等価性保証つき、公開API不変） | feat | なし | Low（効果検証後に判断） | 3 | - | DONE (レビュー待ち) |
+| 20 | [2026-12-13-20-fix-panic-free-batch-packing.md](2026-12-13-20-fix-panic-free-batch-packing.md) | バッチ詰め直しのパニックフリー化（不変条件破壊を `OronoError` で返す） | fix | なし | Medium | 1 | - | READY |
+| 21 | [2026-12-13-21-fix-measure-and-document-inflight-memory.md](2026-12-13-21-fix-measure-and-document-inflight-memory.md) | 認識器ピークメモリの実測と推定式の文書化（コード変更なし） | fix | なし | High | 1 | - | DONE (レビュー待ち) |
+| 22 | [2026-12-13-22-fix-bound-recognizer-inflight-memory.md](2026-12-13-22-fix-bound-recognizer-inflight-memory.md) | 認識器の同時実行バッチ数を上限化（ピークメモリの予算制御） | fix | 21 | High | 2 | - | READY |
+| 23 | [2026-12-13-23-fix-ctc-equivalence-test-rigor.md](2026-12-13-23-fix-ctc-equivalence-test-rigor.md) | CTC 等価テストの裏付け強化（許容差の根拠と NaN 行の固定） | fix | なし | Medium | 2 | - | DONE (レビュー待ち) |
+| 24 | [2026-12-13-24-fix-tract-tensor-conversion-test.md](2026-12-13-24-fix-tract-tensor-conversion-test.md) | tract テンソル変換テストの実効性向上（異常系と前提の明示） | fix | なし | Medium | 1 | - | DONE (レビュー待ち) |
+| 25 | [2026-12-13-25-feat-real-model-bucket-parity.md](2026-12-13-25-feat-real-model-bucket-parity.md) | バケット化の実モデル等価性テスト（バケット有無の行単位比較） | feat | なし | High | 5 | - | DONE (レビュー待ち) |
+| 26 | [2026-12-13-26-feat-parallelism-invariance-test.md](2026-12-13-26-feat-parallelism-invariance-test.md) | 並列度・バッチ構成に対する認識結果の不変性テスト | feat | なし | Medium | 2 | - | READY |
+| 27 | [2026-12-13-27-fix-remove-unreachable-contiguity-branches.md](2026-12-13-27-fix-remove-unreachable-contiguity-branches.md) | 到達不能な「not contiguous」エラー分岐の削除 | fix | なし | Low | 1 | - | READY |
+| 28 | [2026-12-13-28-fix-sync-design-doc-and-config.md](2026-12-13-28-fix-sync-design-doc-and-config.md) | 設計書・`max_batch_size` 説明と実装の整合 | fix | 21, 22 | Medium | 2 | - | READY |
+| 29 | [2026-12-13-29-backlog-reduce-wasted-bucket-padding.md](2026-12-13-29-backlog-reduce-wasted-bucket-padding.md) | 分割チャンクでの無駄なバケットパディング削減 | backlog | 25 | Low | 2 | - | READY |
+| 30 | [2026-12-13-30-backlog-letterbox-thread-spawn-overhead.md](2026-12-13-30-backlog-letterbox-thread-spawn-overhead.md) | letterbox 前処理のスレッド生成回数削減 | backlog | なし | Low | 2 | - | DONE (レビュー待ち) |
+
+## コードレビュー指摘のトレーサビリティ（2026-12-13）
+
+`f7dab0c..HEAD`（PR #20〜#23）のコードレビューで挙げた指摘と対応 PBI の対応表です。全 13 件が PBI 化済みです。
+
+| 指摘 ID | 内容 | 対応 PBI |
+|---|---|---|
+| R-01 | バケット化の実モデル等価性が手動 eval のみ（全行の入力形状が変わる） | 22 |
+| R-02 | 並列化で `workers × max_batch_size` 分の logits が同時常駐しピークメモリが乗算（測定・文書化と上限実装で分割） | 21, 22 |
+| R-03 | `append_padded_crop` のスライス添字が不変条件破壊でパニック（既存のパニック→`OronoError` 方針の外） | 20 |
+| R-04 | 到達不能な「not contiguous」エラー分岐（tract は常に C-order ビュー） | 27 |
+| R-05 | 設計書のグルーピング・デコード prefix・trait 表面が実装と乖離 | 28 |
+| R-06 | `config.rs` の `max_batch_size` doc がバケット後の形状を説明していない | 28 |
+| R-07 | CTC 等価テストの許容差 `1e-6` が f32 eps の約8倍で緩い | 23 |
+| R-08 | tract テンソル変換テストが実質同経路比較で退行検出力が弱い | 24 |
+| R-09 | 並列度・バッチ構成に対する出力不変性を固定するテストが無い | 26 |
+| R-10 | 端数チャンク（1 行）がバケット幅へパディングされ計算量が増える | 29 |
+| R-11 | letterbox 前処理で `thread::scope` を色ごとに生成（5 箇所で `default_worker_count()`） | 30 |
+| R-12 | NaN 行の argmax が blank に落ちて文字が無言で欠落（テストで未固定） | 23 |
+| R-13 | バケット化の評価が頁 CER のみで行単位一致の記録が無い | 25 |
 
 ## 完了・アーカイブ済み（`pbi/archive/`）
 
