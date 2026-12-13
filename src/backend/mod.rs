@@ -119,7 +119,9 @@ pub(crate) fn validate_recognizer_input(
             "recognizer frames must be at least 1".to_string(),
         ));
     }
-    let length = frames * KIBINAGO_FRAME_WIDTH;
+    let length = frames
+        .checked_mul(KIBINAGO_FRAME_WIDTH)
+        .ok_or_else(|| OronoError::Inference("recognizer frame length overflows".to_string()))?;
     let expected = batch
         .checked_mul(length)
         .and_then(|value| value.checked_mul(KIBINAGO_SHORT_SIDE));
@@ -332,6 +334,8 @@ mod tests {
             (1, 1, per_frame + 1),
             (2, 3, 3 * per_frame),
             (usize::MAX, 2, 0),
+            (1, usize::MAX, 0),
+            (usize::MAX, usize::MAX, 0),
         ] {
             assert!(
                 matches!(
