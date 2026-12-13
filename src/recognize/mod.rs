@@ -344,6 +344,7 @@ mod tests {
     use crate::OronoOcr;
 
     type Calls = std::sync::Arc<std::sync::Mutex<Vec<(Orientation, usize, usize, usize)>>>;
+    type Snapshot = Vec<(String, u32, Orientation)>;
 
     #[derive(Default)]
     struct RecordingBackend {
@@ -422,6 +423,54 @@ mod tests {
                     )
                 })
                 .collect()
+        }
+    }
+
+    /// Fake backend whose token depends on the line content, not its slot in the
+    /// batch. The per-item sum ignores zero padding, so decoded text and
+    /// confidence are stable across bucket widths and batch compositions.
+    #[derive(Default)]
+    struct ContentAddressedBackend {
+        parallelism: usize,
+        calls: Calls,
+    }
+
+    impl InferenceBackend for ContentAddressedBackend {
+        fn recognizer_parallelism(&self) -> usize {
+            self.parallelism.max(1)
+        }
+
+        fn run_detector(&mut self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+            Err(OronoError::Inference("unused".to_string()))
+        }
+
+        fn run_recognizer(
+            &mut self,
+            orientation: Orientation,
+            batch: usize,
+            frames: usize,
+            x: &[f32],
+        ) -> Result<(usize, Vec<f32>), OronoError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((orientation, batch, frames, x.len()));
+            let item_len = frames * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE;
+            let steps = frames;
+            let mut logits = vec![-1.0f32; batch * steps * VOCAB_SIZE];
+            for item in 0..batch {
+                let start = item * item_len;
+                let sum: f32 = x[start..start + item_len].iter().sum();
+                let token = 1 + (sum.to_bits() as usize % (VOCAB_SIZE - 1));
+                for t in 0..steps {
+                    let base = (item * steps + t) * VOCAB_SIZE;
+                    logits[base] = 5.0;
+                    if t == 0 {
+                        logits[base + token] = 10.0;
+                    }
+                }
+            }
+            Ok((steps, logits))
         }
     }
 
@@ -852,6 +901,79 @@ mod tests {
                 a.recognition_confidence.to_bits(),
                 b.recognition_confidence.to_bits()
             );
+        }
+    }
+
+    #[test]
+    fn output_is_invariant_to_parallelism_and_max_batch_size() {
+        let vocab = test_vocab();
+        let image = page();
+        let lines = [
+            horizontal_width(20.0, 121.0),
+            horizontal_width(50.0, 200.0),
+            horizontal_width(80.0, 121.0),
+            vertical(30.0),
+            vertical(80.0),
+            vertical(130.0),
+            horizontal_width(110.0, 200.0),
+            horizontal_width(140.0, 121.0),
+        ];
+        let mut baseline: Option<(Snapshot, Vec<usize>)> = None;
+
+        for parallelism in [1, 2, 4] {
+            for max_batch_size in [1, 32] {
+                let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+                let mut backend = ContentAddressedBackend {
+                    parallelism,
+                    calls: calls.clone(),
+                };
+                let config = OronoConfig {
+                    max_batch_size,
+                    ..OronoConfig::default()
+                };
+                let out = recognize_lines_with(
+                    &mut backend,
+                    &vocab,
+                    &image,
+                    &lines,
+                    &config,
+                    Grouping::Bucket,
+                )
+                .unwrap();
+                let snapshot: Snapshot = out
+                    .iter()
+                    .map(|line| {
+                        (
+                            line.text.clone(),
+                            line.recognition_confidence.to_bits(),
+                            line.orientation,
+                        )
+                    })
+                    .collect();
+                let mut frames: Vec<usize> = calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(_, _, frames, _)| *frames)
+                    .collect();
+                frames.sort_unstable();
+                frames.dedup();
+
+                match &baseline {
+                    Some((baseline_snapshot, baseline_frames)) => {
+                        assert_eq!(
+                            &snapshot, baseline_snapshot,
+                            "parallelism={parallelism}, max_batch_size={max_batch_size}"
+                        );
+                        assert_eq!(
+                            &frames, baseline_frames,
+                            "request frame buckets must not depend on parallelism or batch size \
+                             (parallelism={parallelism}, max_batch_size={max_batch_size})"
+                        );
+                    }
+                    None => baseline = Some((snapshot, frames)),
+                }
+            }
         }
     }
 
