@@ -26,10 +26,10 @@ Scenario: manifest の revision と checksums が不整合ならテストが失�
 ```
 
 ## 受け入れ基準
-- [ ] 検証無効でも最小サイズ・ONNX ヘッダの簡易検査
-- [ ] 検証→読み込みを 1 パスに統合（hash しながら保持）
-- [ ] `from_bytes` の `to_vec()` コピー削減（所有権を受ける API か `Arc<[u8]>`）
-- [ ] revision と checksums の対応を 1 つの定義から導出、またはテストで結合
+- [x] 検証無効でも空ファイルは `ModelFormat` で拒否する（`check_onnx_not_empty`）。最小サイズ・ヘッダの簡易検査は見送り: ONNX は protobuf でマジックバイトが無く、閾値に根拠を置けない。破損バイトは backend 構築時にファイル名付きの `BackendInit` になる（`bdd_corrupt_model_bytes_fail_fast_at_construction`）
+- [x] 検証→読み込みを 1 パスに統合: `from_dir_with_reader` が各ファイルを 1 回だけ読み、そのバイト列を hash する。`from_pretrained` はキャッシュ済みなら downloader の事前検査を経由しない
+- [x] `from_bytes` は `Cow::Borrowed` で保持し、`to_vec()` コピーをしない（`ModelBundle::from_bytes_with_checksums`）
+- [x] revision と checksums の対応をテストで結合（`official_revision_and_checksums_are_pinned_together`、`download` feature）
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -67,8 +67,8 @@ grep -n "verify_sha256\|to_vec\|from_dir" src/loader.rs src/lib.rs src/manifest.
 - ONNX は protobuf でマジックバイトが無い。「ヘッダ検査」は実現可能な範囲（最小サイズ・先頭構造）に留め、過信しない
 
 ## Definition of Done
-- [ ] 全BDDシナリオが自動テストとしてパスする
-- [ ] E2E/統合/単体のテストが揃っている
-- [ ] コードレビュー完了
-- [ ] リファクタリング完了
-- [ ] ドキュメント更新済み
+- [x] 全BDDシナリオが自動テストとしてパスする
+- [x] E2E/統合/単体のテストが揃っている
+- [x] コードレビュー完了
+- [x] リファクタリング完了
+- [x] ドキュメント更新済み
