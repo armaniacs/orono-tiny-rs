@@ -26,42 +26,44 @@
 
 推奨: **A**。`TextLine` にエラー状態を追加する公開 API 変更を避けつつ、静かな欠落を防げるため。頁全体を止めたくない利用者は、呼び出し側で頁を分割・リトライできる。B を選ぶ場合は、非有限値を blank に落としたことを `TextLine` から判別できない点を制約として明記する。
 
+## 決定（2026-12-13）
+
+**方針 A を採用する。** 非有限 logits（`NaN` / `±Infinity`）を検出したら `OronoError::Inference` を返し、その頁の認識をエラーにする。静かな文字欠落より、呼び出し側が検知できる失敗を優先する。`TextLine` の公開 API は変更しない。
+
 ## BDD受け入れシナリオ
 
 ```gherkin
 Scenario: 行頭 NaN は無言の文字欠落にならない
   Given 行頭が NaN、途中に有限のピークがある logits 行がある
   When  CTC デコードする
-  Then  方針 A なら OronoError::Inference が返る
-  And   方針 B なら空文字と confidence 0.0 が「正規化の結果」として文書化どおりに返る
+  Then  OronoError::Inference が返り、テキストは返らない
 
 Scenario: 途中 NaN の confidence が黙って 0 にならない
   Given 途中に NaN、別の位置に有限のピークがある logits 行がある
   When  CTC デコードする
-  Then  方針 A なら OronoError::Inference が返る
-  And   方針 B なら文字は出るが、confidence の扱いが文書化どおりである
+  Then  OronoError::Inference が返り、confidence 0.0 の文字列は返らない
 
 Scenario: 正常な有限 logits は現行と完全一致する
   Given 通常の実モデル出力（有限値のみ）がある
   When  認識する
   Then  テキスト・confidence は現行とビット一致し、合成 10 頁の CER も不変である
 
-Scenario: 全 NaN 行でもプロセスを落とさない
-  Given 全要素が NaN の logits 行がある
+Scenario: 全 NaN / ±Infinity 行でもプロセスを落とさない
+  Given 全要素が NaN、または +Infinity / -Infinity を含む logits 行がある
   When  CTC デコードする
-  Then  方針 A なら OronoError::Inference、方針 B なら空文字が返り、panic しない
+  Then  OronoError::Inference が返り、panic しない
 ```
 
 ## 受け入れ基準
 
-- [ ] 方針 A/B/C のいずれかを選び、本 PBI に決定理由を記録する
-- [ ] `greedy_decode` の入口または `recognize_lines` 側で非有限 logits を検出する（`f32::is_finite`）
-- [ ] 方針 A: `OronoError::Inference` に「非有限 logits を検出した」ことを示すメッセージを追加し、頁画像や文字列などの個人データを含めない
-- [ ] 方針 B: 非有限値の正規化規則と confidence の定義を `greedy_decode` の doc comment に明記する
-- [ ] `nan_rows_pin_current_behavior` を新方針に合わせて更新し、行頭 NaN / 途中 NaN / 全 NaN / ±Infinity を固定する
-- [ ] fake backend 経由で「非有限 logits を含む頁」の挙動を統合テストで固定する
-- [ ] 実モデル合成 10 頁のテキスト・confidence・CER が不変（方針 A/B とも正常系は不変）
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] 方針 A/B/C のいずれかを選び、本 PBI に決定理由を記録する（方針 A）
+- [x] `greedy_decode` の入口または `recognize_lines` 側で非有限 logits を検出する（`f32::is_finite`）
+- [x] 方針 A: `OronoError::Inference` に「非有限 logits を検出した」ことを示すメッセージを追加し、頁画像や文字列などの個人データを含めない
+- [x] 方針 B は採用しない（N/A）
+- [x] `nonfinite_rows_are_rejected` で行頭 NaN / 途中 NaN / 全 NaN / ±Infinity を固定する
+- [x] fake backend 経由で「非有限 logits を含む頁」の挙動を統合テストで固定する
+- [x] 実モデル合成 10 頁のテキスト・confidence・CER が不変（正常系は有限 logits のみ）
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -108,7 +110,7 @@ grep -n "fn greedy_decode" -A 45 src/recognize/ctc.rs
 grep -n "fn max_softmax_probability" -A 10 src/recognize/ctc.rs
 ```
 
-確認済み（2026-12-13）: `greedy_decode` は `(String, f32)` を返し、`val > best_val` の argmax と `max_softmax_probability` の `is_finite` ガードで NaN を暗黙に処理している。`nan_rows_pin_current_behavior` は現状挙動を固定済み。PBI-31 の実装はまだ存在しない。
+確認済み（2026-12-13、実装前）: `greedy_decode` は `(String, f32)` を返し、`val > best_val` の argmax と `max_softmax_probability` の `is_finite` ガードで NaN を暗黙に処理していた。`nan_rows_pin_current_behavior` は現状挙動を固定済み。PBI-31 の実装はまだ存在しない。
 
 ### 実装手順
 
@@ -126,13 +128,21 @@ grep -n "fn max_softmax_probability" -A 10 src/recognize/ctc.rs
 - 方針 B は「文字欠落を黙認する」という PBI-23 の懸念を完全には解消しない。採用する場合は制約として明記する。
 - 実モデルは NaN を出さないため、通常の CER テストだけでは退行を検出できない。単体テストと fake backend の統合テストが主判定になる。
 
+## 実装結果（2026-12-13）
+
+- `src/recognize/ctc.rs`: `greedy_decode` を `Result<(String, f32), OronoError>` に変更。argmax 走査内で `!val.is_finite()` を検出し、`OronoError::Inference("non-finite logit at step {t}, column {v}")` を返す。`best_val` は `f32::NEG_INFINITY` から開始するが、有限行の argmax・テキスト・confidence は現行とビット一致する。
+- `src/recognize/mod.rs`: デコード呼び出しで `?` し、頁全体の `OronoError` として伝播。`RecordingBackend` に `nonfinite` を追加し、非有限 logits を含む頁がエラーになる統合テストを追加。
+- テスト: `nonfinite_rows_are_rejected`（行頭 NaN / 途中 NaN / 全 NaN / ±Infinity）、`nonfinite_backend_output_is_an_error_instead_of_a_partial_page`。
+- 正常系: mixed 頁の認識中央値 62.4 ms（変更前 62.4 ms、3 回中央値）、CER 0.41% 不変。合成 10 頁 CER 13.83%、`vertical_ruby` 67.57% 不変。
+- 検証: `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（119 passed / 7 ignored）/ `cargo check --no-default-features` / `cargo doc --no-deps`。
+
 ## Definition of Done
 
-- [ ] 方針が決定され、決定理由が本 PBI に記録されている
-- [ ] 全BDDシナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
-- [ ] 正常系の実モデル合成 10 頁 CER・confidence が不変
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
-- [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み（`pbi/README.md` ステータス更新、必要なら CHANGELOG）
+- [x] 方針が決定され、決定理由が本 PBI に記録されている
+- [x] 全BDDシナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] 正常系の実モデル合成 10 頁 CER・confidence が不変
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] コードレビュー完了
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み（`pbi/README.md` ステータス更新、CHANGELOG）

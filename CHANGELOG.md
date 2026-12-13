@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Inconsistent crop buffers return errors**: `append_padded_crop` now validates `crop.data.len() == frames * 16 * 64` and rejects a bucket narrower than the crop with `OronoError::Inference` instead of risking an out-of-range slice panic. Normal output is unchanged.
+- **Non-finite logits are rejected**: CTC decoding now returns `OronoError::Inference` when a logit row contains `NaN` or `±Infinity`, instead of silently dropping characters or reporting a zero confidence. Finite real-model output is unchanged (synthetic 10-page CER `13.83%`, mixed-page recognition median 62.4 ms).
 
 ## [0.1.1] - 2026-12-12
 

@@ -85,6 +85,7 @@
   4. 同一 `(orientation, 8 フレームバケット)` の行を `min(max_batch_size, ceil(グループ行数 / 認識器並列度))` 行ずつまとめて推論する。ただし mixed グループで行数が並列度以下の場合は、バケット利得を残すため分割せず 1 バッチにまとめる。元の行長は同じバケット内で異なってよい。同時実行するリクエスト数は内部メモリ予算（256 MiB、作業メモリ係数 6）で制限される（§3.1）。
 - **後処理**
   - CTC Greedy Decode: 各ステップで `argmax` を取り、連続重複を圧縮し、index `0`（blank）を除去して文字列化する。
+  - 非有限 logits（`NaN` / `±Infinity`）は `OronoError::Inference` として拒否する（PBI-31）。文字を無言で欠落させないため。有限 logits の出力は現行どおり。
   - 上流 Python/JS 実装は行ごとの認識信頼度（`confidence`）を算出していない（`None` / `null`）。本クレートでは CTC デコード時に採用した非 blank フレームの softmax 最大確率の平均を `recognition_confidence` として算出する。
 
 #### 語彙 (`vocab.json` 実測)

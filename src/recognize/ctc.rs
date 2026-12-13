@@ -1,5 +1,6 @@
 //! CTC greedy decoding with a numerically stable softmax confidence.
 
+use crate::error::OronoError;
 use crate::vocab::Vocab;
 
 /// Decodes `steps` rows of `[steps, vocab_size]` logits (blank = index 0).
@@ -7,12 +8,16 @@ use crate::vocab::Vocab;
 /// Returns the decoded text and the mean maximum softmax probability over the frames
 /// that emitted a character (non-blank and different from the previous frame's argmax).
 /// A line without emitted characters has confidence `0.0`.
+///
+/// Returns [`OronoError::Inference`] if any logit is not finite (`NaN` or
+/// `±Infinity`). Silently treating such a row as blank would drop characters
+/// without telling the caller.
 pub(crate) fn greedy_decode(
     logits: &[f32],
     steps: usize,
     vocab_size: usize,
     vocab: &Vocab,
-) -> (String, f32) {
+) -> Result<(String, f32), OronoError> {
     let mut prev = 0usize;
     let mut text = String::new();
     let mut confidence_sum = 0f64;
@@ -20,8 +25,13 @@ pub(crate) fn greedy_decode(
     for t in 0..steps {
         let row = &logits[t * vocab_size..(t + 1) * vocab_size];
         let mut best_idx = 0usize;
-        let mut best_val = row[0];
-        for (v, &val) in row.iter().enumerate().skip(1) {
+        let mut best_val = f32::NEG_INFINITY;
+        for (v, &val) in row.iter().enumerate() {
+            if !val.is_finite() {
+                return Err(OronoError::Inference(format!(
+                    "non-finite logit at step {t}, column {v}"
+                )));
+            }
             if val > best_val {
                 best_val = val;
                 best_idx = v;
@@ -37,10 +47,10 @@ pub(crate) fn greedy_decode(
         prev = best_idx;
     }
     if kept == 0 {
-        return (text, 0.0);
+        return Ok((text, 0.0));
     }
     let mean = (confidence_sum / kept as f64) as f32;
-    (text, mean.clamp(0.0, 1.0))
+    Ok((text, mean.clamp(0.0, 1.0)))
 }
 
 /// Probability of the argmax class: `1 / sum(exp(l - max))`, safe for extreme logits.
@@ -52,7 +62,8 @@ pub(crate) fn greedy_decode(
 /// (`4 * f32::EPSILON * confidence`), which covers the few-ULP error of
 /// `f32::exp` plus the single rounding of the mean to `f32`.
 ///
-/// A row containing `NaN` yields a non-finite probability and is mapped to `0.0`.
+/// A guard keeps the probability finite for extreme finite logits; non-finite
+/// logits are rejected by [`greedy_decode`] before this function is called.
 fn max_softmax_probability(row: &[f32], max: f32) -> f64 {
     let sum: f64 = row.iter().map(|&l| f64::from((l - max).exp())).sum();
     let p = 1.0 / sum;
@@ -95,21 +106,23 @@ pub(crate) mod tests {
     #[test]
     fn repeated_frames_collapse_and_blank_separates_repeats() {
         let vocab = test_vocab();
-        let (text, _) = greedy_decode(&logits(&[1, 1, 0, 2, 3], 9.0), 5, VOCAB_SIZE, &vocab);
+        let (text, _) =
+            greedy_decode(&logits(&[1, 1, 0, 2, 3], 9.0), 5, VOCAB_SIZE, &vocab).unwrap();
         assert_eq!(text, "<1><2><3>");
-        let (text, _) = greedy_decode(&logits(&[1, 0, 1], 9.0), 3, VOCAB_SIZE, &vocab);
+        let (text, _) = greedy_decode(&logits(&[1, 0, 1], 9.0), 3, VOCAB_SIZE, &vocab).unwrap();
         assert_eq!(text, "<1><1>");
     }
 
     #[test]
     fn all_blank_yields_empty_text_and_zero_confidence() {
         let vocab = test_vocab();
-        let (text, conf) = greedy_decode(&logits(&[0, 0, 0], 9.0), 3, VOCAB_SIZE, &vocab);
+        let (text, conf) = greedy_decode(&logits(&[0, 0, 0], 9.0), 3, VOCAB_SIZE, &vocab).unwrap();
         assert_eq!((text.as_str(), conf), ("", 0.0));
-        let (text, conf) = greedy_decode(&vec![0.0; 2 * VOCAB_SIZE], 2, VOCAB_SIZE, &vocab);
+        let (text, conf) =
+            greedy_decode(&vec![0.0; 2 * VOCAB_SIZE], 2, VOCAB_SIZE, &vocab).unwrap();
         assert_eq!((text.as_str(), conf), ("", 0.0));
         assert_eq!(
-            greedy_decode(&[], 0, VOCAB_SIZE, &vocab),
+            greedy_decode(&[], 0, VOCAB_SIZE, &vocab).unwrap(),
             (String::new(), 0.0)
         );
     }
@@ -119,7 +132,7 @@ pub(crate) mod tests {
         let vocab = test_vocab();
         // Blank frames with a huge peak must not enter the average.
         let data = logits(&[0, 5, 0], 20.0);
-        let (text, conf) = greedy_decode(&data, 3, VOCAB_SIZE, &vocab);
+        let (text, conf) = greedy_decode(&data, 3, VOCAB_SIZE, &vocab).unwrap();
         assert_eq!(text, "<5>");
         let expected = 1.0 / (1.0 + (VOCAB_SIZE as f64 - 1.0) * (-20f64).exp());
         let bound = ulp_bound(f64::from(conf).abs().max(expected));
@@ -191,7 +204,7 @@ pub(crate) mod tests {
             for value in &mut data {
                 *value = pseudo_random_f32(&mut state);
             }
-            let (text, confidence) = greedy_decode(&data, steps, VOCAB_SIZE, &vocab);
+            let (text, confidence) = greedy_decode(&data, steps, VOCAB_SIZE, &vocab).unwrap();
             let (reference_text, reference_confidence) =
                 reference_greedy_decode(&data, steps, VOCAB_SIZE, &vocab);
             // Text equality also covers BDD scenario 3: `exp` precision can only
@@ -209,68 +222,55 @@ pub(crate) mod tests {
             );
         }
 
-        for peak in [1e30f32, f32::INFINITY, f32::NEG_INFINITY] {
-            let mut row = vec![peak; VOCAB_SIZE];
-            row[7] = 1e30;
-            let (text, confidence) = greedy_decode(&row, 1, VOCAB_SIZE, &vocab);
-            let (reference_text, reference_confidence) =
-                reference_greedy_decode(&row, 1, VOCAB_SIZE, &vocab);
-            assert_eq!(text, reference_text);
-            let delta = (f64::from(confidence) - f64::from(reference_confidence)).abs();
-            let bound = ulp_bound(
-                f64::from(confidence)
-                    .abs()
-                    .max(f64::from(reference_confidence).abs()),
-            );
-            assert!(
-                delta <= bound,
-                "peak={peak}: {confidence} vs {reference_confidence} (delta {delta}, bound {bound})"
-            );
-        }
+        let mut row = vec![1e30f32; VOCAB_SIZE];
+        row[7] = 1e30;
+        let (text, confidence) = greedy_decode(&row, 1, VOCAB_SIZE, &vocab).unwrap();
+        let (reference_text, reference_confidence) =
+            reference_greedy_decode(&row, 1, VOCAB_SIZE, &vocab);
+        assert_eq!(text, reference_text);
+        let delta = (f64::from(confidence) - f64::from(reference_confidence)).abs();
+        let bound = ulp_bound(
+            f64::from(confidence)
+                .abs()
+                .max(f64::from(reference_confidence).abs()),
+        );
+        assert!(
+            delta <= bound,
+            "peak=1e30: {confidence} vs {reference_confidence} (delta {delta}, bound {bound})"
+        );
     }
 
-    /// Pins the current behavior for rows containing `NaN`.
-    ///
-    /// `val > NaN` is always false, so a leading `NaN` silently drops the
-    /// character, and `exp(NaN - max)` poisons the frame confidence to `0.0`.
-    /// Whether NaN logits should be rejected (`OronoError`) or treated as `-inf`
-    /// is a follow-up decision, not part of this test.
+    /// PBI-31 policy A: non-finite logits are rejected instead of silently
+    /// dropping characters or poisoning the confidence.
     #[test]
-    fn nan_rows_pin_current_behavior() {
+    fn nonfinite_rows_are_rejected() {
         let vocab = test_vocab();
 
-        // Leading NaN: argmax stays at the initial index 0 (blank).
         let mut row = vec![0.0f32; VOCAB_SIZE];
         row[0] = f32::NAN;
         row[5] = 9.0;
-        let (text, conf) = greedy_decode(&row, 1, VOCAB_SIZE, &vocab);
-        assert_eq!(
-            (text.as_str(), conf),
-            ("", 0.0),
-            "leading NaN decodes as blank"
+        let err = greedy_decode(&row, 1, VOCAB_SIZE, &vocab).unwrap_err();
+        assert!(matches!(err, OronoError::Inference(_)));
+        assert!(
+            format!("{err}").contains("non-finite logit at step 0, column 0"),
+            "{err}"
         );
 
-        // NaN elsewhere: the finite peak still wins argmax, but the softmax
-        // denominator becomes NaN and the guard maps the confidence to 0.0 even
-        // though a character was emitted.
         let mut row = vec![0.0f32; VOCAB_SIZE];
         row[3] = f32::NAN;
         row[5] = 9.0;
-        let (text, conf) = greedy_decode(&row, 1, VOCAB_SIZE, &vocab);
-        assert_eq!(
-            (text.as_str(), conf),
-            ("<5>", 0.0),
-            "NaN poisons the frame confidence"
-        );
+        assert!(greedy_decode(&row, 1, VOCAB_SIZE, &vocab).is_err());
 
-        // All NaN: blank wins, empty text, zero confidence.
         let row = vec![f32::NAN; VOCAB_SIZE];
-        let (text, conf) = greedy_decode(&row, 1, VOCAB_SIZE, &vocab);
-        assert_eq!(
-            (text.as_str(), conf),
-            ("", 0.0),
-            "all-NaN row decodes as blank"
-        );
+        assert!(greedy_decode(&row, 1, VOCAB_SIZE, &vocab).is_err());
+
+        let mut row = vec![0.0f32; VOCAB_SIZE];
+        row[3] = f32::INFINITY;
+        assert!(greedy_decode(&row, 1, VOCAB_SIZE, &vocab).is_err());
+
+        let mut row = vec![0.0f32; VOCAB_SIZE];
+        row[3] = f32::NEG_INFINITY;
+        assert!(greedy_decode(&row, 1, VOCAB_SIZE, &vocab).is_err());
     }
 
     #[test]
@@ -285,7 +285,7 @@ pub(crate) mod tests {
         }
         // Warm both paths before timing.
         std::hint::black_box(reference_greedy_decode(&data, steps, VOCAB_SIZE, &vocab));
-        std::hint::black_box(greedy_decode(&data, steps, VOCAB_SIZE, &vocab));
+        std::hint::black_box(greedy_decode(&data, steps, VOCAB_SIZE, &vocab).unwrap());
 
         let mut reference_time = std::time::Duration::ZERO;
         let mut optimized_time = std::time::Duration::ZERO;
@@ -298,7 +298,7 @@ pub(crate) mod tests {
             checksum += confidence;
 
             let start = std::time::Instant::now();
-            let (text, confidence) = greedy_decode(&data, steps, VOCAB_SIZE, &vocab);
+            let (text, confidence) = greedy_decode(&data, steps, VOCAB_SIZE, &vocab).unwrap();
             optimized_time += start.elapsed();
             std::hint::black_box(&text);
             checksum += confidence;
@@ -312,16 +312,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn extreme_logits_do_not_overflow_or_produce_nan() {
+    fn extreme_finite_logits_do_not_overflow_or_produce_nan() {
         let vocab = test_vocab();
         let mut row = vec![-1e30f32; VOCAB_SIZE];
         row[7] = 1e30;
-        let (text, conf) = greedy_decode(&row, 1, VOCAB_SIZE, &vocab);
+        let (text, conf) = greedy_decode(&row, 1, VOCAB_SIZE, &vocab).unwrap();
         assert_eq!(text, "<7>");
-        assert!(conf.is_finite() && (0.0..=1.0).contains(&conf));
-        let mut inf_row = vec![0f32; VOCAB_SIZE];
-        inf_row[3] = f32::INFINITY;
-        let (_, conf) = greedy_decode(&inf_row, 1, VOCAB_SIZE, &vocab);
         assert!(conf.is_finite() && (0.0..=1.0).contains(&conf));
     }
 }
