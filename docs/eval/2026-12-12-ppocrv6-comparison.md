@@ -214,6 +214,8 @@ cargo run --release --example eval_bench -- \
 
 - 条件: Apple M1、`--release`、`--warmup 1 --runs 3`。CER は全 10 頁で完全一致。速度はシステム負荷の変動を含む参考値である。
 - 自動テスト: フレーム→バケット境界（0・1・8・9・16・17・25）、縦横両方向の padding 内容、近い行長の 1 バッチ化、`max_batch_size=1`、元フレーム prefix を超える文字が出力されないこと、並列結果順序。`cargo test` 97 passed。
+- 行単位一致（2026-12-13 追記・PBI-25）: 実モデルで同一頁をバケットあり／正確フレーム長（`Grouping::Exact`）の 2 モードで認識し、行数・行順・書字方向・各行テキストを比較した。合成 10 頁・計 92 行で **テキスト不一致 0 行**。confidence は最大 `3.84e-2` の差が出た（例: `0.8952` vs `0.9337`）。入力幅が変わると境界の文脈と `tract` の形状別カーネル選択が変わるため、確率値の完全一致は原理的に得られない。テストはテキスト完全一致を等価性の主判定とし、confidence は総崩れ検出用に差 `5e-2` を上限として表明する。
+- 行単位一致テストの実行方法: `ORONO_E2E_PAGE=eval-local/synthetic/mixed/page_01.png cargo test --release --lib -- --ignored --nocapture real_model_bucket`（公式 ONNX を `ORONO_MODELS_DIR`、既定 `./orono-tiny-models` に配置）。
 
 ---
 
@@ -247,3 +249,60 @@ CTC の softmax 分母計算を `f64::exp` から `f32::exp` へ変更し、確�
 
 - マイクロベンチは `cargo test --release --lib recognize::ctc::tests::bench_decode -- --ignored --nocapture`。参照実装と最適化実装を同一プロセスで交互に 20 回ずつ実行し、3 回の中央値を採用した。
 - 自動テスト: ランダム logits（1・2・17・200 ステップ）と極端 logits（`1e30`・`±Infinity`）で、参照実装と文字列が完全一致し信頼度差が `1e-6` 以内であることを確認。`cargo test` 99 passed、`cargo check --features ort` 通過。
+
+---
+
+## 10. PBI-21 認識器ピークメモリの実測と推定式（2026-12-13 実施）
+
+認識器の同時実行でピークメモリがどう決まるかを実測し、推定式を記録する。**コードの挙動は変更していない**（測定のための一時変更はコミットしていない）。
+
+### 10.1 推定式
+
+- 1 バッチ分の logits: `batch × steps × VOCAB_SIZE × 4 B`（`VOCAB_SIZE = 8708`、`steps = frames`。バケット化後は `frames` が 8 の倍数のバケット幅になる）。
+- 1 頁分の logits 保持量: `Σ_batches batch × steps × 8708 × 4 B`。すべてのバッチ出力は復号を始める前に `Vec` へ揃うため、**この保持量は並列度に依存しない**。
+- 同時実行に伴う一時作業メモリ: 認識器の並列度は最大 4（`default_worker_count()`）で、`tract` の中間活性は `batch × frames` に比例する。したがってピーク RSS は `並列度 ×（1 呼び出し分の作業メモリ）` の影響を受ける。
+- 以上より `並列度 × max_batch_size × steps × VOCAB_SIZE × 4 B` は logits 部分の**目安**であり、実際のピークに対する**下限の見積り**でしかない。
+
+### 10.2 測定条件
+
+- ホスト: Apple M1（8 コア）、macOS、`--release`、`tract`、`max_batch_size=32`（既定）、`--warmup 1 --runs 3`、各条件 10 頁。
+- 合成頁: 横書き 7 文字・30 px の行を 48 px 間隔で配置（[再現用生成器](../../examples/eval_bench/generate_long_lines.py)）。全行がバケット 32 フレーム（`bucket_frames=32`、`steps=32`）に揃うことを一時計測（未コミット）で確認した。行数は 1 行（基準）/ 32 行 / 127 行（4 列 × 32 行を描画し、検出器の出力は 127 行）。
+- 並列度: 既定の 4 と、測定専用ビルドで `recognizer_parallelism()` を `1` に固定したもの（未コミット）。両バイナリを交互に実行し、`/usr/bin/time -l` の `maximum resident set size` の 3 回の中央値を採用した。
+- 注意: 並列度はバッチ分割にも影響する。32 行頁は並列度 4 で 8 行 × 4 バッチ、並列度 1 で 32 行 × 1 バッチになる。127 行頁は並列度 4 で 32 行 × 4 バッチを同時実行、並列度 1 で同じ 4 バッチを順次実行する。
+
+### 10.3 実測値（ピーク RSS の中央値、バイト）
+
+| 行数/頁 | 並列度 | ピーク RSS | logits 保持量（推定） | 1 行頁からの増分 |
+|---:|---:|---:|---:|---:|
+| 1 | 4 | 309,444,608 | 1,114,624 | - |
+| 1 | 1 | 309,133,312 | 1,114,624 | - |
+| 32 | 4 | 451,149,824 | 35,667,968 | 141,705,216 |
+| 32 | 1 | 536,428,544 | 35,667,968 | 227,295,232 |
+| 127 | 4 | 1,180,368,896 | 141,568,768 | 870,924,288 |
+| 127 | 1 | 595,673,088 | 141,568,768 | 286,539,776 |
+
+### 10.4 考察
+
+- **logits 推定は実測の増分に包含される**: 推定値は増分の約 16〜49% で、常に実測より小さい。式は下限として正しいが、実際のピークを決めるのは主に `tract` の作業メモリである。
+- **並列度の効果は一様でない**: 127 行頁では並列度 4 が直列の約 2 倍（+584,695,808 B）だが、32 行頁では並列度 4 の方が小さい（-85,278,720 B）。後者では 1 バッチが 32 行から 8 行へ小さくなる効果が同時実行のコストを上回ったと解釈できる（要因の切り分けは推測）。
+- したがって「logits が `workers` 倍に常駐する」という単純な乗算は正確ではない。正確には (a) logits は頁内の全バッチ分が復号前に保持され並列度に依存しない、(b) `tract` の作業メモリが同時実行数に応じて増える、の 2 点である。
+- `max_batch_size` を上げると 1 バッチが大きくなり、並列度が高いほど同時作業メモリも増える。頁の行数と `max_batch_size × 並列度` を合わせて見積もる必要がある。
+- 数値は負荷・アロケータ・OS により変動する**参考値**である。
+
+### 10.5 再現手順
+
+```sh
+# 1) 合成頁（eval-local/ は .gitignore 対象）
+python3 examples/eval_bench/generate_long_lines.py \
+  --output-dir eval-local/long_lines/set --pages 10 \
+  --lines 32 --chars 7 --font-size 30 --spacing 48
+
+# 2) 計測（--release、ウォームアップ 1 回＋本計測 3 回）
+cargo build --release --example eval_bench
+/usr/bin/time -l target/release/examples/eval_bench \
+  --dataset-dir eval-local/long_lines/set \
+  --models-dir orono-tiny-models --runtime tract --warmup 1 --runs 3
+
+# 3) 並列度 1 と比較する場合は src/backend/tract.rs の
+#    recognizer_parallelism() を一時的に 1 にして同様にビルド・計測し、変更を戻す。
+```
