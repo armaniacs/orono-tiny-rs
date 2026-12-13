@@ -15,6 +15,36 @@ use crate::error::OronoError;
 use crate::parallel::{default_worker_count, map_ordered};
 use crate::types::{DetectedLine, Orientation};
 
+/// Maximum accepted length of either image side in pixels.
+///
+/// Fixed (not part of `OronoConfig`) so that untrusted input cannot raise it.
+/// A 1200 dpi A3 scan (14032x19866) fits with margin.
+pub(crate) const MAX_INPUT_SIDE: u32 = 65_535;
+
+/// Maximum accepted `width * height` (2^27, about 134 Mpixel).
+///
+/// The page is converted to RGB8 (3 B/pixel, about 403 MB at the limit) and the
+/// resampler adds buffers proportional to the source height. The recognizer
+/// peak-memory measurements (docs/eval, section 10) show the process already
+/// reaches roughly 0.6 GiB on dense pages, so the detector input is capped at a
+/// size where the RGB8 copy stays well below that order. A 600 dpi A3 scan
+/// (about 70 Mpixel) is accepted.
+pub(crate) const MAX_INPUT_PIXELS: u64 = 1 << 27;
+
+/// Rejects oversized images from their dimensions alone, before any allocation.
+pub(crate) fn check_input_size(width: u32, height: u32) -> Result<(), OronoError> {
+    let pixels = u64::from(width) * u64::from(height);
+    if width > MAX_INPUT_SIDE || height > MAX_INPUT_SIDE || pixels > MAX_INPUT_PIXELS {
+        return Err(OronoError::InputTooLarge {
+            width,
+            height,
+            max_side: MAX_INPUT_SIDE,
+            max_pixels: MAX_INPUT_PIXELS,
+        });
+    }
+    Ok(())
+}
+
 /// Runs the full detection pipeline for one page image.
 pub(crate) fn detect_lines(
     backend: &mut dyn InferenceBackend,
@@ -25,6 +55,7 @@ pub(crate) fn detect_lines(
     if width == 0 || height == 0 {
         return Ok(Vec::new());
     }
+    check_input_size(image.width(), image.height())?;
     let size = KOUME_INPUT_SIZE;
     let rgb = image.to_rgb8();
     let inputs = letterbox::build_detector_inputs(rgb.as_raw(), width, height, size)?;
@@ -130,6 +161,36 @@ mod tests {
         ) -> Result<(usize, Vec<f32>), OronoError> {
             Err(OronoError::Inference("not used".to_string()))
         }
+    }
+
+    #[test]
+    fn input_size_check_boundaries() {
+        assert!(check_input_size(MAX_INPUT_SIDE, 2048).is_ok());
+        assert!(check_input_size(MAX_INPUT_SIDE + 1, 1).is_err());
+        assert!(check_input_size(1, MAX_INPUT_SIDE + 1).is_err());
+        assert!(check_input_size(1, 100_000_000).is_err());
+        // 2^27 pixels exactly, within the side limit.
+        assert!(check_input_size(16_384, 8_192).is_ok());
+        assert!(check_input_size(16_384, 8_193).is_err());
+        assert!(check_input_size(2480, 3508).is_ok());
+        // u32::MAX squared overflows u32 and usize-32 arithmetic.
+        assert!(matches!(
+            check_input_size(u32::MAX, u32::MAX),
+            Err(OronoError::InputTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn detect_rejects_extreme_aspect_image_before_allocating() {
+        let mut ocr = engine(PaintedBackend::blank());
+        let image = DynamicImage::ImageLuma8(image::GrayImage::new(1, 1));
+        assert!(ocr.detect(&image).is_ok());
+        // 1x70000 exceeds the side limit but is only 70 KB as Luma8.
+        let tall = DynamicImage::ImageLuma8(image::GrayImage::new(1, MAX_INPUT_SIDE + 1));
+        assert!(matches!(
+            ocr.detect(&tall),
+            Err(OronoError::InputTooLarge { .. })
+        ));
     }
 
     fn engine(backend: PaintedBackend) -> OronoOcr {

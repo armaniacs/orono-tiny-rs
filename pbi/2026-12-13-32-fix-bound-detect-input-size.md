@@ -27,10 +27,10 @@ Scenario: 上限ちょうどの画像は受理される
 ```
 
 ## 受け入れ基準
-- [ ] letterbox の `axis_taps` / horiz バッファ / `to_rgb8` 確保前に、画素数・各辺の上限を検査する
-- [ ] 上限は定数で定義し、`OronoConfig` で調整可能にするか否かを決めて rustdoc に記載する
-- [ ] 既存 golden hash が変化しない
-- [ ] 既定ビルドは純 Rust のまま
+- [x] letterbox の `axis_taps` / horiz バッファ / `to_rgb8` 確保前に、画素数・各辺の上限を検査する
+- [x] 上限は定数で定義し、`OronoConfig` で調整可能にするか否かを決めて rustdoc に記載する
+- [x] 既存 golden hash が変化しない
+- [x] 既定ビルドは純 Rust のまま
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -74,8 +74,8 @@ grep -rn "axis_taps\|to_rgb8\|vec!\[" src/detect/
 - 上限を厳しくしすぎると正当な高解像度スキャンを拒否する。実測のピークメモリ（PBI-21 の推定式）から逆算する
 
 ## Definition of Done
-- [ ] 全BDDシナリオが自動テストとしてパスする
-- [ ] E2E/統合/単体のテストが揃っている
+- [x] 全BDDシナリオが自動テストとしてパスする
+- [x] E2E/統合/単体のテストが揃っている
 - [ ] コードレビュー完了
 - [ ] リファクタリング完了
-- [ ] rustdoc 更新済み
+- [x] rustdoc 更新済み
