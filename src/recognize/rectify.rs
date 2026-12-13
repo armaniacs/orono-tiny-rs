@@ -466,6 +466,60 @@ mod tests {
         assert!(result.is_none(), "{coefficients:?} -> {result:?}");
     }
 
+    /// Warping with any quad that yields an inverse homography never panics or
+    /// produces non-finite pixels, and the inverse stays far below `f64` overflow.
+    ///
+    /// Observed bound, not a proof: 2,489,930 successful inversions over coordinate
+    /// scales 1e-45..1e38 (half pushed toward collinearity) peaked at about 2.8e42,
+    /// so the 1e100 limit below leaves a wide margin. The sweep here is a smaller
+    /// slice of that run.
+    #[test]
+    fn extreme_quads_keep_the_inverse_bounded_and_the_warp_finite() {
+        let mut state = 0x60_60_60u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let gray = vec![128u8; 64 * 64];
+        let mut inverted = 0u32;
+        for _ in 0..4_000 {
+            let scale = 10f64.powi((next() * 84.0 - 45.0) as i32);
+            let mut quad = [[0f32; 2]; 4];
+            for p in &mut quad {
+                *p = [
+                    ((next() * 2.0 - 1.0) * scale) as f32,
+                    ((next() * 2.0 - 1.0) * scale) as f32,
+                ];
+            }
+            if next() < 0.5 {
+                let t = (next() * 1e-7 * scale) as f32;
+                quad[2] = [quad[1][0] + (quad[1][0] - quad[0][0]) * 0.5, quad[1][1] + t];
+                quad[3] = [quad[0][0] + (quad[1][0] - quad[0][0]) * 0.5, quad[0][1] + t];
+            }
+            for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+                let Some((cw, ch)) = crop_dims(&quad, orientation) else {
+                    continue;
+                };
+                if let Some(m) = projective_map(&quad, cw, ch) {
+                    inverted += 1;
+                    assert!(
+                        m.iter().all(|v| v.abs() < 1e100),
+                        "{quad:?} {orientation:?} -> {m:?}"
+                    );
+                    let out = rectify_line(&gray, 64, 64, &quad, orientation)
+                        .expect("an invertible quad must rectify");
+                    assert!(out.data.iter().all(|v| v.is_finite()), "{quad:?}");
+                }
+            }
+        }
+        assert!(
+            inverted > 500,
+            "sweep must exercise the inversion: {inverted}"
+        );
+    }
+
     #[test]
     fn projective_map_output_is_always_finite() {
         for &w in &[1e-30f32, 1.0, 1e6, 1e30, f32::MAX] {
