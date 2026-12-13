@@ -204,6 +204,19 @@ fn append_padded_crop(
     Ok(())
 }
 
+/// Tensor width in frames for one recognizer request.
+///
+/// A single-line chunk cannot benefit from bucketing, so it keeps its own frame
+/// count instead of being padded to the group width. CTC still decodes only the
+/// original prefix, so its text does not depend on the padded width.
+fn request_frames(chunk_len: usize, group_frames: usize, line_frames: usize) -> usize {
+    if chunk_len == 1 {
+        line_frames
+    } else {
+        group_frames
+    }
+}
+
 /// Recognizes `lines` and returns one [`TextLine`] per input line, in input order.
 ///
 /// Lines sharing `(orientation, frame bucket)` are batched up to `config.max_batch_size`.
@@ -320,17 +333,8 @@ fn recognize_lines_with_budget(
             .min(max_items_within_budget(*frames, retained_budget))
             .max(1);
         for chunk in members.chunks(chunk_size) {
-            // A single-line chunk cannot benefit from bucketing. Use the crop's
-            // true frame count so its tensor is not padded to the bucket width;
-            // CTC still decodes only the original prefix, so text is unchanged.
-            let job_frames = if chunk.len() == 1 {
-                crops[chunk[0]]
-                    .as_ref()
-                    .map(|crop| crop.frames)
-                    .unwrap_or(*frames)
-            } else {
-                *frames
-            };
+            let line_frames = crops[chunk[0]].as_ref().map_or(*frames, |crop| crop.frames);
+            let job_frames = request_frames(chunk.len(), *frames, line_frames);
             if !request_retained_bytes(chunk.len(), job_frames)
                 .is_some_and(|b| b <= retained_budget)
             {
@@ -1455,6 +1459,211 @@ mod tests {
                 exact[index].recognition_confidence,
                 alone[0].recognition_confidence
             );
+        }
+    }
+
+    #[test]
+    fn request_frames_decision_table() {
+        for (chunk_len, group_frames, line_frames, expected) in [
+            (1, 32, 25, 25),
+            (1, 32, 32, 32),
+            (1, 24, 24, 24),
+            (2, 32, 25, 32),
+            (2, 32, 27, 32),
+            (3, 8, 1, 8),
+            (4, 32, 25, 32),
+        ] {
+            assert_eq!(
+                request_frames(chunk_len, group_frames, line_frames),
+                expected,
+                "chunk_len={chunk_len} group_frames={group_frames} line_frames={line_frames}"
+            );
+        }
+    }
+
+    type Shapes = Vec<(Orientation, usize, usize)>;
+
+    /// Runs the content-addressed fake and returns each line's text with its
+    /// confidence bits, plus the `(orientation, batch, frames)` of every request.
+    fn recognize_content(
+        lines: &[DetectedLine],
+        max_batch_size: usize,
+        parallelism: usize,
+    ) -> (Vec<(String, u32)>, Shapes) {
+        let vocab = test_vocab();
+        let (mut backend, calls) = content_backend(parallelism);
+        let config = OronoConfig {
+            max_batch_size,
+            ..OronoConfig::default()
+        };
+        let out = recognize_lines_with(
+            &mut backend,
+            &vocab,
+            &page(),
+            lines,
+            &config,
+            Grouping::Bucket,
+        )
+        .unwrap();
+        let texts = out
+            .into_iter()
+            .map(|line| (line.text, line.recognition_confidence.to_bits()))
+            .collect();
+        let shapes = calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|&(orientation, batch, frames, _)| (orientation, batch, frames))
+            .collect();
+        (texts, shapes)
+    }
+
+    #[test]
+    fn chunk_composition_keeps_text_for_full_partial_and_mixed_chunks() {
+        let full = [
+            horizontal_width(20.0, 121.0),
+            horizontal_width(50.0, 126.0),
+            horizontal_width(80.0, 135.0),
+            horizontal_width(110.0, 121.0),
+        ];
+        let partial = [
+            horizontal_width(20.0, 121.0),
+            horizontal_width(50.0, 126.0),
+            horizontal_width(80.0, 135.0),
+        ];
+        let mixed = [
+            horizontal_width(20.0, 121.0),
+            vertical(200.0),
+            horizontal_width(50.0, 126.0),
+            horizontal_width(80.0, 135.0),
+            vertical(240.0),
+        ];
+        let cases: [(&str, &[DetectedLine], Shapes); 3] = [
+            (
+                "full",
+                &full[..],
+                vec![
+                    (Orientation::Horizontal, 2, 32),
+                    (Orientation::Horizontal, 2, 32),
+                ],
+            ),
+            (
+                "partial",
+                &partial[..],
+                vec![
+                    (Orientation::Horizontal, 2, 32),
+                    (Orientation::Horizontal, 1, 27),
+                ],
+            ),
+            (
+                "mixed",
+                &mixed[..],
+                vec![
+                    (Orientation::Horizontal, 2, 32),
+                    (Orientation::Horizontal, 1, 27),
+                    (Orientation::Vertical, 2, 24),
+                ],
+            ),
+        ];
+
+        for (name, lines, expected_shapes) in cases {
+            let reference: Vec<(String, u32)> = lines
+                .iter()
+                .map(|line| {
+                    recognize_content(std::slice::from_ref(line), 1, 1)
+                        .0
+                        .remove(0)
+                })
+                .collect();
+
+            let (_, shapes) = recognize_content(lines, 2, 1);
+            assert_eq!(shapes, expected_shapes, "{name}: request shapes");
+
+            for parallelism in [1, 2, 4] {
+                for max_batch_size in [1, 2, 4, 32] {
+                    let (texts, _) = recognize_content(lines, max_batch_size, parallelism);
+                    assert_eq!(
+                        texts, reference,
+                        "{name}: parallelism={parallelism} max_batch_size={max_batch_size}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Records, rather than asserts, real-model text differences across worker
+    /// counts and batch sizes: whether the model output is invariant under
+    /// batching is not yet measured, so a failure here would be premature.
+    #[cfg(feature = "tract")]
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR and a fixture page"]
+    fn real_model_text_is_recorded_over_workers_and_max_batch_size() {
+        use crate::backend::TractBackend;
+        use crate::loader::ModelBundle;
+
+        let models = std::env::var("ORONO_MODELS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from("orono-tiny-models"));
+        assert!(
+            models.exists(),
+            "models dir not found: {}",
+            models.display()
+        );
+        let page = std::env::var("ORONO_E2E_PAGE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from("/tmp/orono-e2e/page.png"));
+        if !page.exists() {
+            eprintln!("skipping: fixture page not found (set ORONO_E2E_PAGE)");
+            return;
+        }
+
+        let bundle = ModelBundle::from_dir(&models, true).expect("model bundle must load");
+        let mut backend = TractBackend::from_bundle(&bundle).expect("tract backend must build");
+        let image = image::open(&page).expect("fixture page must decode");
+        let detected = crate::detect::detect_lines(&mut backend, &image, &OronoConfig::default())
+            .expect("detection must succeed");
+        assert!(
+            !detected.is_empty(),
+            "fixture page must yield detected lines"
+        );
+
+        let mut baseline: Option<Vec<String>> = None;
+        let mut diffs = Vec::new();
+        for workers in [1, 2, 4] {
+            backend.set_recognizer_workers(Some(workers));
+            for max_batch_size in [1, 4, 16] {
+                let config = OronoConfig::default().with_max_batch_size(max_batch_size);
+                let out = recognize_lines(&mut backend, &bundle.vocab, &image, &detected, &config)
+                    .expect("recognition must succeed");
+                let texts: Vec<String> = out.into_iter().map(|line| line.text).collect();
+                match &baseline {
+                    None => baseline = Some(texts),
+                    Some(base) => {
+                        assert_eq!(
+                            texts.len(),
+                            base.len(),
+                            "line count (workers={workers}, max_batch_size={max_batch_size})"
+                        );
+                        for (index, (expected, actual)) in base.iter().zip(&texts).enumerate() {
+                            if expected != actual {
+                                diffs.push(format!(
+                                    "workers={workers} max_batch_size={max_batch_size} \
+                                     line={index}: {expected:?} vs {actual:?}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "{} lines on {}: {} text differences vs workers=1, max_batch_size=1",
+            detected.len(),
+            page.display(),
+            diffs.len()
+        );
+        for diff in &diffs {
+            println!("{diff}");
         }
     }
 
