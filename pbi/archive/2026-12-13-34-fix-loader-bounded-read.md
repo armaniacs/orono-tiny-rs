@@ -71,9 +71,13 @@ grep -n "fs::read" src/loader.rs
 - INT8 モデルは約 22MB。上限は将来のモデル更新余地を持たせる
 - Windows では FIFO テストをスキップする
 
+## DoD 確認メモ（2026-12-14）
+
+- リファクタリング: 読み込みを `read_required_file` / `read_capped` / `size_limit_error` に集約し、reader を注入できる `from_dir_with_reader` にした（`src/loader.rs`）。
+
 ## Definition of Done
 - [x] 全BDDシナリオが自動テストとしてパスする
 - [x] E2E/統合/単体のテストが揃っている
 - [x] コードレビュー完了
-- [ ] リファクタリング完了
+- [x] リファクタリング完了
 - [x] rustdoc 更新済み

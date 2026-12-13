@@ -4,38 +4,11 @@
 
 ## アクティブバックログ
 
-PBI-16〜31 は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。
+完了済みの PBI は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。
 
 | 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
 |---|---|---|---|---|---|---|---|
-| 32 | [2026-12-13-32-fix-bound-detect-input-size.md](2026-12-13-32-fix-bound-detect-input-size.md) | 検出入力サイズの上限化（allocation abort 防止） | fix | なし | High | 3 | レビュー済み (#41) |
-| 33 | [2026-12-13-33-fix-bound-recognize-detected-input.md](2026-12-13-33-fix-bound-recognize-detected-input.md) | recognize_detected の行数・crop・logits 予算 | fix | 22 | High | 5 | レビュー済み (#42) |
-| 34 | [2026-12-13-34-fix-loader-bounded-read.md](2026-12-13-34-fix-loader-bounded-read.md) | from_dir の読み込み上限・通常ファイル検証 | fix | なし | High | 3 | レビュー済み (#43) |
-| 35 | [2026-12-13-35-fix-download-hardening.md](2026-12-13-35-fix-download-hardening.md) | download の本文上限・redirect・パス・rename | fix | なし | High | 5 | レビュー済み (#37) |
-| 36 | [2026-12-13-36-fix-recognizer-output-contract.md](2026-12-13-36-fix-recognizer-output-contract.md) | 認識器出力契約の厳格化 | fix | なし | Medium | 3 | レビュー済み (#47) |
-| 37 | [2026-12-13-37-fix-degenerate-quad-and-error-context.md](2026-12-13-37-fix-degenerate-quad-and-error-context.md) | 退化 quad 拒否・非有限 logits の行特定 | fix | 31 | Medium | 3 | レビュー済み (#48) |
-| 38 | [2026-12-13-38-fix-public-api-evolvability.md](2026-12-13-38-fix-public-api-evolvability.md) | 0.2.0 破壊的変更: non_exhaustive・builder・Io 文脈・Debug・intra_threads・docs 同期・移行ガイド | fix | なし | Medium | 5 | レビュー済み (#40) |
-| 39 | [2026-12-13-39-fix-ort-environment-lifecycle.md](2026-12-13-39-fix-ort-environment-lifecycle.md) | ort 環境初期化の process 単位化 | fix | なし | Medium | 3 | レビュー済み・実機 ort 検証済み (#38) |
-| 40 | [2026-12-13-40-fix-backend-panic-and-validator-unification.md](2026-12-13-40-fix-backend-panic-and-validator-unification.md) | panic 変換・検証一本化・長さ検証 | fix | 36 | Medium | 5 | レビュー済み・出力への影響なしを実測 (#46) |
-| 41 | [2026-12-13-41-fix-letterbox-threads-and-valid-rect.md](2026-12-13-41-fix-letterbox-threads-and-valid-rect.md) | letterbox のスレッド数・valid 矩形・丸め | fix | 40 | Low | 5 | レビュー済み (#39) |
-| 42 | [2026-12-13-42-feat-plan-cache-realistic-coverage.md](2026-12-13-42-feat-plan-cache-realistic-coverage.md) | plan cache の実頁カバレッジ・warmup 整合 | feat | 29 | Low | 5 | レビュー済み・実頁測定済み (#49) |
-| 43 | [2026-12-13-43-backlog-loader-verify-off-and-double-read.md](2026-12-13-43-backlog-loader-verify-off-and-double-read.md) | verify off 時の検査・二重読み込み削減 | backlog | 34, 38 | Low | 5 | 完了（簡易ヘッダ検査は見送り）(#44) |
-| 44 | [2026-12-13-44-feat-text-invariance-under-batching.md](2026-12-13-44-feat-text-invariance-under-batching.md) | バッチ構成に対するテキスト不変性の実測 | feat | 25, 26, 29 | Low | 3 | 完了（実測済み・構成依存を修正）(#45, #73) |
-| 45 | [2026-12-13-45-fix-plan-cache-memory-and-eviction.md](2026-12-13-45-fix-plan-cache-memory-and-eviction.md) | plan cache のメモリ実測と eviction 方針の再検討 | fix | 42 | Medium | 5 | レビュー済み (#52) |
-| 46 | [2026-12-13-46-fix-bound-recognize-detected-image.md](2026-12-13-46-fix-bound-recognize-detected-image.md) | recognize_detected の画像サイズ上限 | fix | 32 | Medium | 2 | レビュー済み (#53) |
-| 47 | [2026-12-13-47-fix-recognizer-frame-length-overflow.md](2026-12-13-47-fix-recognizer-frame-length-overflow.md) | 認識器入力長検証の checked 演算 | fix | 40 | Low | 1 | レビュー済み (#54) |
-| 48 | [2026-12-13-48-fix-projective-map-nonfinite.md](2026-12-13-48-fix-projective-map-nonfinite.md) | 射影変換の逆行列の非有限ガード | fix | 37 | Low | 1 | レビュー済み (#55) |
-| 49 | [2026-12-13-49-fix-recognizer-output-length-overflow.md](2026-12-13-49-fix-recognizer-output-length-overflow.md) | recognizer 出力長検証の checked 演算 | fix | 40 | Low | 1 | レビュー済み (#56) |
-| 50 | [2026-12-13-50-fix-row-chunk-contract.md](2026-12-13-50-fix-row-chunk-contract.md) | for_each_row_chunk_mut の半端行契約 | fix | 41 | Low | 1 | レビュー済み (#57) |
-| 51 | [2026-12-13-51-fix-steps-error-line-context.md](2026-12-13-51-fix-steps-error-line-context.md) | steps エラーへの行文脈付与 | fix | 37 | Low | 1 | レビュー済み (#58) |
-| 52 | [2026-12-13-52-fix-download-redirect-host-policy.md](2026-12-13-52-fix-download-redirect-host-policy.md) | download redirect の許可ホスト最小化 | fix | 35 | Low | 2 | レビュー済み (#59) |
 | 53 | [2026-12-13-53-backlog-relative-redirect-resolution.md](2026-12-13-53-backlog-relative-redirect-resolution.md) | redirect の相対 Location 解決 | backlog | 52 | Low | 3 | 未着手 |
-| 54 | [2026-12-13-54-fix-readme-version-sync.md](2026-12-13-54-fix-readme-version-sync.md) | README のバージョン表記同期 | fix | 38 | Low | 1 | レビュー済み (#60) |
-| 55 | [2026-12-14-55-fix-recognize-detected-error-order-doc.md](2026-12-14-55-fix-recognize-detected-error-order-doc.md) | recognize_detected rustdoc のエラー順序修正 | fix | 37, 33 | Medium | 1 | レビュー済み (#63, 指摘反映 #69) |
-| 56 | [2026-12-14-56-fix-homography-inverse-components-finite.md](2026-12-14-56-fix-homography-inverse-components-finite.md) | invert_homography の全成分有限性 | fix | 48 | Medium | 1 | レビュー済み (#64, 指摘反映 #69) |
-| 57 | [2026-12-14-57-fix-redirect-policy-strictness.md](2026-12-14-57-fix-redirect-policy-strictness.md) | redirect ポリシーの定数・scheme 整理 | fix | 52 | Low | 1 | レビュー済み (#65, 指摘反映 #69) |
-| 58 | [2026-12-14-58-fix-plan-cache-test-comment.md](2026-12-14-58-fix-plan-cache-test-comment.md) | plan cache 容量テストのコメント更新 | fix | 42, 45 | Low | 1 | レビュー済み (#66, 指摘反映 #69) |
-| 59 | [2026-12-14-59-fix-bounded-cache-insert-contract.md](2026-12-14-59-fix-bounded-cache-insert-contract.md) | BoundedCache::insert 契約の明示 | fix | 45 | Low | 1 | レビュー済み (#67, 指摘反映 #69) |
 | 60 | [2026-12-14-60-backlog-investigate-huge-homography-inverse.md](2026-12-14-60-backlog-investigate-huge-homography-inverse.md) | 極端に大きい逆ホモグラフィ成分の下流影響調査 | backlog | 56 | Low | 1 | 未着手 |
 | 61 | [2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md](2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md) | plan concretize 失敗の再試行コスト抑制 | backlog | 45 | Low | 2 | 未着手 |
 | 62 | [2026-12-14-62-backlog-map-ordered-work-queue.md](2026-12-14-62-backlog-map-ordered-work-queue.md) | map_ordered の待ち合わせ解消 | backlog | なし | Low | 2 | 未着手 |
@@ -95,8 +68,34 @@ PBI-16〜31 は `pbi/archive/` にあります。v0.1.2 時点の全体コード
 | 29 | [2026-12-13-29-backlog-reduce-wasted-bucket-padding.md](archive/2026-12-13-29-backlog-reduce-wasted-bucket-padding.md) | 分割チャンクでの無駄なバケットパディング削減 | backlog | 25 | Low | 2 | #30 | ARCHIVED |
 | 30 | [2026-12-13-30-backlog-letterbox-thread-spawn-overhead.md](archive/2026-12-13-30-backlog-letterbox-thread-spawn-overhead.md) | letterbox 前処理のスレッド生成回数削減 | backlog | なし | Low | 2 | #24 | ARCHIVED |
 | 31 | [2026-12-13-31-fix-nonfinite-logits-policy.md](archive/2026-12-13-31-fix-nonfinite-logits-policy.md) | 非有限 logits（NaN/Infinity）の方針決定と文字欠落の解消 | fix | 23 | Medium | 2 | #33 | ARCHIVED |
+| 32 | [2026-12-13-32-fix-bound-detect-input-size.md](archive/2026-12-13-32-fix-bound-detect-input-size.md) | 検出入力サイズの上限化（allocation abort 防止） | fix | なし | High | 3 | #41 | ARCHIVED |
+| 33 | [2026-12-13-33-fix-bound-recognize-detected-input.md](archive/2026-12-13-33-fix-bound-recognize-detected-input.md) | recognize_detected の行数・crop・logits 予算 | fix | 22 | High | 5 | #42 | ARCHIVED |
+| 34 | [2026-12-13-34-fix-loader-bounded-read.md](archive/2026-12-13-34-fix-loader-bounded-read.md) | from_dir の読み込み上限・通常ファイル検証 | fix | なし | High | 3 | #43 | ARCHIVED |
+| 35 | [2026-12-13-35-fix-download-hardening.md](archive/2026-12-13-35-fix-download-hardening.md) | download の本文上限・redirect・パス・rename | fix | なし | High | 5 | #37 | ARCHIVED |
+| 36 | [2026-12-13-36-fix-recognizer-output-contract.md](archive/2026-12-13-36-fix-recognizer-output-contract.md) | 認識器出力契約の厳格化 | fix | なし | Medium | 3 | #47 | ARCHIVED |
+| 37 | [2026-12-13-37-fix-degenerate-quad-and-error-context.md](archive/2026-12-13-37-fix-degenerate-quad-and-error-context.md) | 退化 quad 拒否・非有限 logits の行特定 | fix | 31 | Medium | 3 | #48 | ARCHIVED |
+| 38 | [2026-12-13-38-fix-public-api-evolvability.md](archive/2026-12-13-38-fix-public-api-evolvability.md) | 0.2.0 破壊的変更: non_exhaustive・builder・Io 文脈・Debug・intra_threads・docs 同期・移行ガイド | fix | なし | Medium | 5 | #40 | ARCHIVED |
+| 39 | [2026-12-13-39-fix-ort-environment-lifecycle.md](archive/2026-12-13-39-fix-ort-environment-lifecycle.md) | ort 環境初期化の process 単位化 | fix | なし | Medium | 3 | #38 | ARCHIVED |
+| 40 | [2026-12-13-40-fix-backend-panic-and-validator-unification.md](archive/2026-12-13-40-fix-backend-panic-and-validator-unification.md) | panic 変換・検証一本化・長さ検証 | fix | 36 | Medium | 5 | #46 | ARCHIVED |
+| 41 | [2026-12-13-41-fix-letterbox-threads-and-valid-rect.md](archive/2026-12-13-41-fix-letterbox-threads-and-valid-rect.md) | letterbox のスレッド数・valid 矩形・丸め | fix | 40 | Low | 5 | #39 | ARCHIVED |
+| 42 | [2026-12-13-42-feat-plan-cache-realistic-coverage.md](archive/2026-12-13-42-feat-plan-cache-realistic-coverage.md) | plan cache の実頁カバレッジ・warmup 整合 | feat | 29 | Low | 5 | #49 | ARCHIVED |
+| 43 | [2026-12-13-43-backlog-loader-verify-off-and-double-read.md](archive/2026-12-13-43-backlog-loader-verify-off-and-double-read.md) | verify off 時の検査・二重読み込み削減 | backlog | 34, 38 | Low | 5 | #44 | ARCHIVED |
+| 44 | [2026-12-13-44-feat-text-invariance-under-batching.md](archive/2026-12-13-44-feat-text-invariance-under-batching.md) | バッチ構成に対するテキスト不変性の実測 | feat | 25, 26, 29 | Low | 3 | #45, #73 | ARCHIVED |
+| 45 | [2026-12-13-45-fix-plan-cache-memory-and-eviction.md](archive/2026-12-13-45-fix-plan-cache-memory-and-eviction.md) | plan cache のメモリ実測と eviction 方針の再検討 | fix | 42 | Medium | 5 | #52 | ARCHIVED |
+| 46 | [2026-12-13-46-fix-bound-recognize-detected-image.md](archive/2026-12-13-46-fix-bound-recognize-detected-image.md) | recognize_detected の画像サイズ上限 | fix | 32 | Medium | 2 | #53 | ARCHIVED |
+| 47 | [2026-12-13-47-fix-recognizer-frame-length-overflow.md](archive/2026-12-13-47-fix-recognizer-frame-length-overflow.md) | 認識器入力長検証の checked 演算 | fix | 40 | Low | 1 | #54 | ARCHIVED |
+| 48 | [2026-12-13-48-fix-projective-map-nonfinite.md](archive/2026-12-13-48-fix-projective-map-nonfinite.md) | 射影変換の逆行列の非有限ガード | fix | 37 | Low | 1 | #55 | ARCHIVED |
+| 49 | [2026-12-13-49-fix-recognizer-output-length-overflow.md](archive/2026-12-13-49-fix-recognizer-output-length-overflow.md) | recognizer 出力長検証の checked 演算 | fix | 40 | Low | 1 | #56 | ARCHIVED |
+| 50 | [2026-12-13-50-fix-row-chunk-contract.md](archive/2026-12-13-50-fix-row-chunk-contract.md) | for_each_row_chunk_mut の半端行契約 | fix | 41 | Low | 1 | #57 | ARCHIVED |
+| 51 | [2026-12-13-51-fix-steps-error-line-context.md](archive/2026-12-13-51-fix-steps-error-line-context.md) | steps エラーへの行文脈付与 | fix | 37 | Low | 1 | #58 | ARCHIVED |
+| 52 | [2026-12-13-52-fix-download-redirect-host-policy.md](archive/2026-12-13-52-fix-download-redirect-host-policy.md) | download redirect の許可ホスト最小化 | fix | 35 | Low | 2 | #59 | ARCHIVED |
+| 54 | [2026-12-13-54-fix-readme-version-sync.md](archive/2026-12-13-54-fix-readme-version-sync.md) | README のバージョン表記同期 | fix | 38 | Low | 1 | #60 | ARCHIVED |
+| 55 | [2026-12-14-55-fix-recognize-detected-error-order-doc.md](archive/2026-12-14-55-fix-recognize-detected-error-order-doc.md) | recognize_detected rustdoc のエラー順序修正 | fix | 37, 33 | Medium | 1 | #63, #69 | ARCHIVED |
+| 56 | [2026-12-14-56-fix-homography-inverse-components-finite.md](archive/2026-12-14-56-fix-homography-inverse-components-finite.md) | invert_homography の全成分有限性 | fix | 48 | Medium | 1 | #64, #69 | ARCHIVED |
+| 57 | [2026-12-14-57-fix-redirect-policy-strictness.md](archive/2026-12-14-57-fix-redirect-policy-strictness.md) | redirect ポリシーの定数・scheme 整理 | fix | 52 | Low | 1 | #65, #69 | ARCHIVED |
+| 58 | [2026-12-14-58-fix-plan-cache-test-comment.md](archive/2026-12-14-58-fix-plan-cache-test-comment.md) | plan cache 容量テストのコメント更新 | fix | 42, 45 | Low | 1 | #66, #69 | ARCHIVED |
+| 59 | [2026-12-14-59-fix-bounded-cache-insert-contract.md](archive/2026-12-14-59-fix-bounded-cache-insert-contract.md) | BoundedCache::insert 契約の明示 | fix | 45 | Low | 1 | #67, #69 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 
 各 PBI が Definition of Done を満たして完了・レビュー済みになったら、完了済みファイルを `pbi/archive/` へ移動し、本台帳のアーカイブ一覧へ記録します。
-| 61 | [2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md](2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md) | plan concretize 失敗の再試行コスト抑制 | backlog | 45 | Low | 2 | 未着手 |

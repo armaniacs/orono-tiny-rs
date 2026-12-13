@@ -73,9 +73,13 @@ grep -n "rows_per_chunk\|div_ceil\|MAX_WORKERS" src/detect/letterbox.rs src/para
 ### 落とし穴
 - 丸め差は OpenCV 4.11 規約の移植に由来する（NOTICE 帰属を維持）。変更前に上流挙動を一次情報で確認する
 
+## DoD 確認メモ（2026-12-14）
+
+- ドキュメント: valid 矩形が content 矩形の部分集合であることを `src/detect/letterbox.rs` のコメントに記述し、CHANGELOG に追記した。
+
 ## Definition of Done
 - [x] 全BDDシナリオが自動テストとしてパスする
 - [x] E2E/統合/単体のテストが揃っている
 - [x] コードレビュー完了
 - [x] リファクタリング完了
-- [ ] ドキュメント更新済み
+- [x] ドキュメント更新済み

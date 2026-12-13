@@ -76,9 +76,13 @@ grep -n "non-finite\|NonFinite" src/recognize/ctc.rs src/recognize/mod.rs
 - 並列・バケット後は member 順が元順と異なる。元 index への写像を忘れない
 - 微小だが正当な quad を誤拒否しない閾値を実測で決める
 
+## DoD 確認メモ（2026-12-14）
+
+- リファクタリング: 退化判定を `rectify::is_degenerate` / `crop_frames` に集約し、行の文脈付与は `recognize_lines_with_budget` で行う。ドキュメント: CHANGELOG と `recognize_detected` の rustdoc に記載済み。
+
 ## Definition of Done
 - [x] 全BDDシナリオが自動テストとしてパスする
 - [x] E2E/統合/単体のテストが揃っている
 - [x] コードレビュー完了
-- [ ] リファクタリング完了
-- [ ] ドキュメント更新済み
+- [x] リファクタリング完了
+- [x] ドキュメント更新済み
