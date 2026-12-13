@@ -27,10 +27,15 @@ const STREAM_BUF_SIZE: usize = 64 * 1024;
 /// Per-asset body cap; the largest official asset is ~9.6 MB, so this leaves wide headroom
 /// while still bounding disk use before SHA-256 verification can run.
 pub(crate) const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
-/// Redirect targets are accepted only on the origin host of the request or on these hosts.
-/// Observed: `huggingface.co/.../resolve/...` answers 302 to `us.aws.cdn.hf.co` (xet bridge).
-/// Other regional CDN prefixes under `hf.co` were not observed, hence the suffix match.
-const ALLOWED_REDIRECT_HOST_SUFFIXES: [&str; 2] = ["huggingface.co", "hf.co"];
+/// Redirect targets are accepted only on the origin host of the request or under
+/// this CDN namespace.
+///
+/// Observed on 2026-12-14 (Japan): `huggingface.co/.../resolve/...` answers 302 to
+/// `us.aws.cdn.hf.co` for the ONNX assets (Xet bridge), and 307 to a relative
+/// `/api/resolve-cache/...` on the origin for `vocab.json`. Regional bridges may
+/// use other prefixes, so the namespace is trusted as a whole; any other host
+/// must be added here together with an observation.
+const ALLOWED_REDIRECT_HOST_SUFFIX: &str = ".cdn.hf.co";
 
 static PART_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -269,22 +274,47 @@ fn host_of_authority(authority: &str) -> String {
 }
 
 fn host_allowed(host: &str, origin_host: &str) -> bool {
-    host == origin_host
-        || ALLOWED_REDIRECT_HOST_SUFFIXES
-            .iter()
-            .any(|s| host == *s || host.ends_with(&format!(".{s}")))
+    host == origin_host || host == "cdn.hf.co" || host.ends_with(ALLOWED_REDIRECT_HOST_SUFFIX)
 }
 
-/// Resolves a `Location` header against `current` and enforces the redirect host policy.
-fn resolve_redirect(
-    current: &str,
-    origin_host: &str,
-    location: &str,
-) -> Result<String, OronoError> {
+/// Port written in `authority` (`host:port`, `[v6]:port`), if any.
+fn port_of_authority(authority: &str) -> Option<&str> {
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let port = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split_once(']')?.1.strip_prefix(':')?
+    } else {
+        host_port.rsplit_once(':')?.1
+    };
+    (!port.is_empty()).then_some(port)
+}
+
+/// Explicit ports are allowed only for the origin's own authority (local test
+/// servers) or the scheme's default port; an arbitrary port on a trusted host
+/// would widen the reachable surface without need.
+fn port_allowed(authority: &str, scheme: &str, origin_authority: &str) -> bool {
+    let Some(port) = port_of_authority(authority) else {
+        return true;
+    };
+    if host_of_authority(authority) == host_of_authority(origin_authority)
+        && Some(port) == port_of_authority(origin_authority)
+    {
+        return true;
+    }
+    matches!((scheme, port), ("https", "443") | ("http", "80"))
+}
+
+/// Resolves a `Location` header against `current` and enforces the redirect policy.
+///
+/// `origin` is the initially requested URL: its host is always allowed and its
+/// explicit port stays usable so local/test servers keep working.
+fn resolve_redirect(current: &str, origin: &str, location: &str) -> Result<String, OronoError> {
     let deny =
         |why: &str| OronoError::Download(format!("redirect to `{location}` rejected: {why}"));
     let (cur_scheme, cur_authority, _) =
         split_url(current).ok_or_else(|| deny("unparsable current URL"))?;
+    let (_, origin_authority, _) =
+        split_url(origin).ok_or_else(|| deny("unparsable origin URL"))?;
+    let origin_host = host_of_authority(origin_authority);
     let target = if location.starts_with('/') && !location.starts_with("//") {
         format!("{cur_scheme}://{cur_authority}{location}")
     } else if location.starts_with("https://") || location.starts_with("http://") {
@@ -296,8 +326,11 @@ fn resolve_redirect(
     if cur_scheme == "https" && scheme != "https" {
         return Err(deny("scheme downgrade"));
     }
-    if !host_allowed(&host_of_authority(authority), origin_host) {
+    if !host_allowed(&host_of_authority(authority), &origin_host) {
         return Err(deny("host is not allowed"));
+    }
+    if !port_allowed(authority, scheme, origin_authority) {
+        return Err(deny("port is not allowed"));
     }
     Ok(target)
 }
@@ -307,9 +340,9 @@ fn fetch_following_redirects(
     url: &str,
     filename: &str,
 ) -> Result<ureq::Response, OronoError> {
-    let origin_host = split_url(url)
-        .map(|(_, a, _)| host_of_authority(a))
-        .ok_or_else(|| OronoError::Download(format!("invalid URL `{url}`")))?;
+    if split_url(url).is_none() {
+        return Err(OronoError::Download(format!("invalid URL `{url}`")));
+    }
     let mut current = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
         let response = match agent.get(&current).call() {
@@ -332,7 +365,7 @@ fn fetch_following_redirects(
                     "redirect without Location while fetching `{filename}`"
                 ))
             })?;
-            current = resolve_redirect(&current, &origin_host, location)?;
+            current = resolve_redirect(&current, url, location)?;
             continue;
         }
         return Ok(response);
@@ -535,20 +568,40 @@ mod tests {
     }
 
     #[test]
-    fn redirect_policy_allows_origin_and_hf_hosts_only() {
-        let cur = "https://huggingface.co/r/resolve/rev/f";
-        let origin = "huggingface.co";
-        assert!(resolve_redirect(cur, origin, "https://us.aws.cdn.hf.co/x?y=1").is_ok());
+    fn redirect_policy_allows_origin_and_cdn_hosts_only() {
+        let origin = "https://huggingface.co/r/resolve/rev/f";
+        assert!(resolve_redirect(origin, origin, "https://us.aws.cdn.hf.co/x?y=1").is_ok());
+        assert!(resolve_redirect(origin, origin, "https://cdn.hf.co/x").is_ok());
+        assert!(resolve_redirect(origin, origin, "https://us.aws.cdn.hf.co:443/x").is_ok());
         assert_eq!(
-            resolve_redirect(cur, origin, "/api/resolve-cache/f").unwrap(),
+            resolve_redirect(origin, origin, "/api/resolve-cache/f").unwrap(),
             "https://huggingface.co/api/resolve-cache/f"
         );
-        assert!(resolve_redirect(cur, origin, "https://evil.example/x").is_err());
-        assert!(resolve_redirect(cur, origin, "https://hf.co.evil.example/x").is_err());
-        assert!(resolve_redirect(cur, origin, "https://evilhf.co/x").is_err());
-        assert!(resolve_redirect(cur, origin, "https://huggingface.co@evil.example/x").is_err());
-        assert!(resolve_redirect(cur, origin, "//evil.example/x").is_err());
-        assert!(resolve_redirect(cur, origin, "http://huggingface.co/x").is_err());
+        for denied in [
+            "https://evil.example/x",
+            "https://hf.co.evil.example/x",
+            "https://evilhf.co/x",
+            "https://huggingface.co@evil.example/x",
+            "//evil.example/x",
+            "http://huggingface.co/x",
+            "https://hf.co/x",
+            "https://us.aws.cdn.hf.co:8443/x",
+            "https://huggingface.co:8443/x",
+        ] {
+            assert!(
+                resolve_redirect(origin, origin, denied).is_err(),
+                "{denied}"
+            );
+        }
+    }
+
+    #[test]
+    fn redirect_policy_keeps_the_origin_port_only() {
+        let origin = "http://127.0.0.1:9999/resolve/pinned-rev/f";
+        assert!(resolve_redirect(origin, origin, "/resolve/pinned-rev/real").is_ok());
+        assert!(resolve_redirect(origin, origin, "http://127.0.0.1:9999/x").is_ok());
+        assert!(resolve_redirect(origin, origin, "http://127.0.0.1:80/x").is_ok());
+        assert!(resolve_redirect(origin, origin, "http://127.0.0.1:9998/x").is_err());
     }
 
     #[test]
