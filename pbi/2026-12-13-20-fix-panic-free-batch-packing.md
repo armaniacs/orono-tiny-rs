@@ -36,12 +36,12 @@ Scenario: バケット幅が元フレーム数より小さい入力でも安全�
 
 ## 受け入れ基準
 
-- [ ] `append_padded_crop` が `Result<(), OronoError>` を返し、`crop.data.len() != crop.frames * KIBINAGO_FRAME_WIDTH * KIBINAGO_SHORT_SIDE` を検出して `OronoError::Inference`（期待値・実測値を含むメッセージ）にする
-- [ ] 縦・横の両パスで同じ検証を通る（片方だけ `extend_from_slice` のままにしない）
-- [ ] 既存テスト `bucket_padding_appends_white_along_each_orientations_long_axis` が引き続きパスする
-- [ ] 不整合 crop のテストが追加され、パニックではなく `Err` を表明する
-- [ ] 公開 API・`OronoConfig`・推論結果・テンソル形状に変更なし
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] `append_padded_crop` が `Result<(), OronoError>` を返し、`crop.data.len() != crop.frames * KIBINAGO_FRAME_WIDTH * KIBINAGO_SHORT_SIDE` を検出して `OronoError::Inference`（期待値・実測値を含むメッセージ）にする
+- [x] 縦・横の両パスで同じ検証を通る（片方だけ `extend_from_slice` のままにしない）
+- [x] 既存テスト `bucket_padding_appends_white_along_each_orientations_long_axis` が引き続きパスする
+- [x] 不整合 crop のテストが追加され、パニックではなく `Err` を表明する
+- [x] 公開 API・`OronoConfig`・推論結果・テンソル形状に変更なし
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -105,12 +105,22 @@ grep -n "parallel worker panicked" -r src/
 - `target_frames = bucket_frames.max(crop.frames)` の `max` は現状常に `bucket_frames` になる（グループキーがバケットのため）。不整合検出でこの前提が崩れた場合はエラーにする。
 - エラーメッセージに頁画像や文字列など個人データを含めない（形状・長さのみ）。
 
+## 実装結果（2026-12-13）
+
+- 本番コード: `src/recognize/mod.rs`
+- `validate_crop_len` を追加し、`crop.data.len() == crop.frames * 16 * 64` を `append_padded_crop` の入口で検証するようにした。不一致は `OronoError::Inference`（期待値・実測値・フレーム数を含む）で返す。
+- 縦横の両パスで検証を通し、検証は書き込み前に完了するため部分テンソルは `packed` に残らない。
+- `bucket_frames < crop.frames` も不変条件破壊として `OronoError::Inference` にする（現状の呼び出し元はグループキー／Exact のため常に `bucket_frames >= crop.frames`）。
+- 呼び出し元は `Result` を `?` で伝播し、バッチ詰め直し失敗時は推論を実行しない。
+- 追加テスト: `inconsistent_crop_length_is_an_error_not_a_panic`（長さ不足・過剰 × 縦横、`packed` が空のままであることを表明）と `bucket_narrower_than_crop_is_rejected`（frames=40 / bucket=32）。
+- 検証: `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test`。
+
 ## Definition of Done
 
-- [ ] 全BDDシナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（統合/単体）
+- [x] 全BDDシナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（統合/単体）
 - [ ] パニック発生箇所が新たに増えていないことをレビューで確認
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み（`pbi/README.md` ステータス更新）
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）

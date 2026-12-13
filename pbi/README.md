@@ -10,7 +10,7 @@
 | 17 | [2026-12-13-17-feat-recognizer-frame-bucketing.md](2026-12-13-17-feat-recognizer-frame-bucketing.md) | 認識器フレームバケット統合（推論呼び出し削減、公開API不変） | feat | なし | Medium | 3 | #21 | DONE (レビュー待ち) |
 | 18 | [2026-12-13-18-feat-eliminate-hot-loop-copies.md](2026-12-13-18-feat-eliminate-hot-loop-copies.md) | ホットループのコピー排除（ピークメモリ削減、公開API不変） | feat | なし | Medium（hygiene） | 3 | #22 | DONE (レビュー待ち) |
 | 19 | [2026-12-13-19-feat-ctc-decode-pruning.md](2026-12-13-19-feat-ctc-decode-pruning.md) | CTCデコード高速化（等価性保証つき、公開API不変） | feat | なし | Low（効果検証後に判断） | 3 | #23 | DONE (レビュー待ち) |
-| 20 | [2026-12-13-20-fix-panic-free-batch-packing.md](2026-12-13-20-fix-panic-free-batch-packing.md) | バッチ詰め直しのパニックフリー化（不変条件破壊を `OronoError` で返す） | fix | なし | Medium | 1 | - | READY |
+| 20 | [2026-12-13-20-fix-panic-free-batch-packing.md](2026-12-13-20-fix-panic-free-batch-packing.md) | バッチ詰め直しのパニックフリー化（不変条件破壊を `OronoError` で返す） | fix | なし | Medium | 1 | - | DONE (レビュー待ち) |
 | 21 | [2026-12-13-21-fix-measure-and-document-inflight-memory.md](2026-12-13-21-fix-measure-and-document-inflight-memory.md) | 認識器ピークメモリの実測と推定式の文書化（コード変更なし） | fix | なし | High | 1 | - | DONE (レビュー待ち) |
 | 22 | [2026-12-13-22-fix-bound-recognizer-inflight-memory.md](2026-12-13-22-fix-bound-recognizer-inflight-memory.md) | 認識器の同時実行バッチ数を上限化（ピークメモリの予算制御） | fix | 21 | High | 2 | - | READY |
 | 23 | [2026-12-13-23-fix-ctc-equivalence-test-rigor.md](2026-12-13-23-fix-ctc-equivalence-test-rigor.md) | CTC 等価テストの裏付け強化（許容差の根拠と NaN 行の固定） | fix | なし | Medium | 2 | - | DONE (レビュー待ち) |
