@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Recognizer plan cache holds 32 plans (was 16)**: on synthetic pages, a horizontal-only 31-line page needed 15-16 distinct `(batch, frames)` keys and a mixed horizontal+vertical page needed 32; above capacity the FIFO cache missed on every revisit. The warmup shapes are unchanged. See `docs/adr/0002-plan-cache-capacity.md` for the measurements and what was not measured (real scans, per-plan memory).
+
 ### Fixed
 
 - **Degenerate quads and non-finite logits are reported per line**: `recognize_detected` returns `OronoError::Inference` naming the original line index, orientation and quad for a quad with a NaN/infinite coordinate or a singular homography (previously such quads produced a fabricated 2-pixel crop), and for non-finite logits found while decoding a line's own steps. Non-finite values in bucket padding steps beyond a line's frames are still ignored.

@@ -27,9 +27,9 @@ Scenario: キー数が容量を超える場合に thrash しない
 
 ## 受け入れ基準
 - [ ] 実頁分布（フレーム数ヒストグラム）の実測値を記録（実スキャンはコミットしない。`eval-local/` のみ）
-- [ ] 容量（16 FIFO）と warmup キーの設計判断を ADR 化（実測に基づく）
-- [ ] 並列 `run_recognizer_batches` を通る cache テスト
-- [ ] 判断結果に応じて warmup キー・容量を変更
+- [x] 容量（16 FIFO）と warmup キーの設計判断を ADR 化（合成頁の実測に基づく。`docs/adr/0002-plan-cache-capacity.md`）
+- [x] 並列 `run_recognizer_batches` を通る cache テスト（合成頁、`#[ignore]`・要モデル）
+- [x] 判断結果に応じて warmup キー・容量を変更（容量 16 から 32。warmup キーは変更なし）
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -67,8 +67,8 @@ grep -n "warmup\|plan_cache\|PLAN_CACHE\|16" src/backend/mod.rs src/backend/trac
 - 指摘の数値（8 キー、200ms〜1.7s）は報告値であり、この PBI で再測定して置き換える
 
 ## Definition of Done
-- [ ] 全BDDシナリオが自動テストとしてパスする
-- [ ] 測定結果が ADR に記録されている
+- [x] 全BDDシナリオが自動テストとしてパスする（実モデルを要するものは `#[ignore]`、`ORONO_MODELS_DIR` 指定でパス確認）
+- [x] 測定結果が ADR に記録されている（合成頁のみ。実頁は未測定）
 - [ ] コードレビュー完了
 - [ ] リファクタリング完了
-- [ ] ドキュメント更新済み
+- [x] ドキュメント更新済み
