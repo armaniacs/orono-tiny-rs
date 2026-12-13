@@ -37,6 +37,8 @@ PBI-16〜31 は `pbi/archive/` にあります。v0.1.2 時点の全体コード
 | 58 | [2026-12-14-58-fix-plan-cache-test-comment.md](2026-12-14-58-fix-plan-cache-test-comment.md) | plan cache 容量テストのコメント更新 | fix | 42, 45 | Low | 1 | レビュー済み (#66, 指摘反映 #69) |
 | 59 | [2026-12-14-59-fix-bounded-cache-insert-contract.md](2026-12-14-59-fix-bounded-cache-insert-contract.md) | BoundedCache::insert 契約の明示 | fix | 45 | Low | 1 | レビュー済み (#67, 指摘反映 #69) |
 | 60 | [2026-12-14-60-backlog-investigate-huge-homography-inverse.md](2026-12-14-60-backlog-investigate-huge-homography-inverse.md) | 極端に大きい逆ホモグラフィ成分の下流影響調査 | backlog | 56 | Low | 1 | 未着手 |
+| 61 | [2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md](2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md) | plan concretize 失敗の再試行コスト抑制 | backlog | 45 | Low | 2 | 未着手 |
+| 62 | [2026-12-14-62-backlog-map-ordered-work-queue.md](2026-12-14-62-backlog-map-ordered-work-queue.md) | map_ordered の待ち合わせ解消 | backlog | なし | Low | 2 | 未着手 |
 
 ## コードレビュー指摘のトレーサビリティ（2026-12-13）
 
@@ -97,3 +99,4 @@ PBI-16〜31 は `pbi/archive/` にあります。v0.1.2 時点の全体コード
 ## 完了時のアーカイブ運用
 
 各 PBI が Definition of Done を満たして完了・レビュー済みになったら、完了済みファイルを `pbi/archive/` へ移動し、本台帳のアーカイブ一覧へ記録します。
+| 61 | [2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md](2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md) | plan concretize 失敗の再試行コスト抑制 | backlog | 45 | Low | 2 | 未着手 |
