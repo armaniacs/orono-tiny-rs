@@ -14,7 +14,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use orono_tiny::__download_test_support::{ensure_assets_from_base_url, sha256_hex};
+use orono_tiny::__download_test_support::{
+    ensure_assets_from_base_url, ensure_assets_with_max_bytes, sha256_hex,
+};
 use orono_tiny::{OronoConfig, OronoError, OronoOcr};
 
 #[derive(Clone)]
@@ -337,4 +339,59 @@ fn from_pretrained_validates_config_before_touching_network() {
     };
     let err = OronoOcr::from_pretrained(None, bad).unwrap_err();
     assert!(matches!(err, OronoError::InvalidConfig(_)));
+}
+
+fn part_files(dir: &std::path::Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn oversized_body_is_aborted_and_part_removed() {
+    let dir = temp_cache_dir("oversize");
+    let body = vec![7u8; 10_000];
+    let hash = sha256_hex(&body);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/resolve/pinned-rev/big.bin".to_string(),
+        MockResponse::Ok(body),
+    );
+    let server = MockServer::start(routes);
+    let err = ensure_assets_with_max_bytes(&dir, &server.base_url, &[("big.bin", &hash)], 1_000)
+        .unwrap_err();
+    assert!(matches!(err, OronoError::Download(_)), "{err:?}");
+    assert!(part_files(&dir).is_empty(), "{:?}", part_files(&dir));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn redirect_to_disallowed_host_is_rejected_and_nothing_saved() {
+    let dir = temp_cache_dir("badredirect");
+    let hash = sha256_hex(b"x");
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/resolve/pinned-rev/f.bin".to_string(),
+        MockResponse::Redirect("http://localhost:1/evil".to_string()),
+    );
+    let server = MockServer::start(routes);
+    let err = ensure_assets_from_base_url(&dir, &server.base_url, &[("f.bin", &hash)]).unwrap_err();
+    assert!(matches!(err, OronoError::Download(_)), "{err:?}");
+    assert!(part_files(&dir).is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn filename_escaping_cache_dir_is_rejected() {
+    let parent = temp_cache_dir("traversal");
+    let dir = parent.join("cache");
+    let hash = sha256_hex(b"x");
+    let server = MockServer::start(HashMap::new());
+    let err = ensure_assets_from_base_url(&dir, &server.base_url, &[("../escape.bin", &hash)])
+        .unwrap_err();
+    assert!(matches!(err, OronoError::Download(_)), "{err:?}");
+    assert!(!parent.join("escape.bin").exists());
+    assert_eq!(server.requests(), 0);
+    let _ = fs::remove_dir_all(&parent);
 }

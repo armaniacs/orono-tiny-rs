@@ -76,6 +76,15 @@ pub mod __download_test_support {
         crate::download::ensure_assets_from_base_url(cache_dir, base_url, assets)
     }
 
+    pub fn ensure_assets_with_max_bytes(
+        cache_dir: &Path,
+        base_url: &str,
+        assets: &[(&str, &str)],
+        max_bytes: u64,
+    ) -> Result<(), OronoError> {
+        crate::download::ensure_assets_with_max_bytes(cache_dir, base_url, assets, max_bytes)
+    }
+
     pub fn sha256_hex(bytes: &[u8]) -> String {
         crate::manifest::sha256_hex(bytes)
     }
