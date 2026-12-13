@@ -155,16 +155,14 @@ fn near_tie(v: f64) -> bool {
     (v - v.floor() - 0.5).abs() < 1e-8
 }
 
-/// Warps and pads one grayscale crop to the recognizer's directional 16-pixel bucket.
+/// Upper bound of one rectified crop in bytes (`f32` values).
+pub(crate) const MAX_CROP_BYTES: usize =
+    MAX_LONG_SIDE * KIBINAGO_SHORT_SIDE * std::mem::size_of::<f32>();
+
+/// Rectified crop size `(width, height)` before frame padding, without allocating.
 ///
 /// Returns `None` when the quad would require a crop longer than [`MAX_LONG_SIDE`].
-pub(crate) fn rectify_line(
-    gray: &[u8],
-    width: usize,
-    height: usize,
-    quad: &[[f32; 2]; 4],
-    orientation: Orientation,
-) -> Option<RectifiedLine> {
+fn crop_dims(quad: &[[f32; 2]; 4], orientation: Orientation) -> Option<(usize, usize)> {
     let [a, b, c, d] = *quad;
     let w = (length(a, b) + length(d, c)) / 2.0;
     let h = (length(a, d) + length(b, c)) / 2.0;
@@ -179,7 +177,32 @@ pub(crate) fn rectify_line(
     {
         return None;
     }
-    let (cw, ch) = (cw_f as usize, ch_f as usize);
+    Some((cw_f as usize, ch_f as usize))
+}
+
+/// Frame count [`rectify_line`] would produce for `quad`, computed without allocating.
+pub(crate) fn crop_frames(quad: &[[f32; 2]; 4], orientation: Orientation) -> Option<usize> {
+    let (cw, ch) = crop_dims(quad, orientation)?;
+    let long = if orientation == Orientation::Vertical {
+        ch
+    } else {
+        cw
+    };
+    Some(long.div_ceil(KIBINAGO_FRAME_WIDTH))
+}
+
+/// Warps and pads one grayscale crop to the recognizer's directional 16-pixel bucket.
+///
+/// Returns `None` when the quad would require a crop longer than [`MAX_LONG_SIDE`].
+pub(crate) fn rectify_line(
+    gray: &[u8],
+    width: usize,
+    height: usize,
+    quad: &[[f32; 2]; 4],
+    orientation: Orientation,
+) -> Option<RectifiedLine> {
+    let (cw, ch) = crop_dims(quad, orientation)?;
+    let vertical = orientation == Orientation::Vertical;
     let frames = (if vertical { ch } else { cw }).div_ceil(KIBINAGO_FRAME_WIDTH);
     let (dst_w, dst_h) = if vertical {
         (KIBINAGO_SHORT_SIDE, frames * KIBINAGO_FRAME_WIDTH)

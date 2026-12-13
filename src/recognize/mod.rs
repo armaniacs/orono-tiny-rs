@@ -36,7 +36,61 @@ fn frame_bucket(frames: usize) -> usize {
 ///
 /// `inflight` never drops below 1, so a single request larger than this budget
 /// is still allowed to run; the budget bounds concurrency, not one request's size.
+/// One request's size is bounded separately by [`RECOGNIZER_RETAINED_BUDGET_BYTES`].
 pub(crate) const RECOGNIZER_INFLIGHT_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+
+/// Budget for memory that cannot be split across requests.
+///
+/// Bounds the sum of all rectified crops (checked before any crop is allocated)
+/// and one request's packed input plus logits, counting the logits twice because
+/// backends copy them with `to_vec`. Batches are shrunk to fit; inputs that
+/// cannot fit return [`OronoError::BudgetExceeded`].
+pub(crate) const RECOGNIZER_RETAINED_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+
+/// Bytes of one rectified crop with `frames` frames, or `None` on overflow.
+fn crop_bytes(frames: usize) -> Option<usize> {
+    frames
+        .checked_mul(KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE)?
+        .checked_mul(std::mem::size_of::<f32>())
+}
+
+/// Bytes held by one request of `batch` items: packed input plus logits and
+/// their `to_vec` copy. `None` on overflow.
+fn request_retained_bytes(batch: usize, frames: usize) -> Option<usize> {
+    let input = crop_bytes(frames)?.checked_mul(batch)?;
+    let logits = batch
+        .checked_mul(frames)?
+        .checked_mul(VOCAB_SIZE * std::mem::size_of::<f32>())?;
+    input.checked_add(logits.checked_mul(2)?)
+}
+
+/// Rejects the page before any crop is allocated when the crops alone exceed `budget`.
+fn check_crops_budget(
+    frame_counts: impl Iterator<Item = usize>,
+    budget: usize,
+) -> Result<(), OronoError> {
+    let mut total = 0usize;
+    for frames in frame_counts {
+        total = crop_bytes(frames)
+            .and_then(|bytes| total.checked_add(bytes))
+            .filter(|&t| t <= budget)
+            .ok_or_else(|| {
+                OronoError::BudgetExceeded(format!(
+                    "rectified crops exceed the {budget}-byte budget; split the input into fewer lines"
+                ))
+            })?;
+    }
+    Ok(())
+}
+
+/// Largest batch of `frames`-wide items whose retained bytes fit `budget`.
+fn max_items_within_budget(frames: usize, budget: usize) -> usize {
+    match request_retained_bytes(1, frames) {
+        Some(per_item) if per_item > 0 => budget / per_item,
+        Some(_) => usize::MAX,
+        None => 0,
+    }
+}
 
 /// Working-set multiplier applied to input+logits bytes.
 ///
@@ -184,6 +238,7 @@ pub(crate) fn recognize_lines_with(
         config,
         grouping,
         RECOGNIZER_INFLIGHT_BUDGET_BYTES,
+        RECOGNIZER_RETAINED_BUDGET_BYTES,
     )
 }
 
@@ -199,11 +254,20 @@ fn recognize_lines_with_budget(
     config: &OronoConfig,
     grouping: Grouping,
     inflight_budget: usize,
+    retained_budget: usize,
 ) -> Result<Vec<TextLine>, OronoError> {
     if lines.is_empty() {
         return Ok(Vec::new());
     }
     let (width, height) = (image.width() as usize, image.height() as usize);
+    if width != 0 && height != 0 {
+        check_crops_budget(
+            lines
+                .iter()
+                .filter_map(|line| rectify::crop_frames(&line.quad, line.orientation)),
+            retained_budget,
+        )?;
+    }
     let gray = rectify::to_gray(image.to_rgb8().as_raw());
     let parallelism = backend.recognizer_parallelism().max(1);
 
@@ -248,7 +312,11 @@ fn recognize_lines_with_budget(
         } else {
             members.len().div_ceil(parallelism).max(1)
         };
-        let chunk_size = config.max_batch_size.min(parallel_chunk_size).max(1);
+        let chunk_size = config
+            .max_batch_size
+            .min(parallel_chunk_size)
+            .min(max_items_within_budget(*frames, retained_budget))
+            .max(1);
         for chunk in members.chunks(chunk_size) {
             // A single-line chunk cannot benefit from bucketing. Use the crop's
             // true frame count so its tensor is not padded to the bucket width;
@@ -261,6 +329,14 @@ fn recognize_lines_with_budget(
             } else {
                 *frames
             };
+            if !request_retained_bytes(chunk.len(), job_frames)
+                .is_some_and(|b| b <= retained_budget)
+            {
+                return Err(OronoError::BudgetExceeded(format!(
+                    "a recognizer request of {} line(s) x {job_frames} frames exceeds the {retained_budget}-byte budget",
+                    chunk.len()
+                )));
+            }
             batch_jobs.push((*orientation, job_frames, chunk.to_vec()));
         }
     }
@@ -856,6 +932,96 @@ mod tests {
     }
 
     #[test]
+    fn too_many_lines_are_rejected_before_any_crop_or_backend_call() {
+        let lines: Vec<_> = (0..50_000).map(|_| horizontal(10.0)).collect();
+        let mut ocr = engine(
+            RecordingBackend {
+                fail: true,
+                ..RecordingBackend::default()
+            },
+            32,
+        );
+        let err = ocr.recognize_detected(&page(), &lines).unwrap_err();
+        assert!(matches!(err, OronoError::BudgetExceeded(_)), "{err:?}");
+    }
+
+    #[test]
+    fn typical_page_of_127_lines_is_within_the_budget() {
+        let lines: Vec<_> = (0..127).map(|i| horizontal(10.0 + i as f32)).collect();
+        let mut ocr = engine(RecordingBackend::default(), 32);
+        assert_eq!(ocr.recognize_detected(&page(), &lines).unwrap().len(), 127);
+    }
+
+    #[test]
+    fn crops_budget_boundary_and_overflow() {
+        let one = crop_bytes(24).unwrap();
+        assert!(check_crops_budget([24, 24].into_iter(), 2 * one).is_ok());
+        assert!(check_crops_budget([24, 24].into_iter(), 2 * one - 1).is_err());
+        assert!(check_crops_budget([usize::MAX].into_iter(), usize::MAX).is_err());
+        assert!(check_crops_budget(std::iter::empty(), 0).is_ok());
+        assert!(request_retained_bytes(usize::MAX, 2).is_none());
+        assert!(request_retained_bytes(2, usize::MAX).is_none());
+        assert_eq!(max_items_within_budget(usize::MAX, usize::MAX), 0);
+    }
+
+    #[test]
+    fn retained_bytes_count_logits_twice() {
+        let (batch, frames) = (3, 5);
+        let input = batch * frames * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE * 4;
+        let logits = batch * frames * VOCAB_SIZE * 4;
+        assert_eq!(
+            request_retained_bytes(batch, frames),
+            Some(input + 2 * logits)
+        );
+    }
+
+    #[test]
+    fn request_budget_shrinks_batches_without_changing_output_or_rejects_single_lines() {
+        let vocab = test_vocab();
+        let image = page();
+        let lines: Vec<_> = (0..4).map(|i| horizontal(10.0 + i as f32 * 25.0)).collect();
+        let config = OronoConfig {
+            max_batch_size: 32,
+            ..OronoConfig::default()
+        };
+        let run = |budget: usize| {
+            let calls = Calls::default();
+            let mut backend = RecordingBackend {
+                calls: calls.clone(),
+                ..RecordingBackend::default()
+            };
+            let out = recognize_lines_with_budget(
+                &mut backend,
+                &vocab,
+                &image,
+                &lines,
+                &config,
+                Grouping::Bucket,
+                usize::MAX,
+                budget,
+            );
+            let sizes: Vec<usize> = calls.lock().unwrap().iter().map(|c| c.1).collect();
+            (out, sizes)
+        };
+        let frames = 24;
+        let per_item = request_retained_bytes(1, frames).unwrap();
+        let (unbounded, unbounded_sizes) = run(usize::MAX);
+        let (tight, tight_sizes) = run(per_item);
+        assert!(unbounded_sizes.iter().any(|&n| n > 1));
+        assert!(tight_sizes.iter().all(|&n| n == 1), "{tight_sizes:?}");
+        // RecordingBackend tokens depend on the batch slot, so only the shape is comparable.
+        let (unbounded, tight) = (unbounded.unwrap(), tight.unwrap());
+        assert_eq!(unbounded.len(), tight.len());
+        assert!(tight.iter().all(|t| !t.text.is_empty()));
+        let (rejected, sizes) = run(per_item - 1);
+        assert!(matches!(
+            rejected.unwrap_err(),
+            OronoError::BudgetExceeded(_)
+        ));
+        assert!(sizes.is_empty(), "backend must not run: {sizes:?}");
+    }
+
+    #[test]
     fn estimated_request_bytes_counts_input_logits_and_working_set() {
         let one = estimated_request_bytes(1, 1);
         let expected = (KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE + VOCAB_SIZE)
@@ -905,6 +1071,7 @@ mod tests {
                 &config,
                 Grouping::Bucket,
                 budget,
+                usize::MAX,
             )
             .unwrap();
             let calls = sizes.lock().unwrap().clone();

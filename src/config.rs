@@ -33,6 +33,10 @@ pub struct OronoConfig {
     /// whole page is decoded, and up to the internal worker count (currently at
     /// most 4) inference calls run concurrently. Concurrency is further bounded
     /// by an internal 256 MiB inflight budget using a working-set multiplier of 6.
+    /// Independently, a separate 256 MiB budget bounds the rectified crops of the
+    /// whole page and one request's input plus logits (counted twice for the
+    /// `to_vec` copy); batches are shrunk to fit, and inputs that cannot fit
+    /// return [`crate::OronoError::BudgetExceeded`] before any crop is allocated.
     /// See section 10 of the [evaluation report](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-12-ppocrv6-comparison.md) for measured
     /// peak RSS and the estimation formula.
     pub max_batch_size: usize,

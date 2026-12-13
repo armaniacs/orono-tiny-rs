@@ -70,6 +70,10 @@ pub enum OronoError {
         max_pixels: u64,
     },
 
+    /// The input would require more transient memory than the internal budget allows.
+    #[error("input exceeds the memory budget: {0}")]
+    BudgetExceeded(String),
+
     /// Failed while downloading or caching model files.
     #[error("model download failed: {0}")]
     Download(String),
