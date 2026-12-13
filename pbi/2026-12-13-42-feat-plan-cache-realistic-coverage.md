@@ -26,7 +26,7 @@ Scenario: キー数が容量を超える場合に thrash しない
 ```
 
 ## 受け入れ基準
-- [ ] 実頁分布（フレーム数ヒストグラム）の実測値を記録（実スキャンはコミットしない。`eval-local/` のみ）
+- [x] 実頁分布（フレーム数ヒストグラム）の実測値を記録（実スキャンはコミットしない。`eval-local/` のみ）。ADR 0002 に記録
 - [x] 容量（16 FIFO）と warmup キーの設計判断を ADR 化（合成頁の実測に基づく。`docs/adr/0002-plan-cache-capacity.md`）
 - [x] 並列 `run_recognizer_batches` を通る cache テスト（合成頁、`#[ignore]`・要モデル）
 - [x] 判断結果に応じて warmup キー・容量を変更（容量 16 から 32。warmup キーは変更なし）
@@ -58,7 +58,7 @@ Scenario: キー数が容量を超える場合に thrash しない
 ```bash
 grep -n "warmup\|plan_cache\|PLAN_CACHE\|16" src/backend/mod.rs src/backend/tract.rs src/lib.rs
 ```
-フェーズ0確認済み: 実頁キー数の測定テストは未実装。
+フェーズ0確認済み: 実頁キー数の測定テストは未実装だった。`real_pages_plan_key_distribution_is_recorded`（`#[ignore]`）を追加し、2026-12-14 に 28 枚で実行した。
 
 ### 実装手順
 1. カウンタ追加 → 合成頁で測定 → 設計判断
@@ -68,7 +68,7 @@ grep -n "warmup\|plan_cache\|PLAN_CACHE\|16" src/backend/mod.rs src/backend/trac
 
 ## Definition of Done
 - [x] 全BDDシナリオが自動テストとしてパスする（実モデルを要するものは `#[ignore]`、`ORONO_MODELS_DIR` 指定でパス確認）
-- [x] 測定結果が ADR に記録されている（合成頁のみ。実頁は未測定）
-- [ ] コードレビュー完了
-- [ ] リファクタリング完了
+- [x] 測定結果が ADR に記録されている（合成頁と実頁 28 枚）
+- [x] コードレビュー完了
+- [x] リファクタリング完了
 - [x] ドキュメント更新済み

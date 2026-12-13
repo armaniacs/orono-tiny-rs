@@ -15,12 +15,12 @@ PBI-16〜31 は `pbi/archive/` にあります。v0.1.2 時点の全体コード
 | 36 | [2026-12-13-36-fix-recognizer-output-contract.md](2026-12-13-36-fix-recognizer-output-contract.md) | 認識器出力契約の厳格化 | fix | なし | Medium | 3 | レビュー済み (#47) |
 | 37 | [2026-12-13-37-fix-degenerate-quad-and-error-context.md](2026-12-13-37-fix-degenerate-quad-and-error-context.md) | 退化 quad 拒否・非有限 logits の行特定 | fix | 31 | Medium | 3 | レビュー済み (#48) |
 | 38 | [2026-12-13-38-fix-public-api-evolvability.md](2026-12-13-38-fix-public-api-evolvability.md) | 0.2.0 破壊的変更: non_exhaustive・builder・Io 文脈・Debug・intra_threads・docs 同期・移行ガイド | fix | なし | Medium | 5 | レビュー済み (#40) |
-| 39 | [2026-12-13-39-fix-ort-environment-lifecycle.md](2026-12-13-39-fix-ort-environment-lifecycle.md) | ort 環境初期化の process 単位化 | fix | なし | Medium | 3 | 実装済み・実機 ort 未検証 (#38) |
-| 40 | [2026-12-13-40-fix-backend-panic-and-validator-unification.md](2026-12-13-40-fix-backend-panic-and-validator-unification.md) | panic 変換・検証一本化・長さ検証 | fix | 36 | Medium | 5 | 実装済み・golden 影響未計測 (#46) |
+| 39 | [2026-12-13-39-fix-ort-environment-lifecycle.md](2026-12-13-39-fix-ort-environment-lifecycle.md) | ort 環境初期化の process 単位化 | fix | なし | Medium | 3 | レビュー済み・実機 ort 検証済み (#38) |
+| 40 | [2026-12-13-40-fix-backend-panic-and-validator-unification.md](2026-12-13-40-fix-backend-panic-and-validator-unification.md) | panic 変換・検証一本化・長さ検証 | fix | 36 | Medium | 5 | レビュー済み・出力への影響なしを実測 (#46) |
 | 41 | [2026-12-13-41-fix-letterbox-threads-and-valid-rect.md](2026-12-13-41-fix-letterbox-threads-and-valid-rect.md) | letterbox のスレッド数・valid 矩形・丸め | fix | 40 | Low | 5 | レビュー済み (#39) |
-| 42 | [2026-12-13-42-feat-plan-cache-realistic-coverage.md](2026-12-13-42-feat-plan-cache-realistic-coverage.md) | plan cache の実頁カバレッジ・warmup 整合 | feat | 29 | Low | 5 | 実装済み・実頁分布とメモリ未測定 (#49) |
-| 43 | [2026-12-13-43-backlog-loader-verify-off-and-double-read.md](2026-12-13-43-backlog-loader-verify-off-and-double-read.md) | verify off 時の検査・二重読み込み削減 | backlog | 34, 38 | Low | 5 | 一部実装（最小サイズ検査は見送り）(#44) |
-| 44 | [2026-12-13-44-feat-text-invariance-under-batching.md](2026-12-13-44-feat-text-invariance-under-batching.md) | バッチ構成に対するテキスト不変性の実測 | feat | 25, 26, 29 | Low | 3 | 一部実装（実測の記録が未達）(#45) |
+| 42 | [2026-12-13-42-feat-plan-cache-realistic-coverage.md](2026-12-13-42-feat-plan-cache-realistic-coverage.md) | plan cache の実頁カバレッジ・warmup 整合 | feat | 29 | Low | 5 | レビュー済み・実頁測定済み (#49) |
+| 43 | [2026-12-13-43-backlog-loader-verify-off-and-double-read.md](2026-12-13-43-backlog-loader-verify-off-and-double-read.md) | verify off 時の検査・二重読み込み削減 | backlog | 34, 38 | Low | 5 | 完了（簡易ヘッダ検査は見送り）(#44) |
+| 44 | [2026-12-13-44-feat-text-invariance-under-batching.md](2026-12-13-44-feat-text-invariance-under-batching.md) | バッチ構成に対するテキスト不変性の実測 | feat | 25, 26, 29 | Low | 3 | 完了（実測済み・構成依存を修正）(#45, #73) |
 | 45 | [2026-12-13-45-fix-plan-cache-memory-and-eviction.md](2026-12-13-45-fix-plan-cache-memory-and-eviction.md) | plan cache のメモリ実測と eviction 方針の再検討 | fix | 42 | Medium | 5 | レビュー済み (#52) |
 | 46 | [2026-12-13-46-fix-bound-recognize-detected-image.md](2026-12-13-46-fix-bound-recognize-detected-image.md) | recognize_detected の画像サイズ上限 | fix | 32 | Medium | 2 | レビュー済み (#53) |
 | 47 | [2026-12-13-47-fix-recognizer-frame-length-overflow.md](2026-12-13-47-fix-recognizer-frame-length-overflow.md) | 認識器入力長検証の checked 演算 | fix | 40 | Low | 1 | レビュー済み (#54) |

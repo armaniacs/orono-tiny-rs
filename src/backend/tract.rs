@@ -1234,4 +1234,74 @@ mod tests {
             println!("plan cache: {entries} entries; RSS unavailable");
         }
     }
+
+    /// Records plan-cache behavior on real pages, one backend over all of them.
+    ///
+    /// `ORONO_E2E_PAGE_LIST` names a text file with one page image path per
+    /// line. Pages are never committed; keep them under `eval-local/`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires ORONO_MODELS_DIR and ORONO_E2E_PAGE_LIST (one page path per line)"]
+    fn real_pages_plan_key_distribution_is_recorded() {
+        let list = std::env::var("ORONO_E2E_PAGE_LIST").expect("set ORONO_E2E_PAGE_LIST");
+        let pages: Vec<String> = std::fs::read_to_string(&list)
+            .expect("page list must be readable")
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect();
+        let (mut backend, vocab) = real_backend().expect("set ORONO_MODELS_DIR");
+        backend.set_recognizer_workers(Some(4));
+        let config = crate::config::OronoConfig::default();
+        let rss_start = rss_kib();
+        let mut total_hits = 0usize;
+        let mut total_misses = 0usize;
+        let mut frames_histogram = std::collections::BTreeMap::<(bool, usize), usize>::new();
+        let mut max_page_distinct = 0usize;
+        for page in &pages {
+            let image = image::open(page).expect("page must decode");
+            backend.plan_stats = PlanCacheStats::default();
+            let detected = crate::detect::detect_lines(&mut backend, &image, &config)
+                .expect("detection must succeed");
+            crate::recognize::recognize_lines(&mut backend, &vocab, &image, &detected, &config)
+                .expect("recognition must succeed");
+            let stats = &backend.plan_stats;
+            let keys: Vec<PlanKey> = stats
+                .hit_keys
+                .iter()
+                .chain(&stats.miss_keys)
+                .copied()
+                .collect();
+            for key in &keys {
+                *frames_histogram
+                    .entry((key.vertical, key.frames))
+                    .or_default() += 1;
+            }
+            max_page_distinct = max_page_distinct.max(distinct(&keys));
+            total_hits += stats.hits;
+            total_misses += stats.misses;
+            println!(
+                "{page}: lines={} requests={} distinct_keys={} hits={} misses={}",
+                detected.len(),
+                keys.len(),
+                distinct(&keys),
+                stats.hits,
+                stats.misses
+            );
+        }
+        let rss_end = rss_kib();
+        println!(
+            "pages={} hits={total_hits} misses={total_misses} max_distinct_keys_per_page={max_page_distinct} \
+             cache_entries={} capacity={MAX_PLAN_CACHE_ENTRIES} RSS {rss_start:?} -> {rss_end:?} KiB",
+            pages.len(),
+            backend.plans.len()
+        );
+        for ((vertical, frames), count) in &frames_histogram {
+            println!(
+                "frames_histogram {} frames={frames} requests={count}",
+                if *vertical { "vertical" } else { "horizontal" }
+            );
+        }
+    }
 }

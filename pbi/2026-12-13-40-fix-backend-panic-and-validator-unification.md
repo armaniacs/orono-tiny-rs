@@ -79,9 +79,18 @@ grep -rn "debug_assert\|parallel worker panicked\|valid_recognizer_input" src/
 - `catch_unwind` は `UnwindSafe` の根拠コメントが要る（PBI-10 の方針）
 - anti-hang guard の挙動変更は検出結果を変え得る。golden を確認
 
+## 実測: 検出・認識出力への影響（2026-12-14）
+
+contour の anti-hang guard が部分 chain を返さなくなった変更（`contour_for_label`）などが、実モデルの出力を変えるかを、PBI-40 のマージコミットとその親で比較した。
+
+- 条件: tract バックエンド、release、既定設定、実モデル（`orono-tiny-models`）。`eval-local/` の 28 ページ（`drill` と `long_lines` の 3 セット）。
+- 比較内容: 各ページの検出結果（向き、quad、スコア）と認識結果（テキスト、確信度）。
+- 結果: 28 ページ、検出 1814 行・認識 1814 行の全出力が一致した（確信度の浮動小数点まで同一）。
+- 限界: この 28 ページで anti-hang guard が発動したかは記録していない。発動する入力での挙動は単体テスト（`malformed_label_maps_yield_no_contour`）が担い、実モデルでの発動頻度は未計測。
+
 ## Definition of Done
-- [ ] 全BDDシナリオが自動テストとしてパスする
-- [ ] E2E/統合/単体のテストが揃っている
-- [ ] コードレビュー完了
-- [ ] リファクタリング完了
-- [ ] ドキュメント更新済み
+- [x] 全BDDシナリオが自動テストとしてパスする
+- [x] E2E/統合/単体のテストが揃っている
+- [x] コードレビュー完了
+- [x] リファクタリング完了
+- [x] ドキュメント更新済み

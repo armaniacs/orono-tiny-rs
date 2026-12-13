@@ -500,4 +500,39 @@ mod tests {
         assert!(OrtBackend::from_bundle(&bad, None).is_err());
         OrtBackend::from_bundle(&good, None).expect("backend must build after a failure");
     }
+
+    #[test]
+    #[ignore = "requires ORT_DYLIB_PATH and local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn explicit_intra_threads_builds_and_runs_a_recognizer_batch() {
+        if std::env::var("ORT_DYLIB_PATH")
+            .unwrap_or_default()
+            .is_empty()
+        {
+            eprintln!("skipping: ORT_DYLIB_PATH is not set");
+            return;
+        }
+        let dir = std::env::var("ORONO_MODELS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from("orono-tiny-models"));
+        let bundle = ModelBundle::from_dir(&dir, true).expect("verified bundle must load");
+        let frames = 8;
+        let input =
+            vec![0.0f32; frames * crate::backend::KIBINAGO_FRAME_WIDTH * KIBINAGO_SHORT_SIDE];
+        let mut outputs = Vec::new();
+        for threads in [None, Some(1), Some(2)] {
+            let mut backend =
+                OrtBackend::from_bundle(&bundle, threads).expect("backend must build");
+            let (steps, logits) = backend
+                .run_recognizer(Orientation::Horizontal, 1, frames, &input)
+                .expect("recognizer must run");
+            assert!(steps > 0, "threads={threads:?}");
+            outputs.push((steps, logits));
+        }
+        // Thread count may change float summation order, so only the output
+        // shape is required to match.
+        assert!(outputs.windows(2).all(|pair| pair[0].0 == pair[1].0));
+        assert!(outputs
+            .windows(2)
+            .all(|pair| pair[0].1.len() == pair[1].1.len()));
+    }
 }
