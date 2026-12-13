@@ -26,6 +26,41 @@ fn frame_bucket(frames: usize) -> usize {
     }
 }
 
+/// Transient-memory budget for recognizer batches running concurrently.
+///
+/// This bounds packed inputs, logits and `tract`'s working set; it is not an
+/// allocator limit. PBI-21 measured a 127-line page peaking at ~1.18 GiB with
+/// 4-way concurrency versus ~596 MiB serially, so 256 MiB keeps large-batch
+/// pages close to the serial peak while still allowing small batches to run in
+/// parallel. `OronoConfig` is intentionally unchanged.
+const RECOGNIZER_INFLIGHT_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+
+/// Working-set multiplier applied to input+logits bytes.
+///
+/// PBI-21 measured 3.6x-6.4x for 32-frame batches; use the conservative end.
+const TRACT_WORKING_SET_MULTIPLIER: usize = 6;
+
+/// Approximate transient bytes for one recognizer request.
+///
+/// Covers the packed input, the returned logits and the `tract` working set.
+/// The estimate is deliberately conservative: it is used only to bound
+/// concurrency, never to change batching or outputs.
+fn estimated_request_bytes(batch: usize, frames: usize) -> usize {
+    let pixels_per_item = frames * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE;
+    let input = batch * pixels_per_item * std::mem::size_of::<f32>();
+    let logits = batch * frames * VOCAB_SIZE * std::mem::size_of::<f32>();
+    (input + logits) * TRACT_WORKING_SET_MULTIPLIER
+}
+
+/// Caps concurrent recognizer requests to the memory budget and parallelism.
+fn inflight_window(parallelism: usize, max_request_bytes: usize, budget: usize) -> usize {
+    let parallelism = parallelism.max(1);
+    if max_request_bytes == 0 {
+        return parallelism;
+    }
+    (budget / max_request_bytes).clamp(1, parallelism)
+}
+
 /// Internal grouping strategy for recognizer batches.
 ///
 /// Production always uses [`Grouping::Bucket`]. [`Grouping::Exact`] keeps every
@@ -139,6 +174,30 @@ pub(crate) fn recognize_lines_with(
     config: &OronoConfig,
     grouping: Grouping,
 ) -> Result<Vec<TextLine>, OronoError> {
+    recognize_lines_with_budget(
+        backend,
+        vocab,
+        image,
+        lines,
+        config,
+        grouping,
+        RECOGNIZER_INFLIGHT_BUDGET_BYTES,
+    )
+}
+
+/// Implementation of [`recognize_lines_with`] with an explicit memory budget.
+///
+/// Tests use a tiny budget to force a serial window and compare outputs with the
+/// unbounded run; production always passes [`RECOGNIZER_INFLIGHT_BUDGET_BYTES`].
+fn recognize_lines_with_budget(
+    backend: &mut dyn InferenceBackend,
+    vocab: &Vocab,
+    image: &DynamicImage,
+    lines: &[DetectedLine],
+    config: &OronoConfig,
+    grouping: Grouping,
+    inflight_budget: usize,
+) -> Result<Vec<TextLine>, OronoError> {
     if lines.is_empty() {
         return Ok(Vec::new());
     }
@@ -193,7 +252,14 @@ pub(crate) fn recognize_lines_with(
         }
     }
 
-    for jobs in batch_jobs.chunks(parallelism) {
+    let max_request_bytes = batch_jobs
+        .iter()
+        .map(|(_, frames, members)| estimated_request_bytes(members.len(), *frames))
+        .max()
+        .unwrap_or(0);
+    let inflight = inflight_window(parallelism, max_request_bytes, inflight_budget);
+
+    for jobs in batch_jobs.chunks(inflight) {
         let requests: Vec<RecognizerBatch> = jobs
             .iter()
             .map(|(orientation, frames, members)| {
@@ -282,6 +348,7 @@ mod tests {
     #[derive(Default)]
     struct RecordingBackend {
         calls: Calls,
+        batch_sizes: Option<std::sync::Arc<std::sync::Mutex<Vec<usize>>>>,
         wrong_length: bool,
         blank_only: bool,
         fail: bool,
@@ -335,6 +402,26 @@ mod tests {
                 logits.pop();
             }
             Ok((steps, logits))
+        }
+
+        fn run_recognizer_batches(
+            &mut self,
+            batches: Vec<RecognizerBatch>,
+        ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
+            if let Some(sizes) = &self.batch_sizes {
+                sizes.lock().unwrap().push(batches.len());
+            }
+            batches
+                .into_iter()
+                .map(|request| {
+                    self.run_recognizer(
+                        request.orientation,
+                        request.batch,
+                        request.frames,
+                        &request.input,
+                    )
+                })
+                .collect()
         }
     }
 
@@ -678,6 +765,94 @@ mod tests {
         let texts: Vec<&str> = out.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(texts, ["<1>", "<1>", "<101>"]);
         assert_eq!(recorded.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn inflight_window_clamps_to_budget_and_parallelism() {
+        assert_eq!(inflight_window(4, 0, 100), 4);
+        assert_eq!(inflight_window(4, 25, 100), 4);
+        assert_eq!(inflight_window(4, 50, 100), 2);
+        assert_eq!(inflight_window(4, 100, 100), 1);
+        assert_eq!(inflight_window(4, 101, 100), 1);
+        assert_eq!(inflight_window(1, 10, 100), 1);
+        assert_eq!(inflight_window(0, 10, 100), 1);
+        assert_eq!(inflight_window(4, 10, 0), 1);
+    }
+
+    #[test]
+    fn estimated_request_bytes_counts_input_logits_and_working_set() {
+        let one = estimated_request_bytes(1, 1);
+        let expected = (KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE + VOCAB_SIZE)
+            * std::mem::size_of::<f32>()
+            * TRACT_WORKING_SET_MULTIPLIER;
+        assert_eq!(one, expected);
+        assert_eq!(estimated_request_bytes(2, 1), 2 * one);
+        assert_eq!(estimated_request_bytes(1, 2), 2 * one);
+    }
+
+    #[test]
+    fn production_budget_serializes_large_batches_but_keeps_small_ones_parallel() {
+        let large = estimated_request_bytes(32, 32);
+        let small = estimated_request_bytes(8, 32);
+        assert_eq!(
+            inflight_window(4, large, RECOGNIZER_INFLIGHT_BUDGET_BYTES),
+            1
+        );
+        assert_eq!(
+            inflight_window(4, small, RECOGNIZER_INFLIGHT_BUDGET_BYTES),
+            4
+        );
+    }
+
+    #[test]
+    fn inflight_budget_bounds_requests_without_changing_output() {
+        let vocab = test_vocab();
+        let image = page();
+        let lines: Vec<_> = (0..8).map(|i| horizontal(10.0 + i as f32 * 25.0)).collect();
+        let config = OronoConfig {
+            max_batch_size: 32,
+            ..OronoConfig::default()
+        };
+
+        let run = |budget: usize| {
+            let sizes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut backend = RecordingBackend {
+                parallelism: 4,
+                batch_sizes: Some(sizes.clone()),
+                ..RecordingBackend::default()
+            };
+            let out = recognize_lines_with_budget(
+                &mut backend,
+                &vocab,
+                &image,
+                &lines,
+                &config,
+                Grouping::Bucket,
+                budget,
+            )
+            .unwrap();
+            let calls = sizes.lock().unwrap().clone();
+            (out, calls)
+        };
+
+        let (unbounded, unbounded_calls) = run(usize::MAX);
+        let (bounded, bounded_calls) = run(1);
+        assert!(
+            unbounded_calls.iter().any(|&n| n > 1),
+            "the unbounded run should submit more than one request per call: {unbounded_calls:?}"
+        );
+        assert!(
+            bounded_calls.iter().all(|&n| n == 1),
+            "a one-byte budget must serialize requests: {bounded_calls:?}"
+        );
+        assert_eq!(unbounded.len(), bounded.len());
+        for (a, b) in unbounded.iter().zip(&bounded) {
+            assert_eq!(a.text, b.text);
+            assert_eq!(
+                a.recognition_confidence.to_bits(),
+                b.recognition_confidence.to_bits()
+            );
+        }
     }
 
     #[test]

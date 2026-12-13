@@ -3,7 +3,8 @@
 ## レビュー指摘
 
 - `R-02`（code review 2026-12-13 / Critical #2）のうち**上限実装**部分: `batch_jobs.chunks(parallelism)` で最大 `parallelism` 件の packed 入力と logits を同時保持する（`src/recognize/mod.rs:123-151`）。
-- 既定値（workers=4、`max_batch_size`=32、バケット 32 フレーム、`VOCAB_SIZE`=8708）で logits は `32 × 32 × 8708 × 4 B ≈ 34 MiB`／件、同時に約 136 MiB。PBI-16 以前は 1 件ずつ直列で、約 34 MiB だった。
+- 既定値（workers=4、`max_batch_size`=32、バケット 32 フレーム、`VOCAB_SIZE`=8708）で logits は `32 × 32 × 8708 × 4 B ≈ 34 MiB`／件。PBI-16 以前は 1 件ずつ直列だった。
+- **PBI-21 の実測による補正（2026-12-13）**: logits は頁内の全バッチ分が復号前に保持され、同時実行数には依存しない。ピーク RSS を支配するのは `tract` の作業メモリで、32 フレームバッチでは入力＋logits の約 3.6〜6.4 倍を観測した（eval §10.4）。したがって予算は logits 単体ではなく「入力＋logits × 作業メモリ係数」で見積もる。
 - 測定と推定式の文書化は PBI-21 で完了している前提。本 PBI は予算に基づく上限を実装する。
 
 ## ユーザーストーリー
@@ -12,7 +13,7 @@
 
 ## ビジネス価値
 
-- 同時に保持する logits を予算内に抑え、大きな頁や `max_batch_size` を上げた利用者の事故を防ぐ
+- 同時に実行するバッチ（入力・logits・`tract` 作業メモリ）を予算内に抑え、大きな頁や `max_batch_size` を上げた利用者の事故を防ぐ
 - 出力（テキスト・confidence）は一切変えない（不変条件: パディング幅は各行のバケットで決まり、同時実行数に依存しない。バッチ構成も変えない）
 - 測定方法: 同時実行数を記録するテスト用バックエンドで上限以下を確認し、実装後のピーク RSS を PBI-21 の節へ追記する
 
@@ -37,12 +38,13 @@ Scenario: 同時実行数が 1 でも従来どおり動作する
 
 ## 受け入れ基準
 
-- [ ] 同時に保持する logits の上限を導入する（例: `inflight = min(parallelism, budget / per_request_bytes)`。`budget` は内部定数で `OronoConfig` を変えない）
-- [ ] 併走するバッチ数を記録できるテスト用バックエンドで「同時実行数 ≤ 上限」を検証する
-- [ ] 上限あり／なしで全行のテキスト・confidence が完全一致することを表明する
-- [ ] 実装後のピーク RSS を PBI-21 で追加した eval レポート節に「実装後」として追記する
-- [ ] 公開 API・`OronoConfig` の項目・既定値は変更しない（`max_batch_size` の上限検証は追加しない）
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] 同時に保持する入出力＋作業メモリの上限を導入する（例: `inflight = min(parallelism, budget / (per_request_input_logits_bytes × working_set_multiplier))`。`budget` と係数は内部定数で `OronoConfig` を変えない）
+- [x] `inflight_window` の境界値（1、上限ちょうど、上限超過、`batch=1`、並列度 1）を単体テストで固定する
+- [x] 併走するバッチ数を記録できるテスト用バックエンドで「同時実行数 ≤ 上限」を検証する
+- [x] 上限あり／なしで全行のテキスト・confidence が完全一致することを表明する
+- [x] 実装後のピーク RSS を PBI-21 で追加した eval レポート節に「実装後」として追記する
+- [x] 公開 API・`OronoConfig` の項目・既定値は変更しない（`max_batch_size` の上限検証は追加しない）
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -110,12 +112,26 @@ grep -n "VOCAB_SIZE" src/backend/mod.rs
 - 窓を小さくすると `map_ordered` のワーカー数も変わるため、`recognize_lines` 内の他の `parallelism` 用途（rectify・decode）と混同しない。
 - 計測は `/usr/bin/time -l` の単発値ではなく、交互 A/B と複数回の中央値で行う（PBI-18 と同じ手法）。
 
+## 実装結果（2026-12-13）
+
+- 本番コード: `src/recognize/mod.rs`
+- `RECOGNIZER_INFLIGHT_BUDGET_BYTES = 256 MiB`、`TRACT_WORKING_SET_MULTIPLIER = 6` を内部定数として追加。`estimated_request_bytes(batch, frames)` は packed 入力＋logits に係数を掛ける。係数は PBI-21 の実測 3.6〜6.4 倍の保守側。
+- `inflight_window(parallelism, max_request_bytes, budget)` を追加し、`1..=parallelism` にクランプ。`batch_jobs` 全体の最大リクエストから 1 つの窓を決め、`chunks(inflight)` で実行する。バッチ構成・`chunk_size`・出力は変えない。
+- `OronoConfig` と公開 API は不変。予算・係数は内部定数のみ。
+- テスト:
+  - `inflight_window_clamps_to_budget_and_parallelism`（境界値）
+  - `estimated_request_bytes_counts_input_logits_and_working_set`（式の固定）
+  - `production_budget_serializes_large_batches_but_keeps_small_ones_parallel`（32 行×32 フレーム→1、8 行×32 フレーム→4）
+  - `inflight_budget_bounds_requests_without_changing_output`（予算 1 で 1 リクエストずつ、無制限とのテキスト・confidence ビット一致）
+- 実測（eval §10.6）: 127 行頁 p4 は 1,180,368,896 B → 596,590,592 B（約半減、p1 相当）。32 行頁は 451,149,824 B → 459,210,752 B（誤差範囲、窓は 4 のまま）。1 行頁は不変。
+- 検証: `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features`。
+
 ## Definition of Done
 
-- [ ] 全BDDシナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
-- [ ] 実装後のピークメモリ実測値が eval レポートに追記されている
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] 全BDDシナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] 実装後のピークメモリ実測値が eval レポートに追記されている
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み（`pbi/README.md` ステータス更新）
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）
