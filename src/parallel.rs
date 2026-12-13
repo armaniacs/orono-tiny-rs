@@ -99,9 +99,86 @@ where
     }
 }
 
+/// Splits `items` into whole rows of `row_len` and runs `f(first_row, rows)` on at
+/// most `workers` threads in total; a single worker runs on the calling thread.
+///
+/// The row count is taken over the whole slice, so rows of several concatenated
+/// planes share one budget and the thread count never exceeds `workers`.
+pub(crate) fn for_each_row_chunk_mut<T, F>(
+    items: &mut [T],
+    row_len: usize,
+    workers: usize,
+    f: F,
+) -> Result<(), OronoError>
+where
+    T: Send,
+    F: Fn(usize, &mut [T]) + Sync,
+{
+    let row_len = row_len.max(1);
+    let rows = items.len() / row_len;
+    let rows_per_chunk = rows.div_ceil(workers.max(1)).max(1);
+    for_each_chunk_mut(items, rows_per_chunk * row_len, |start, chunk| {
+        f(start / row_len, chunk)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    fn distinct_threads(rows: usize, row_len: usize, workers: usize) -> usize {
+        let mut values = vec![0u8; rows * row_len];
+        let ids = Mutex::new(HashSet::new());
+        for_each_row_chunk_mut(&mut values, row_len, workers, |_, chunk| {
+            chunk.fill(1);
+            ids.lock().unwrap().insert(std::thread::current().id());
+        })
+        .unwrap();
+        assert!(values.iter().all(|v| *v == 1));
+        ids.into_inner().unwrap().len()
+    }
+
+    #[test]
+    fn row_chunks_never_exceed_worker_count() {
+        // 3 * 1024 rows is the three-plane normalization layout.
+        for workers in [1usize, 2, 3, 4, 8] {
+            for rows in [1usize, 5, 1024, 3 * 1024] {
+                let threads = distinct_threads(rows, 7, workers);
+                assert!(
+                    threads <= workers,
+                    "rows={rows} workers={workers}: {threads}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn single_worker_runs_on_the_calling_thread() {
+        let caller = std::thread::current().id();
+        let mut values = vec![0u8; 3 * 16];
+        for_each_row_chunk_mut(&mut values, 4, 1, |first_row, chunk| {
+            assert_eq!(first_row, 0);
+            assert_eq!(chunk.len(), 3 * 16);
+            assert_eq!(std::thread::current().id(), caller);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn row_chunks_report_global_first_row() {
+        let mut values = vec![0usize; 10 * 3];
+        for_each_row_chunk_mut(&mut values, 3, 4, |first_row, chunk| {
+            for (i, row) in chunk.chunks_mut(3).enumerate() {
+                row.fill(first_row + i);
+            }
+        })
+        .unwrap();
+        for (row, cells) in values.chunks(3).enumerate() {
+            assert!(cells.iter().all(|v| *v == row));
+        }
+    }
 
     #[test]
     fn map_ordered_preserves_result_order_and_converts_worker_panics() {
