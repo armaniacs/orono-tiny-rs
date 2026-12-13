@@ -60,7 +60,7 @@
 | 28 | [2026-12-13-28-fix-sync-design-doc-and-config.md](archive/2026-12-13-28-fix-sync-design-doc-and-config.md) | 設計書・`max_batch_size` 説明と実装の整合 | fix | 21, 22 | Medium | 2 | #27 | ARCHIVED |
 | 29 | [2026-12-13-29-backlog-reduce-wasted-bucket-padding.md](archive/2026-12-13-29-backlog-reduce-wasted-bucket-padding.md) | 分割チャンクでの無駄なバケットパディング削減 | backlog | 25 | Low | 2 | #30 | ARCHIVED |
 | 30 | [2026-12-13-30-backlog-letterbox-thread-spawn-overhead.md](archive/2026-12-13-30-backlog-letterbox-thread-spawn-overhead.md) | letterbox 前処理のスレッド生成回数削減 | backlog | なし | Low | 2 | #24 | ARCHIVED |
-| 31 | [2026-12-13-31-fix-nonfinite-logits-policy.md](archive/2026-12-13-31-fix-nonfinite-logits-policy.md) | 非有限 logits（NaN/Infinity）の方針決定と文字欠落の解消 | fix | 23 | Medium | 2 | - | ARCHIVED |
+| 31 | [2026-12-13-31-fix-nonfinite-logits-policy.md](archive/2026-12-13-31-fix-nonfinite-logits-policy.md) | 非有限 logits（NaN/Infinity）の方針決定と文字欠落の解消 | fix | 23 | Medium | 2 | #33 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 
