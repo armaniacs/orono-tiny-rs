@@ -27,17 +27,17 @@ Scenario: max_batch_size を変えても出力が完全一致する
   When  max_batch_size 1 と 32 でそれぞれ認識する
   Then  行順・テキスト・recognition_confidence が全行で完全一致する
 
-Scenario: バケット幅はグループ分割に依存しない
+Scenario: バケット幅は複数行チャンクで維持される
   Given mixed グループが並列度で分割される頁がある
   When  並列度 1 と 4 で認識する
-  Then  各リクエストの frames が同じ（各行のバケットで決まる）である
+  Then  複数行チャンクの frames はバケット幅のままで、単一行チャンクは原フレーム数になり得る
 ```
 
 ## 受け入れ基準
 
 - [x] 同一入力で `(parallelism=1,2,4) × (max_batch_size=1,32)` の組み合わせを比較するテストを追加する
 - [x] テキストは完全一致、confidence は `f32` のビット一致（`to_bits()`）で表明する
-- [x] 分割後のリクエストに含まれる `frames` が並列度に依存しないことを表明する
+- [x] 複数行チャンクの `frames` がバケット幅であることを表明する（単一行チャンクは PBI-29 により原フレーム数になり得る）
 - [x] テストがスレッドスケジューリングに依存してフレークしない（呼び出し順ではなく集合として比較する）
 - [x] 公開 API・出力仕様に変更なし
 - [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
@@ -93,7 +93,7 @@ grep -n "fn engine" -A 10 src/recognize/mod.rs
 
 1. 並列度 1 / 4 で同一入力の出力を比較するテストを追加し、現行でパスすることを確認する（Green から開始）。
 2. `max_batch_size` 1 / 32 の組み合わせも追加する。
-3. リクエストの `frames` 集合を比較するテストを追加する（`calls` を `(orientation, frames)` の多重集合に変換）。
+3. リクエストの `frames` を検査するテストを追加する（複数行チャンクはバケット幅、単一行チャンクは原フレーム数になり得る。PBI-29 参照）。
 4. `recognize_lines` の doc comment に不変条件を追記する。
 
 ### 落とし穴
@@ -111,7 +111,8 @@ grep -n "fn engine" -A 10 src/recognize/mod.rs
 - `output_is_invariant_to_parallelism_and_max_batch_size` を追加。`(parallelism=1,2,4) × (max_batch_size=1,32)` の 6 構成で以下を比較:
   - 行順・テキストの完全一致
   - `recognition_confidence.to_bits()` のビット一致
-  - リクエストに現れる `frames` の集合（ソート＋重複除去）の一致
+  - リクエストに現れる `frames` が、複数行チャンクではバケット幅（8 の倍数）であること
+- 2026-12-13 追記: PBI-29 で単一行チャンクが原フレーム数を使うようになったため、「frames 集合が並列度に依存しない」から「複数行チャンクはバケット幅」へ緩和した。テキスト・confidence の不変性は維持している。
 - フレーク確認: 対象テストを 3 回連続実行して全てパス。全体は 116 passed / 7 ignored。
 
 ## Definition of Done
