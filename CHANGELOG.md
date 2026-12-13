@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Lower-allocation `tract` tensor conversion**: detector and recognizer inputs now use `Tensor::from_shape` directly instead of copying through an intermediate `Vec`/`ndarray`, and contiguous outputs are flattened with a bulk slice copy. Public API and decoded text are unchanged. Alternating before/after runs showed overall median 1667.8 ms -> 1645.2 ms and recognition median 100.2 ms -> 93.8 ms; peak RSS decreased by about 5 MB and synthetic CER remained identical.
 - **Faster CTC confidence calculation**: softmax denominators now use `f32::exp` while accumulation remains `f64`. Decoded text is unchanged; a 200-step microbenchmark showed about 22% lower decode time, and real-model synthetic pages had a maximum confidence difference of `5.96e-08` across 92 lines.
 
+- **Recognizer peak-memory characteristics measured and documented**: on synthetic long-line pages (all lines bucketed to 32 frames), logits residency (`batch × steps × 8708 × 4 B`) is retained until the whole page is decoded, so it does not depend on the worker count, while the concurrent `tract` working set does. Peak RSS went from about 309 MB (1 line/page) to 451 MB (32 lines, 4 workers) and 1.18 GB (127 lines, 4 workers); forcing serial recognizer execution gave 536 MB and 596 MB respectively. The documented estimation formula is therefore a lower bound. `OronoConfig::max_batch_size` now documents the memory trade-off; behavior is unchanged.
+
 ## [0.1.1] - 2026-12-12
 
 ### Fixed

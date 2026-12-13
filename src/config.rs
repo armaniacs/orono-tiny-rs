@@ -11,6 +11,14 @@ pub struct OronoConfig {
     /// Minimum connected-component core area (in pixels on the 1024px canvas).
     pub det_min_area: usize,
     /// Maximum number of same-shape line crops per recognizer batch (`>= 1`).
+    ///
+    /// Larger batches reduce the number of inference calls but raise peak memory.
+    /// The recognizer keeps every batch's logits (`batch * steps * 8708 * 4` bytes)
+    /// until the whole page is decoded, and up to the internal worker count
+    /// (currently at most 4) inference calls run concurrently, so the transient
+    /// `tract` working set also scales with this value times that concurrency.
+    /// See `docs/eval/2026-12-12-ppocrv6-comparison.md` section 10 for measured
+    /// peak RSS and the estimation formula.
     pub max_batch_size: usize,
     /// Whether to verify loaded files against pinned official SHA-256 digests.
     pub verify_sha256: bool,
