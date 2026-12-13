@@ -155,11 +155,34 @@ fn size_limit_error(path: &Path, max_bytes: u64) -> OronoError {
     )
 }
 
+fn check_onnx_not_empty(file: &str, bytes: &[u8]) -> Result<(), OronoError> {
+    if bytes.is_empty() {
+        return Err(OronoError::ModelFormat {
+            file: file.to_string(),
+            reason: "file is empty".to_string(),
+        });
+    }
+    Ok(())
+}
+
 fn verify_all_and_parse(
     bundle: ModelBytes<'_>,
     verify_sha256: bool,
     expected: &ExpectedChecksums<'_>,
 ) -> Result<Vocab, OronoError> {
+    // Runs even with verify_sha256=false so an empty or truncated-to-nothing file is not
+    // reported later as a backend failure. ONNX has no magic bytes, so this does not prove
+    // the file is a valid model.
+    check_onnx_not_empty(DETECTOR_FILENAME, bundle.detector_onnx)?;
+    check_onnx_not_empty(
+        RECOGNIZER_VERTICAL_FILENAME,
+        bundle.recognizer_vertical_onnx,
+    )?;
+    check_onnx_not_empty(
+        RECOGNIZER_HORIZONTAL_FILENAME,
+        bundle.recognizer_horizontal_onnx,
+    )?;
+
     if verify_sha256 {
         verify_digest(
             DETECTOR_FILENAME,
@@ -270,6 +293,39 @@ mod tests {
         )
         .expect("from_bytes must pass with matching checksums");
         assert_eq!(loaded_bytes.vocab, loaded_dir.vocab);
+    }
+
+    #[test]
+    fn empty_onnx_is_model_format_error_even_without_verification() {
+        let vocab_bytes = synthetic_vocab_bytes();
+        let dir = UnitTempDir::new("empty");
+        fs::write(dir.0.join(DETECTOR_FILENAME), b"").unwrap();
+        fs::write(dir.0.join(RECOGNIZER_VERTICAL_FILENAME), b"x").unwrap();
+        fs::write(dir.0.join(RECOGNIZER_HORIZONTAL_FILENAME), b"x").unwrap();
+        fs::write(dir.0.join(VOCAB_FILENAME), &vocab_bytes).unwrap();
+
+        let err = ModelBundle::from_dir(&dir.0, false).unwrap_err();
+        match err {
+            OronoError::ModelFormat { file, .. } => assert_eq!(file, DETECTOR_FILENAME),
+            other => panic!("expected ModelFormat, got {other:?}"),
+        }
+
+        let err = ModelBundle::from_bytes(
+            ModelBytes {
+                detector_onnx: b"x",
+                recognizer_vertical_onnx: b"x",
+                recognizer_horizontal_onnx: b"",
+                vocab_json: &vocab_bytes,
+            },
+            false,
+        )
+        .unwrap_err();
+        match err {
+            OronoError::ModelFormat { file, .. } => {
+                assert_eq!(file, RECOGNIZER_HORIZONTAL_FILENAME)
+            }
+            other => panic!("expected ModelFormat, got {other:?}"),
+        }
     }
 
     #[test]

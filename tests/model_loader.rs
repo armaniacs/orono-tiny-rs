@@ -254,3 +254,18 @@ fn real_official_bundle_passes_sha256_and_vocab_validation() {
         "expected official bundle to pass SHA-256 + vocab and reach BackendInit, got {err:?}"
     );
 }
+
+#[test]
+fn bdd_empty_model_file_without_verification_is_model_format_not_backend_init() {
+    let vocab = valid_synthetic_vocab_json();
+    let dir = TempDir::new("empty_model");
+    write_synthetic_bundle(dir.path(), &vocab);
+    fs::write(dir.path().join("kibinago_v_int8.onnx"), b"").unwrap();
+
+    let cfg = OronoConfig::default().with_verify_sha256(false);
+    let err = OronoOcr::from_dir(dir.path(), cfg).unwrap_err();
+    assert!(
+        matches!(&err, OronoError::ModelFormat { file, .. } if file == "kibinago_v_int8.onnx"),
+        "expected ModelFormat, got {err:?}"
+    );
+}

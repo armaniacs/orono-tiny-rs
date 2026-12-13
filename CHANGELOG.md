@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Empty model files are rejected with `OronoError::ModelFormat`**: an empty ONNX file is now reported as `ModelFormat` (new variant, `#[non_exhaustive]` enum) by `from_dir` / `from_bytes` even with `verify_sha256 = false`, instead of surfacing later as `BackendInit`. ONNX has no magic bytes, so only emptiness is checked; non-empty corrupt files still fail at backend initialization.
 - **Bounded detector input size**: `detect` / `recognize` now return the new `OronoError::InputTooLarge` for images with a side above 65,535 px or more than 2^27 pixels, checked from the dimensions before any RGB conversion or resampling buffer is allocated. Previously, extreme aspect ratios such as 1x100,000,000 could abort the process on allocation failure. Normal page sizes and detection results are unchanged.
 - **`OronoOcr::from_dir` bounds file reads**: each of the four assets is checked for being a regular file and for a per-file size limit (64 MiB for the ONNX models, 8 MiB for `vocab.json`) before it is read, so oversized files and FIFOs now fail with `OronoError::Io` instead of exhausting memory or blocking. Symlinks are followed. Models above these limits are now rejected; no API signatures changed.
 

@@ -33,6 +33,16 @@ pub enum OronoError {
     #[error("invalid vocabulary: {0}")]
     InvalidVocab(String),
 
+    /// A model file is structurally unusable (for example empty), detected before any
+    /// inference backend is involved.
+    #[error("invalid model file {file}: {reason}")]
+    ModelFormat {
+        /// File name that failed the structural check.
+        file: String,
+        /// Why the file was rejected.
+        reason: String,
+    },
+
     /// Requested inference runtime is not enabled in this build.
     #[error("inference runtime {0:?} is not enabled in this build")]
     UnsupportedRuntime(RuntimeKind),

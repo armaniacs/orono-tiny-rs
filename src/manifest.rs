@@ -131,6 +131,23 @@ mod tests {
         }
     }
 
+    // Pins the revision and the checksum set together: changing only one of them fails
+    // here, so a revision bump cannot silently keep digests from another commit.
+    #[cfg(feature = "download")]
+    #[test]
+    fn official_revision_and_checksums_are_pinned_together() {
+        let joined = OFFICIAL_ASSETS
+            .iter()
+            .map(|(name, sha)| format!("{name}:{sha}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let fingerprint = sha256_hex(format!("{OFFICIAL_HF_REVISION}\n{joined}").as_bytes());
+        assert_eq!(
+            fingerprint,
+            "bc1e5d33740b9f394b840a224c7b1c959db3bcc5ee5819b9ebb501b33b7237e2"
+        );
+    }
+
     #[test]
     fn official_checksums_are_valid_64_char_lowercase_hex() {
         for digest in [
