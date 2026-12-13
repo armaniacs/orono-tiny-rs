@@ -11,7 +11,7 @@ use crate::types::ModelBytes;
 use crate::vocab::Vocab;
 
 /// Loaded and verified Orono Tiny model weights and CTC vocabulary.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct ModelBundle {
     #[allow(dead_code)]
     pub(crate) detector_onnx: Vec<u8>,
@@ -21,6 +21,22 @@ pub(crate) struct ModelBundle {
     pub(crate) recognizer_horizontal_onnx: Vec<u8>,
     #[allow(dead_code)]
     pub(crate) vocab: Vocab,
+}
+
+impl std::fmt::Debug for ModelBundle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelBundle")
+            .field("detector_onnx_len", &self.detector_onnx.len())
+            .field(
+                "recognizer_vertical_onnx_len",
+                &self.recognizer_vertical_onnx.len(),
+            )
+            .field(
+                "recognizer_horizontal_onnx_len",
+                &self.recognizer_horizontal_onnx.len(),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl ModelBundle {
@@ -90,7 +106,7 @@ fn read_required_file(dir: &Path, filename: &str) -> Result<Vec<u8>, OronoError>
         if err.kind() == io::ErrorKind::NotFound {
             OronoError::MissingModelFile(path)
         } else {
-            OronoError::Io(err)
+            OronoError::io("reading model file", path, err)
         }
     })
 }

@@ -2,7 +2,21 @@ use crate::error::OronoError;
 use crate::types::RuntimeKind;
 
 /// Runtime and postprocessing configuration for [`crate::OronoOcr`].
+///
+/// Construct with [`OronoConfig::default`] and the `with_*` setters; the struct
+/// is `#[non_exhaustive]`, so struct literals are not available to downstream
+/// crates and new fields can be added without breaking them.
+///
+/// ```
+/// use orono_tiny::OronoConfig;
+///
+/// let cfg = OronoConfig::default()
+///     .with_det_score_threshold(0.9)
+///     .with_max_batch_size(8);
+/// assert!(cfg.validate().is_ok());
+/// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct OronoConfig {
     /// ONNX inference backend to use.
     pub runtime: RuntimeKind,
@@ -19,12 +33,16 @@ pub struct OronoConfig {
     /// whole page is decoded, and up to the internal worker count (currently at
     /// most 4) inference calls run concurrently. Concurrency is further bounded
     /// by an internal 256 MiB inflight budget using a working-set multiplier of 6.
-    /// See `docs/eval/2026-12-12-ppocrv6-comparison.md` section 10 for measured
+    /// See section 10 of the [evaluation report](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-12-ppocrv6-comparison.md) for measured
     /// peak RSS and the estimation formula.
     pub max_batch_size: usize,
     /// Whether to verify loaded files against pinned official SHA-256 digests.
     pub verify_sha256: bool,
     /// Optional intra-op thread count override (`Some(n)` with `n >= 1`).
+    ///
+    /// Only the `ort` runtime honors this value. Combining `Some(_)` with
+    /// [`RuntimeKind::Tract`] is rejected by [`OronoConfig::validate`] because
+    /// the `tract` backend has no such setting and would silently ignore it.
     pub intra_threads: Option<usize>,
 }
 
@@ -42,6 +60,48 @@ impl Default for OronoConfig {
 }
 
 impl OronoConfig {
+    /// Sets the inference backend.
+    #[must_use]
+    pub fn with_runtime(mut self, runtime: RuntimeKind) -> Self {
+        self.runtime = runtime;
+        self
+    }
+
+    /// Sets the minimum detection score (`[0.0, 1.0]`).
+    #[must_use]
+    pub fn with_det_score_threshold(mut self, threshold: f32) -> Self {
+        self.det_score_threshold = threshold;
+        self
+    }
+
+    /// Sets the minimum connected-component core area.
+    #[must_use]
+    pub fn with_det_min_area(mut self, area: usize) -> Self {
+        self.det_min_area = area;
+        self
+    }
+
+    /// Sets the maximum recognizer batch size.
+    #[must_use]
+    pub fn with_max_batch_size(mut self, size: usize) -> Self {
+        self.max_batch_size = size;
+        self
+    }
+
+    /// Enables or disables SHA-256 verification of loaded files.
+    #[must_use]
+    pub fn with_verify_sha256(mut self, verify: bool) -> Self {
+        self.verify_sha256 = verify;
+        self
+    }
+
+    /// Sets the intra-op thread count override (`ort` runtime only).
+    #[must_use]
+    pub fn with_intra_threads(mut self, threads: Option<usize>) -> Self {
+        self.intra_threads = threads;
+        self
+    }
+
     /// Validates all configuration parameters.
     ///
     /// Returns [`OronoError::InvalidConfig`] if any parameter is out of its valid range.
@@ -68,6 +128,12 @@ impl OronoConfig {
                 "intra_threads must be at least 1 when specified".to_string(),
             ));
         }
+        if self.intra_threads.is_some() && self.runtime == RuntimeKind::Tract {
+            return Err(OronoError::InvalidConfig(
+                "intra_threads is only supported by the ort runtime; the tract runtime ignores it"
+                    .to_string(),
+            ));
+        }
         Ok(())
     }
 }
@@ -75,6 +141,48 @@ impl OronoConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builder_sets_every_field() {
+        let cfg = OronoConfig::default()
+            .with_runtime(RuntimeKind::Ort)
+            .with_det_score_threshold(0.5)
+            .with_det_min_area(3)
+            .with_max_batch_size(7)
+            .with_verify_sha256(false)
+            .with_intra_threads(Some(2));
+        assert_eq!(cfg.runtime, RuntimeKind::Ort);
+        assert!((cfg.det_score_threshold - 0.5).abs() < f32::EPSILON);
+        assert_eq!(cfg.det_min_area, 3);
+        assert_eq!(cfg.max_batch_size, 7);
+        assert!(!cfg.verify_sha256);
+        assert_eq!(cfg.intra_threads, Some(2));
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn tract_runtime_rejects_intra_threads() {
+        let cfg = OronoConfig::default()
+            .with_runtime(RuntimeKind::Tract)
+            .with_intra_threads(Some(8));
+        let err = cfg.validate().unwrap_err();
+        assert!(matches!(err, OronoError::InvalidConfig(ref m) if m.contains("intra_threads")));
+    }
+
+    #[test]
+    fn max_batch_size_doc_matches_internal_constants() {
+        let src = include_str!("config.rs")
+            .replace("///", " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let workers = crate::parallel::MAX_WORKERS;
+        let budget_mib = crate::recognize::RECOGNIZER_INFLIGHT_BUDGET_BYTES / (1024 * 1024);
+        let multiplier = crate::recognize::TRACT_WORKING_SET_MULTIPLIER;
+        assert!(src.contains(&format!("at most {workers})")));
+        assert!(src.contains(&format!("{budget_mib} MiB inflight budget")));
+        assert!(src.contains(&format!("multiplier of {multiplier}.")));
+    }
 
     #[test]
     fn default_config_matches_upstream_constants() {

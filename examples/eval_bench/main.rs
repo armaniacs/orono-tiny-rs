@@ -358,11 +358,9 @@ fn main() {
             }
         }
 
-        let cfg = OronoConfig {
-            runtime: cli.runtime,
-            intra_threads: cli.intra_threads,
-            ..OronoConfig::default()
-        };
+        let cfg = OronoConfig::default()
+            .with_runtime(cli.runtime)
+            .with_intra_threads(cli.intra_threads);
 
         let load_start = Instant::now();
         let mut engine = match OronoOcr::from_dir(&models_dir, cfg) {

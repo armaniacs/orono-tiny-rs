@@ -36,12 +36,12 @@ fn frame_bucket(frames: usize) -> usize {
 ///
 /// `inflight` never drops below 1, so a single request larger than this budget
 /// is still allowed to run; the budget bounds concurrency, not one request's size.
-const RECOGNIZER_INFLIGHT_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const RECOGNIZER_INFLIGHT_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
 /// Working-set multiplier applied to input+logits bytes.
 ///
 /// PBI-21 measured 3.6x-6.4x for 32-frame batches; use the conservative end.
-const TRACT_WORKING_SET_MULTIPLIER: usize = 6;
+pub(crate) const TRACT_WORKING_SET_MULTIPLIER: usize = 6;
 
 /// Approximate transient bytes for one recognizer request.
 ///

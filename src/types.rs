@@ -39,7 +39,7 @@ pub struct TextLine {
 }
 
 /// In-memory byte slices for the four required Orono Tiny model assets.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct ModelBytes<'a> {
     /// `koume_int8_light.onnx` bytes.
     pub detector_onnx: &'a [u8],
@@ -51,8 +51,29 @@ pub struct ModelBytes<'a> {
     pub vocab_json: &'a [u8],
 }
 
+// Model blobs are tens of MB; printing them would flood logs and panics.
+impl std::fmt::Debug for ModelBytes<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelBytes")
+            .field("detector_onnx_len", &self.detector_onnx.len())
+            .field(
+                "recognizer_vertical_onnx_len",
+                &self.recognizer_vertical_onnx.len(),
+            )
+            .field(
+                "recognizer_horizontal_onnx_len",
+                &self.recognizer_horizontal_onnx.len(),
+            )
+            .field("vocab_json_len", &self.vocab_json.len())
+            .finish()
+    }
+}
+
 /// Inference runtime backend selection.
+///
+/// New variants may be added in minor releases; match with a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum RuntimeKind {
     /// Pure-Rust `tract-onnx` backend (requires Cargo feature `tract`).
     Tract,

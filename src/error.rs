@@ -5,7 +5,10 @@ use thiserror::Error;
 use crate::types::RuntimeKind;
 
 /// Errors returned by [`crate::OronoOcr`] and configuration validation.
+///
+/// New variants may be added in minor releases; match with a wildcard arm.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum OronoError {
     /// Configuration parameters failed validation.
     #[error("invalid configuration: {0}")]
@@ -55,7 +58,49 @@ pub enum OronoError {
     #[error("model download failed: {0}")]
     Download(String),
 
-    /// Filesystem I/O error.
-    #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    /// Filesystem I/O error with the failing operation and path.
+    #[error("I/O error while {operation} `{}`: {source}", path.display())]
+    Io {
+        /// Short description of the failed operation (for example `reading model file`).
+        operation: &'static str,
+        /// Path the operation was applied to.
+        path: PathBuf,
+        /// Underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+impl OronoError {
+    #[cfg_attr(not(feature = "download"), allow(dead_code))]
+    pub(crate) fn io(
+        operation: &'static str,
+        path: impl Into<PathBuf>,
+        source: std::io::Error,
+    ) -> Self {
+        Self::Io {
+            operation,
+            path: path.into(),
+            source,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn io_error_display_contains_operation_and_path() {
+        let err = OronoError::io(
+            "reading model file",
+            "/tmp/x/model.onnx",
+            std::io::Error::other("boom"),
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("reading model file"));
+        assert!(msg.contains("/tmp/x/model.onnx"));
+        assert!(msg.contains("boom"));
+        assert!(std::error::Error::source(&err).is_some());
+    }
 }

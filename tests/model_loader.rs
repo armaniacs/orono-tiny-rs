@@ -75,10 +75,7 @@ fn bdd_tampered_file_rejected_by_sha256_in_from_dir_and_from_bytes() {
     let dir = TempDir::new("tamper");
     write_synthetic_bundle(dir.path(), &vocab);
 
-    let cfg = OronoConfig {
-        verify_sha256: true,
-        ..OronoConfig::default()
-    };
+    let cfg = OronoConfig::default().with_verify_sha256(true);
 
     let err_dir = OronoOcr::from_dir(dir.path(), cfg.clone()).unwrap_err();
     match &err_dir {
@@ -128,10 +125,7 @@ fn bdd_verify_sha256_false_skips_checksum_and_enforces_vocab_contract() {
     let dir = TempDir::new("custom_ok");
     write_synthetic_bundle(dir.path(), &valid_vocab);
 
-    let cfg = OronoConfig {
-        verify_sha256: false,
-        ..OronoConfig::default()
-    };
+    let cfg = OronoConfig::default().with_verify_sha256(false);
 
     // Valid custom bundle passes SHA-256 skip + vocab contract and proceeds to backend init.
     let err_dir = OronoOcr::from_dir(dir.path(), cfg.clone()).unwrap_err();

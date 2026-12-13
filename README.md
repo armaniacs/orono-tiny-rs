@@ -2,7 +2,7 @@
 
 日本語の縦書き・横書き混在文書向け軽量 OCR モデル群「[Orono Tiny](https://huggingface.co/Mori-kamiyama/orono-tiny)」の独立 Rust クレート実装（`orono-tiny` v0.1.2）です。
 
-> 現在のステータス: **v0.1.2（PBI-001〜031 完了、チューニング・メモリ上限・レビュー対応を含む）**。設計の詳細は [設計書](docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md)、変更履歴は [CHANGELOG.md](CHANGELOG.md)、`pdfukei` 連携手順は [docs/pdfukei-integration.md](docs/pdfukei-integration.md) を参照してください。
+> 現在のステータス: **v0.2.0（PBI-001〜038 完了、チューニング・メモリ上限・レビュー対応を含む）**。設計の詳細は [設計書](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md)、変更履歴は [CHANGELOG.md](CHANGELOG.md)、`pdfukei` 連携手順は [docs/pdfukei-integration.md](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/pdfukei-integration.md) を参照してください。
 
 ## 特徴
 
@@ -42,11 +42,11 @@ for line in lines {
 }
 ```
 
-検出と認識を分けて呼び出す 2 段階 API（`detect` / `recognize_detected`）も提供します。`pdfukei` の `OcrBackend` へ接続する実装例は [`docs/pdfukei-integration.md`](docs/pdfukei-integration.md) および [`examples/pdfukei_adapter.rs`](examples/pdfukei_adapter.rs) を参照してください。
+検出と認識を分けて呼び出す 2 段階 API（`detect` / `recognize_detected`）も提供します。`pdfukei` の `OcrBackend` へ接続する実装例は [`docs/pdfukei-integration.md`](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/pdfukei-integration.md) および [`examples/pdfukei_adapter.rs`](examples/pdfukei_adapter.rs) を参照してください。
 
 ## 推論ランタイムと実測ベンチマーク（合成 5 分類・`--release`）
 
-Apple M1 (`macos` / `aarch64`) における権利クリアな合成 10 頁（`1200x1600`、`--release`、`--warmup 1 --runs 2`）での実測サマリです。詳細なカテゴリ別数値・再現手順・ルビ観察所見・ローカル実スキャン対 PP-OCRv6 比較手順は [評価レポート](docs/eval/2026-12-12-ppocrv6-comparison.md) を参照してください。
+Apple M1 (`macos` / `aarch64`) における権利クリアな合成 10 頁（`1200x1600`、`--release`、`--warmup 1 --runs 2`）での実測サマリです。詳細なカテゴリ別数値・再現手順・ルビ観察所見・ローカル実スキャン対 PP-OCRv6 比較手順は [評価レポート](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-12-ppocrv6-comparison.md) を参照してください。
 
 | ランタイム | 初回ロード (ms) | 非ルビ 4 分類平均 CER (8 頁) | 1 頁中央値 (ms) | 1 頁 p95 (ms) |
 |---|---:|---:|---:|---:|
@@ -54,7 +54,7 @@ Apple M1 (`macos` / `aarch64`) における権利クリアな合成 10 頁（`12
 | `ort`（`--features ort`, 4 スレッド, ORT 1.25.1） | 262.7 | 0.40% | 675.6 | 832.0 |
 
 - `tract` と `ort` の CER 差分は全 10 頁で **0.00pt**（`horizontal` 0.00%、`vertical_two_col` 0.34%、`mixed` 0.41%、`vertical_single` 0.84%）。
-- ランタイム選定の経緯と INT8 ONNX 演算子検査結果は [ADR 0001](docs/adr/0001-runtime-selection.md) を参照してください。
+- ランタイム選定の経緯と INT8 ONNX 演算子検査結果は [ADR 0001](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/adr/0001-runtime-selection.md) を参照してください。
 
 ## モデルの入手と検証
 
@@ -94,7 +94,7 @@ let mut ocr = orono_tiny::OronoOcr::from_pretrained(None, orono_tiny::OronoConfi
 
 - 日本語の活字文書向けです。手書き・くずし字・縁取り装飾文字・表の構造復元・数式の LaTeX 化は対象外です。
 - 図・表・数式の領域を誤って行として検出する場合があります。
-- ルビ（ふりがな）付きの縦書きページでは、本文行は保全される一方でルビ文字列が独立した細い縦書き行として検出される傾向があります（呼び出し側での行幅フィルタ方針は [評価レポート](docs/eval/2026-12-12-ppocrv6-comparison.md) および [`docs/pdfukei-integration.md`](docs/pdfukei-integration.md) を参照）。
+- ルビ（ふりがな）付きの縦書きページでは、本文行は保全される一方でルビ文字列が独立した細い縦書き行として検出される傾向があります（呼び出し側での行幅フィルタ方針は [評価レポート](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-12-ppocrv6-comparison.md) および [`docs/pdfukei-integration.md`](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/pdfukei-integration.md) を参照）。
 - 読み順の整序（XY-Cut / Koruri）は本クレートに含みません。
 
 ## ライセンスと帰属

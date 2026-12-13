@@ -47,10 +47,7 @@ fn bdd_missing_model_dir_reports_missing_model_file() {
 #[test]
 fn bdd_corrupt_model_bytes_fail_fast_at_construction() {
     let vocab = synthetic_vocab_json();
-    let config = OronoConfig {
-        verify_sha256: false,
-        ..OronoConfig::default()
-    };
+    let config = OronoConfig::default().with_verify_sha256(false);
     let err = OronoOcr::from_bytes(garbage_bundle(&vocab), config).unwrap_err();
     assert!(
         matches!(err, OronoError::BackendInit(_)),
@@ -73,11 +70,9 @@ fn bdd_default_runtime_is_unsupported_without_tract_feature() {
 #[test]
 fn bdd_ort_backend_rejects_corrupt_bytes_with_backend_init() {
     let vocab = synthetic_vocab_json();
-    let config = OronoConfig {
-        runtime: RuntimeKind::Ort,
-        verify_sha256: false,
-        ..OronoConfig::default()
-    };
+    let config = OronoConfig::default()
+        .with_runtime(RuntimeKind::Ort)
+        .with_verify_sha256(false);
     let err = OronoOcr::from_bytes(garbage_bundle(&vocab), config).unwrap_err();
     assert!(
         matches!(err, OronoError::BackendInit(_)),
@@ -89,10 +84,7 @@ fn bdd_ort_backend_rejects_corrupt_bytes_with_backend_init() {
 #[test]
 fn bdd_ort_runtime_is_unsupported_without_ort_feature() {
     let vocab = synthetic_vocab_json();
-    let config = OronoConfig {
-        runtime: RuntimeKind::Ort,
-        ..OronoConfig::default()
-    };
+    let config = OronoConfig::default().with_runtime(RuntimeKind::Ort);
     let err = OronoOcr::from_bytes(garbage_bundle(&vocab), config).unwrap_err();
     assert!(
         matches!(err, OronoError::UnsupportedRuntime(RuntimeKind::Ort)),

@@ -203,7 +203,8 @@ pub(crate) fn ensure_assets_with_max_bytes(
         return Ok(());
     }
 
-    fs::create_dir_all(cache_dir)?;
+    fs::create_dir_all(cache_dir)
+        .map_err(|e| OronoError::io("creating cache directory", cache_dir, e))?;
 
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(CONNECT_TIMEOUT)
@@ -370,7 +371,8 @@ fn download_and_verify_one(
     let mut total_bytes = 0u64;
 
     {
-        let mut out = File::create(&part_path)?;
+        let mut out = File::create(&part_path)
+            .map_err(|e| OronoError::io("creating temporary download file", &part_path, e))?;
         // Content-Length is untrusted; the cap applies to bytes actually read (+1 to detect overflow).
         let mut reader = response.into_reader().take(max_bytes.saturating_add(1));
         let mut buf = [0u8; STREAM_BUF_SIZE];
@@ -389,10 +391,12 @@ fn download_and_verify_one(
                     "`{filename}` exceeded the {max_bytes} byte limit; aborting download"
                 )));
             }
-            out.write_all(&buf[..n])?;
+            out.write_all(&buf[..n])
+                .map_err(|e| OronoError::io("writing temporary download file", &part_path, e))?;
             hasher.update(&buf[..n]);
         }
-        out.flush()?;
+        out.flush()
+            .map_err(|e| OronoError::io("flushing temporary download file", &part_path, e))?;
     }
 
     if let Some(declared) = expected_len {
@@ -440,9 +444,10 @@ where
     }
     if dest.exists() {
         let _ = fs::remove_file(dest);
-        return rename(part_path, dest).map_err(OronoError::Io);
+        return rename(part_path, dest)
+            .map_err(|e| OronoError::io("renaming downloaded file", dest, e));
     }
-    Err(OronoError::Io(first_err))
+    Err(OronoError::io("renaming downloaded file", dest, first_err))
 }
 
 #[cfg(test)]
