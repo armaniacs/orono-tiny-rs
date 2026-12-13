@@ -20,7 +20,7 @@ The list below was derived from `cargo semver-checks --baseline-rev v0.1.2 --rel
 - **`From<std::io::Error> for OronoError` was removed** as a consequence of the `Io` change; convert explicitly or map into your own error type.
 - **`intra_threads = Some(_)` with `RuntimeKind::Tract` is now `OronoError::InvalidConfig`** (previously silently ignored). Not reported by semver-checks.
 - **`Debug` for `ModelBytes` prints byte lengths only** (previously the full byte contents). Not reported by semver-checks.
-- **Stricter limits and output contract** (not reported by semver-checks; details under Changed and Fixed): images above 65,535 px per side or 2^27 pixels return `OronoError::InputTooLarge`; model files that are not regular files or exceed 64 MiB (ONNX) / 8 MiB (`vocab.json`) return `OronoError::Io`; empty model files return `OronoError::ModelFormat`; over-budget `recognize_detected` input returns `OronoError::BudgetExceeded`; a recognizer reporting too few output steps returns `OronoError::UnexpectedOutputShape`; and short lines may be recognized differently from 0.1.x because every request now runs at the bucket width.
+- **Stricter limits and output contract** (not reported by semver-checks): inputs that were previously accepted now return `InputTooLarge`, `BudgetExceeded`, `ModelFormat`, `Io` or `UnexpectedOutputShape`, and short lines may be recognized differently because every request runs at the bucket width. See Changed and Fixed below for the exact limits.
 
 ### Added
 
