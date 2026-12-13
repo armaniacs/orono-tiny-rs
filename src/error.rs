@@ -54,6 +54,22 @@ pub enum OronoError {
         actual: String,
     },
 
+    /// The input image exceeds the supported side length or pixel count.
+    #[error(
+        "input image {width}x{height} exceeds the supported limit \
+         (max side {max_side} px, max {max_pixels} pixels)"
+    )]
+    InputTooLarge {
+        /// Image width in pixels.
+        width: u32,
+        /// Image height in pixels.
+        height: u32,
+        /// Maximum accepted length of either side in pixels.
+        max_side: u32,
+        /// Maximum accepted `width * height`.
+        max_pixels: u64,
+    },
+
     /// Failed while downloading or caching model files.
     #[error("model download failed: {0}")]
     Download(String),
