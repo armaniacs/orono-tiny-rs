@@ -62,7 +62,16 @@ grep -n "fn invert_homography\|fn projective_map" src/recognize/rectify.rs
 - 対応: 1e100 未満・非有限画素なしを固定する回帰テスト `extreme_quads_keep_the_inverse_bounded_and_the_warp_finite`（4,000 件の抜粋）を追加した。
 - 限界: ランダム探索であり、すべての入力を尽くしたものではない。
 
+## レビュー対応（2026-12-14）
+
+`/code-review`（medium）で 3 件の指摘があり、対応した。
+
+- 探索テスト `real_models_concretize_every_probed_shape` が失敗を数えるだけで検証していなかった（PBI-61）。失敗が 1 件でもあれば落ちるアサートを追加した。
+- 回帰テストの doc コメントが調査経緯と PBI 参照を含んでいた。限界値の根拠だけに絞った。
+- 掃引が極端な入力を通っていることを確認する下限が弱かった。共線に近い入力と大スケール入力の逆行列件数に下限（1,000 と 500）を設けた。
+- 「crop 出力が約 31 MB」という指摘は採用していない。出力は最大 16,384 × 64 × 4 B で約 4 MB で、テストの所要時間は約 1.2 秒だった。
+
 ## Definition of Done
 - [x] 全 BDD シナリオが自動テストまたは記録として満たされる
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] ドキュメント更新済み
