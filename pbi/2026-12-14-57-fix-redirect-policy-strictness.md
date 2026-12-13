@@ -28,10 +28,10 @@ Scenario: https の upgrade 自体は壊さない
 ```
 
 ## 受け入れ基準
-- [ ] apex ホストが `ALLOWED_REDIRECT_HOST_SUFFIX` から導出されている
-- [ ] origin port の例外は scheme も一致する場合のみ適用される
-- [ ] 既存の redirect ポリシーテストと相対 redirect の統合テストが通る
-- [ ] 許可/拒否の理由がエラーメッセージとコメントから分かる
+- [x] apex ホストが `ALLOWED_REDIRECT_HOST_SUFFIX` から導出されている
+- [x] origin port の例外は scheme も一致する場合のみ適用される
+- [x] 既存の redirect ポリシーテストと相対 redirect の統合テストが通る
+- [x] 許可/拒否の理由がエラーメッセージとコメントから分かる（`host is not allowed` / `port is not allowed`）
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -78,8 +78,8 @@ grep -n "cdn.hf.co\|fn port_allowed" src/download.rs
 - `fetch_following_redirects` は origin の scheme を `split_url(origin)` から取得して渡す。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み

@@ -274,7 +274,8 @@ fn host_of_authority(authority: &str) -> String {
 }
 
 fn host_allowed(host: &str, origin_host: &str) -> bool {
-    host == origin_host || host == "cdn.hf.co" || host.ends_with(ALLOWED_REDIRECT_HOST_SUFFIX)
+    let apex = ALLOWED_REDIRECT_HOST_SUFFIX.trim_start_matches('.');
+    host == origin_host || host == apex || host.ends_with(ALLOWED_REDIRECT_HOST_SUFFIX)
 }
 
 /// Port written in `authority` (`host:port`, `[v6]:port`), if any.
@@ -291,11 +292,20 @@ fn port_of_authority(authority: &str) -> Option<&str> {
 /// Explicit ports are allowed only for the origin's own authority (local test
 /// servers) or the scheme's default port; an arbitrary port on a trusted host
 /// would widen the reachable surface without need.
-fn port_allowed(authority: &str, scheme: &str, origin_authority: &str) -> bool {
+///
+/// The origin exception requires the same scheme as well: `http://host:9999`
+/// does not legitimize `https://host:9999`.
+fn port_allowed(
+    authority: &str,
+    scheme: &str,
+    origin_scheme: &str,
+    origin_authority: &str,
+) -> bool {
     let Some(port) = port_of_authority(authority) else {
         return true;
     };
-    if host_of_authority(authority) == host_of_authority(origin_authority)
+    if scheme == origin_scheme
+        && host_of_authority(authority) == host_of_authority(origin_authority)
         && Some(port) == port_of_authority(origin_authority)
     {
         return true;
@@ -312,7 +322,7 @@ fn resolve_redirect(current: &str, origin: &str, location: &str) -> Result<Strin
         |why: &str| OronoError::Download(format!("redirect to `{location}` rejected: {why}"));
     let (cur_scheme, cur_authority, _) =
         split_url(current).ok_or_else(|| deny("unparsable current URL"))?;
-    let (_, origin_authority, _) =
+    let (origin_scheme, origin_authority, _) =
         split_url(origin).ok_or_else(|| deny("unparsable origin URL"))?;
     let origin_host = host_of_authority(origin_authority);
     let target = if location.starts_with('/') && !location.starts_with("//") {
@@ -329,7 +339,7 @@ fn resolve_redirect(current: &str, origin: &str, location: &str) -> Result<Strin
     if !host_allowed(&host_of_authority(authority), &origin_host) {
         return Err(deny("host is not allowed"));
     }
-    if !port_allowed(authority, scheme, origin_authority) {
+    if !port_allowed(authority, scheme, origin_scheme, origin_authority) {
         return Err(deny("port is not allowed"));
     }
     Ok(target)
@@ -596,12 +606,15 @@ mod tests {
     }
 
     #[test]
-    fn redirect_policy_keeps_the_origin_port_only() {
+    fn redirect_policy_keeps_the_origin_authority_only() {
         let origin = "http://127.0.0.1:9999/resolve/pinned-rev/f";
         assert!(resolve_redirect(origin, origin, "/resolve/pinned-rev/real").is_ok());
         assert!(resolve_redirect(origin, origin, "http://127.0.0.1:9999/x").is_ok());
         assert!(resolve_redirect(origin, origin, "http://127.0.0.1:80/x").is_ok());
+        assert!(resolve_redirect(origin, origin, "https://127.0.0.1:443/x").is_ok());
         assert!(resolve_redirect(origin, origin, "http://127.0.0.1:9998/x").is_err());
+        // Same host and port but another scheme is not the origin authority.
+        assert!(resolve_redirect(origin, origin, "https://127.0.0.1:9999/x").is_err());
     }
 
     #[test]
