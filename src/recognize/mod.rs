@@ -33,6 +33,9 @@ fn frame_bucket(frames: usize) -> usize {
 /// 4-way concurrency versus ~596 MiB serially, so 256 MiB keeps large-batch
 /// pages close to the serial peak while still allowing small batches to run in
 /// parallel. `OronoConfig` is intentionally unchanged.
+///
+/// `inflight` never drops below 1, so a single request larger than this budget
+/// is still allowed to run; the budget bounds concurrency, not one request's size.
 const RECOGNIZER_INFLIGHT_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
 /// Working-set multiplier applied to input+logits bytes.
@@ -1031,6 +1034,9 @@ mod tests {
         .unwrap();
 
         assert_eq!(bucket.len(), exact.len());
+        // The content-addressed fake backend is shape-invariant, so confidence
+        // bits match here. Real-model confidence can drift when the input width
+        // changes (PBI-25 / eval §7, max 3.84e-2); PBI-25's 5e-2 test covers that.
         for (a, b) in bucket.iter().zip(&exact) {
             assert_eq!(a.text, b.text);
             assert_eq!(

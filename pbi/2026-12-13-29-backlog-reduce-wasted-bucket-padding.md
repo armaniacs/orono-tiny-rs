@@ -12,7 +12,7 @@
 ## ビジネス価値
 
 - 端数チャンクの推論テンソルを最大 7 フレーム分（112 px）小さくでき、長行頁の推論時間・メモリがわずかに改善する
-- 出力は完全不変（パディング幅は各行のバケットで決まり、CTC は元フレーム数まで復号するため）
+- テキストは完全不変（CTC は元フレーム数まで復号するため）。confidence は入力幅の変化により PBI-25 の実測範囲（最大 `3.84e-2`）で変わり得る
 - 測定方法: `RecordingBackend` で端数チャンクの `frames` が原フレーム数になること＋出力一致、`eval_bench` で認識時間が悪化しないこと
 
 ## BDD受け入れシナリオ
@@ -38,7 +38,7 @@ Scenario: 計画キャッシュの thrash が増えない
 
 - [x] チャンク長 1 のときは `frames = crop.frames`（バケットでない）をリクエストに使う
 - [x] チャンク長 2 以上では現行どおりバケット幅を使う
-- [x] 出力（テキスト・confidence）が現行と完全一致する
+- [x] テキストは完全一致する。confidence は fake backend でビット一致、実モデルでは PBI-25 の許容差 `5e-2` 以内であることを PBI-25 テストで担保する
 - [x] 呼び出しを記録するテスト用バックエンドで端数チャンクの `frames` を検証するテストを追加
 - [x] `eval_bench` の認識中央値が悪化しない（参考値、交互 A/B）
 - [x] 公開 API・`OronoConfig` に変更なし
@@ -114,9 +114,9 @@ grep -n "varying_frame_lengths_share_a_bucket" -A 25 src/recognize/mod.rs
 - テスト `single_line_chunks_use_exact_frames_without_changing_text`:
   - 同一バケット（32）で元フレーム数が異なる 5 行、並列度 4 → チャンク `(2,2,1)`。
   - 単一行チャンクの `frames < 32` かつ Exact グループのフレーム数と一致することを表明。
-  - Bucket と Exact の全行テキスト・confidence ビットが一致することを表明。
+  - fake backend で Bucket と Exact の全行テキスト・confidence ビットが一致することを表明（実モデルは PBI-25 の `5e-2` 許容差を参照）。
 - 計画キャッシュ: この頁のキー `(orientation, batch, frames)` は Bucket 実行で 2 種類（複数行バケット＋単一行の原フレーム数）。単一行キーは Exact 実行でも使われる形状で、キー数は変更前と同じ 2 種類。新形状の初回 concretize は最大 1 回/頁。
-- PBI-26 の不変性テストは、本 PBI の意図的な変更に合わせて「frames 集合が並列度に依存しない」から「複数行チャンクはバケット幅、単一行は原フレーム数になり得る」へ更新した。テキスト・confidence の不変性は維持している。
+- PBI-26 の不変性テストは、本 PBI の意図的な変更に合わせて「frames 集合が並列度に依存しない」から「複数行チャンクはバケット幅、単一行は原フレーム数になり得る」へ更新した。テキストは不変。confidence は fake backend でビット一致、実モデルでは PBI-25 の範囲で変わり得る。
 - 認識時間（`eval-local/synthetic/mixed` 2 頁、release、warmup 1 / runs 3、3 回の中央値）: 変更前 62.2 ms → 変更後 62.4 ms（+0.3%、測定誤差）。CER は 0.41% で不変。
 - 検証: `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features`。
 
