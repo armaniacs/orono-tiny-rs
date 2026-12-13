@@ -136,7 +136,10 @@ fn invert_homography([a, b, c, d, e, f0, g, h]: [f64; 8]) -> Option<[f64; 9]> {
     if !inverse_determinant.is_finite() {
         return None;
     }
-    Some(cofactors.map(|v| v * inverse_determinant))
+    let inverse = cofactors.map(|v| v * inverse_determinant);
+    // A finite determinant and a finite reciprocal do not bound each product:
+    // cancellation can leave a tiny determinant next to a huge cofactor.
+    inverse.iter().all(|v| v.is_finite()).then_some(inverse)
 }
 
 /// Whether `quad` cannot be rectified: a non-finite coordinate (`NaN.max(2.0)` would
@@ -451,6 +454,18 @@ mod tests {
         assert_eq!(
             invert_homography([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]),
             Some([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])
+        );
+    }
+
+    #[test]
+    fn invert_homography_never_returns_non_finite_entries() {
+        // Cancellation makes the determinant tiny while a cofactor stays huge:
+        // det = a*e - b*d ~ 2e-16 with cof0 = e = 1e308, so e / det overflows.
+        let coefficients = [1e-308, 1.0, 0.0, 1.0 - 1e-16, 1e308, 0.0, 0.0, 0.0];
+        let result = invert_homography(coefficients);
+        assert!(
+            result.is_none_or(|m| m.iter().all(|v| v.is_finite())),
+            "{coefficients:?} -> {result:?}"
         );
     }
 
