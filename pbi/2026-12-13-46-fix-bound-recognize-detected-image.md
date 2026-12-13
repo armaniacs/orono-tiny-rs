@@ -29,11 +29,11 @@ Scenario: 行リストが空なら画像サイズに関係なく空を返す
 ```
 
 ## 受け入れ基準
-- [ ] `check_input_size` が `image.to_rgb8()` より前に実行される
-- [ ] 上限値は `detect` と同一の定数（65535 px / 2^27 pixels）
-- [ ] 境界値（ちょうど上限、+1）のテストがある
-- [ ] `InputTooLarge` と `BudgetExceeded` のどちらが先に返るかが rustdoc に書かれている
-- [ ] 0x0 画像の既存挙動が変わらない
+- [x] `check_input_size` が `image.to_rgb8()` より前に実行される
+- [x] 上限値は `detect` と同一の定数（65535 px / 2^27 pixels）
+- [x] 境界値（ちょうど上限、+1）のテストがある
+- [x] `InputTooLarge` と `BudgetExceeded` のどちらが先に返るかが rustdoc に書かれている
+- [x] 0x0 画像の既存挙動が変わらない（空テキスト行を返すテストを追加）
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -80,8 +80,8 @@ grep -n "check_input_size\|to_rgb8" src/detect/mod.rs src/recognize/mod.rs
 - `InputTooLarge` は `BudgetExceeded` より前に返る（画像全体の変換が先）。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み
