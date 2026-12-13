@@ -6,26 +6,13 @@
 
 | 順序 | ID / ファイル | 概要 | 種別 | 依存 | RICE 優先度 | SP | PR | 状態 |
 |---|---|---|---|---|---|---|---|---|
-| 16 | [2026-12-13-16-feat-line-level-parallelism.md](2026-12-13-16-feat-line-level-parallelism.md) | 行単位並列化（認識＋検出前後処理、`std::thread::scope`、公開API不変） | feat | なし | High（最大の高速化余地） | 8 | #20 | DONE (レビュー待ち) |
-| 17 | [2026-12-13-17-feat-recognizer-frame-bucketing.md](2026-12-13-17-feat-recognizer-frame-bucketing.md) | 認識器フレームバケット統合（推論呼び出し削減、公開API不変） | feat | なし | Medium | 3 | #21 | DONE (レビュー待ち) |
-| 18 | [2026-12-13-18-feat-eliminate-hot-loop-copies.md](2026-12-13-18-feat-eliminate-hot-loop-copies.md) | ホットループのコピー排除（ピークメモリ削減、公開API不変） | feat | なし | Medium（hygiene） | 3 | #22 | DONE (レビュー待ち) |
-| 19 | [2026-12-13-19-feat-ctc-decode-pruning.md](2026-12-13-19-feat-ctc-decode-pruning.md) | CTCデコード高速化（等価性保証つき、公開API不変） | feat | なし | Low（効果検証後に判断） | 3 | #23 | DONE (レビュー待ち) |
-| 20 | [2026-12-13-20-fix-panic-free-batch-packing.md](2026-12-13-20-fix-panic-free-batch-packing.md) | バッチ詰め直しのパニックフリー化（不変条件破壊を `OronoError` で返す） | fix | なし | Medium | 1 | - | DONE (レビュー待ち) |
-| 21 | [2026-12-13-21-fix-measure-and-document-inflight-memory.md](2026-12-13-21-fix-measure-and-document-inflight-memory.md) | 認識器ピークメモリの実測と推定式の文書化（コード変更なし） | fix | なし | High | 1 | - | DONE (レビュー待ち) |
-| 22 | [2026-12-13-22-fix-bound-recognizer-inflight-memory.md](2026-12-13-22-fix-bound-recognizer-inflight-memory.md) | 認識器の同時実行バッチ数を上限化（ピークメモリの予算制御） | fix | 21 | High | 2 | - | DONE (レビュー待ち) |
-| 23 | [2026-12-13-23-fix-ctc-equivalence-test-rigor.md](2026-12-13-23-fix-ctc-equivalence-test-rigor.md) | CTC 等価テストの裏付け強化（許容差の根拠と NaN 行の固定） | fix | なし | Medium | 2 | - | DONE (レビュー待ち) |
-| 24 | [2026-12-13-24-fix-tract-tensor-conversion-test.md](2026-12-13-24-fix-tract-tensor-conversion-test.md) | tract テンソル変換テストの実効性向上（異常系と前提の明示） | fix | なし | Medium | 1 | - | DONE (レビュー待ち) |
-| 25 | [2026-12-13-25-feat-real-model-bucket-parity.md](2026-12-13-25-feat-real-model-bucket-parity.md) | バケット化の実モデル等価性テスト（バケット有無の行単位比較） | feat | なし | High | 5 | - | DONE (レビュー待ち) |
-| 26 | [2026-12-13-26-feat-parallelism-invariance-test.md](2026-12-13-26-feat-parallelism-invariance-test.md) | 並列度・バッチ構成に対する認識結果の不変性テスト | feat | なし | Medium | 2 | - | DONE (レビュー待ち) |
-| 27 | [2026-12-13-27-fix-remove-unreachable-contiguity-branches.md](2026-12-13-27-fix-remove-unreachable-contiguity-branches.md) | 到達不能な「not contiguous」エラー分岐の削除 | fix | なし | Low | 1 | - | DONE (レビュー待ち) |
-| 28 | [2026-12-13-28-fix-sync-design-doc-and-config.md](2026-12-13-28-fix-sync-design-doc-and-config.md) | 設計書・`max_batch_size` 説明と実装の整合 | fix | 21, 22 | Medium | 2 | - | DONE (レビュー待ち) |
-| 29 | [2026-12-13-29-backlog-reduce-wasted-bucket-padding.md](2026-12-13-29-backlog-reduce-wasted-bucket-padding.md) | 分割チャンクでの無駄なバケットパディング削減 | backlog | 25 | Low | 2 | - | DONE (レビュー待ち) |
-| 30 | [2026-12-13-30-backlog-letterbox-thread-spawn-overhead.md](2026-12-13-30-backlog-letterbox-thread-spawn-overhead.md) | letterbox 前処理のスレッド生成回数削減 | backlog | なし | Low | 2 | - | DONE (レビュー待ち) |
 | 31 | [2026-12-13-31-fix-nonfinite-logits-policy.md](2026-12-13-31-fix-nonfinite-logits-policy.md) | 非有限 logits（NaN/Infinity）の方針決定と文字欠落の解消 | fix | 23 | Medium | 2 | - | READY (方針決定待ち) |
+
+> PBI-16〜30 は実装・レビュー完了に伴い `pbi/archive/` へ移動しました。
 
 ## コードレビュー指摘のトレーサビリティ（2026-12-13）
 
-`f7dab0c..HEAD`（PR #20〜#23）のコードレビューで挙げた指摘と対応 PBI の対応表です。全 13 件が PBI 化済みです。
+`f7dab0c..HEAD`（PR #20〜#23）のコードレビューで挙げた指摘と対応 PBI の対応表です。全 13 件が PBI 化され、NaN の残課題（PBI-31）を除き対応済みです。
 
 | 指摘 ID | 内容 | 対応 PBI |
 |---|---|---|
@@ -62,6 +49,21 @@
 | 13 | [2026-12-12-13-fix-recognize-steps-min-comment.md](archive/2026-12-12-13-fix-recognize-steps-min-comment.md) | recognize `steps.min(*frames)` の意図をコメントで明記 | fix | なし | Low | 1 | #14 | ARCHIVED |
 | 14 | [2026-12-12-14-fix-letterbox-oversize-comment.md](archive/2026-12-12-14-fix-letterbox-oversize-comment.md) | letterbox 入力 oversize 時の白パディング挙動をコメントで明記 | fix | なし | Low | 1 | #15 | ARCHIVED |
 | 15 | [2026-12-12-15-fix-eval-bench-temporary-comment.md](archive/2026-12-12-15-fix-eval-bench-temporary-comment.md) | eval_bench `join_lines_for_eval` を評価ハーネス専用・暫定実装と明記 | fix | なし | Low | 1 | #16 | ARCHIVED |
+| 16 | [2026-12-13-16-feat-line-level-parallelism.md](archive/2026-12-13-16-feat-line-level-parallelism.md) | 行単位並列化（認識＋検出前後処理、`std::thread::scope`、公開API不変） | feat | なし | High（最大の高速化余地） | 8 | #20 | ARCHIVED |
+| 17 | [2026-12-13-17-feat-recognizer-frame-bucketing.md](archive/2026-12-13-17-feat-recognizer-frame-bucketing.md) | 認識器フレームバケット統合（推論呼び出し削減、公開API不変） | feat | なし | Medium | 3 | #21 | ARCHIVED |
+| 18 | [2026-12-13-18-feat-eliminate-hot-loop-copies.md](archive/2026-12-13-18-feat-eliminate-hot-loop-copies.md) | ホットループのコピー排除（ピークメモリ削減、公開API不変） | feat | なし | Medium（hygiene） | 3 | #22 | ARCHIVED |
+| 19 | [2026-12-13-19-feat-ctc-decode-pruning.md](archive/2026-12-13-19-feat-ctc-decode-pruning.md) | CTCデコード高速化（等価性保証つき、公開API不変） | feat | なし | Low（効果検証後に判断） | 3 | #23 | ARCHIVED |
+| 20 | [2026-12-13-20-fix-panic-free-batch-packing.md](archive/2026-12-13-20-fix-panic-free-batch-packing.md) | バッチ詰め直しのパニックフリー化（不変条件破壊を `OronoError` で返す） | fix | なし | Medium | 1 | #25 | ARCHIVED |
+| 21 | [2026-12-13-21-fix-measure-and-document-inflight-memory.md](archive/2026-12-13-21-fix-measure-and-document-inflight-memory.md) | 認識器ピークメモリの実測と推定式の文書化（コード変更なし） | fix | なし | High | 1 | #24 | ARCHIVED |
+| 22 | [2026-12-13-22-fix-bound-recognizer-inflight-memory.md](archive/2026-12-13-22-fix-bound-recognizer-inflight-memory.md) | 認識器の同時実行バッチ数を上限化（ピークメモリの予算制御） | fix | 21 | High | 2 | #26 | ARCHIVED |
+| 23 | [2026-12-13-23-fix-ctc-equivalence-test-rigor.md](archive/2026-12-13-23-fix-ctc-equivalence-test-rigor.md) | CTC 等価テストの裏付け強化（許容差の根拠と NaN 行の固定） | fix | なし | Medium | 2 | #24 | ARCHIVED |
+| 24 | [2026-12-13-24-fix-tract-tensor-conversion-test.md](archive/2026-12-13-24-fix-tract-tensor-conversion-test.md) | tract テンソル変換テストの実効性向上（異常系と前提の明示） | fix | なし | Medium | 1 | #24 | ARCHIVED |
+| 25 | [2026-12-13-25-feat-real-model-bucket-parity.md](archive/2026-12-13-25-feat-real-model-bucket-parity.md) | バケット化の実モデル等価性テスト（バケット有無の行単位比較） | feat | なし | High | 5 | #24 | ARCHIVED |
+| 26 | [2026-12-13-26-feat-parallelism-invariance-test.md](archive/2026-12-13-26-feat-parallelism-invariance-test.md) | 並列度・バッチ構成に対する認識結果の不変性テスト | feat | なし | Medium | 2 | #28 | ARCHIVED |
+| 27 | [2026-12-13-27-fix-remove-unreachable-contiguity-branches.md](archive/2026-12-13-27-fix-remove-unreachable-contiguity-branches.md) | 到達不能な「not contiguous」エラー分岐の削除 | fix | なし | Low | 1 | #29 | ARCHIVED |
+| 28 | [2026-12-13-28-fix-sync-design-doc-and-config.md](archive/2026-12-13-28-fix-sync-design-doc-and-config.md) | 設計書・`max_batch_size` 説明と実装の整合 | fix | 21, 22 | Medium | 2 | #27 | ARCHIVED |
+| 29 | [2026-12-13-29-backlog-reduce-wasted-bucket-padding.md](archive/2026-12-13-29-backlog-reduce-wasted-bucket-padding.md) | 分割チャンクでの無駄なバケットパディング削減 | backlog | 25 | Low | 2 | #30 | ARCHIVED |
+| 30 | [2026-12-13-30-backlog-letterbox-thread-spawn-overhead.md](archive/2026-12-13-30-backlog-letterbox-thread-spawn-overhead.md) | letterbox 前処理のスレッド生成回数削減 | backlog | なし | Low | 2 | #24 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 

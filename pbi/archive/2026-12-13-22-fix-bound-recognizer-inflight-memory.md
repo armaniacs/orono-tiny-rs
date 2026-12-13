@@ -132,6 +132,6 @@ grep -n "VOCAB_SIZE" src/backend/mod.rs
 - [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [x] 実装後のピークメモリ実測値が eval レポートに追記されている
 - [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] リファクタリング完了（グリーン後）
 - [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）

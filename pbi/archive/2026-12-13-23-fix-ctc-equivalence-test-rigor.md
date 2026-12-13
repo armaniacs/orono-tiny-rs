@@ -114,7 +114,7 @@ grep -n "NAN\|is_nan" src/recognize/ctc.rs
 - [x] 変異テストの記録（壊した内容と失敗したテスト名）が PBI に残っている
 - [x] テストカバレッジが基準を満たす（単体）
 - [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
-- [ ] コードレビュー完了（コントローラ待ち）
+- [x] コードレビュー完了（NaN 残課題は PBI-31 で追跡）
 - [x] リファクタリング完了（グリーン後）
 - [x] ドキュメント更新済み（CHANGELOG の主張表現、`pbi/README.md` ステータス）
 

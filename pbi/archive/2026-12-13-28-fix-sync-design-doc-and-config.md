@@ -122,5 +122,5 @@ sed -n '9,18p' src/config.rs
 
 - [x] 全BDDシナリオがドキュメント上で満たされている（照合結果を PR に記載）
 - [x] `cargo doc --no-deps` / `cargo test --doc` が通る
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）

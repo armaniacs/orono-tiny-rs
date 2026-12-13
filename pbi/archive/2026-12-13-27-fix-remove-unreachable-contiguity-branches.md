@@ -119,6 +119,6 @@ grep -n "tract" Cargo.lock | head
 - [x] 全BDDシナリオが自動テストとして実装されパスする
 - [x] 到達不能分岐が削除され、根拠コメントが残っている
 - [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] リファクタリング完了（グリーン後）
 - [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）
