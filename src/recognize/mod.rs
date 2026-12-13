@@ -26,6 +26,35 @@ fn frame_bucket(frames: usize) -> usize {
     }
 }
 
+/// Internal grouping strategy for recognizer batches.
+///
+/// Production always uses [`Grouping::Bucket`]. [`Grouping::Exact`] keeps every
+/// line at its true frame count and exists only so tests can compare bucketed
+/// and exact inference on the same input; it is not part of the public API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Grouping {
+    /// Round each line up to [`FRAME_BUCKET_SIZE`] frames so nearby lengths batch.
+    Bucket,
+    /// Keep each line's rectified frame count unchanged.
+    ///
+    /// Only constructed from `#[cfg(test)]` parity tests.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Exact,
+}
+
+impl Grouping {
+    /// Recognizer tensor width in frames for one rectified crop.
+    ///
+    /// This is the only place the strategies differ: padding always targets the
+    /// group key, so `Exact` never pads past the crop's own frame count.
+    fn frames(self, frames: usize) -> usize {
+        match self {
+            Self::Bucket => frame_bucket(frames),
+            Self::Exact => frames,
+        }
+    }
+}
+
 /// Appends one rectified crop to a batch buffer, padding the long axis with
 /// white (`0.0`) up to `bucket_frames`.
 fn append_padded_crop(
@@ -66,6 +95,21 @@ pub(crate) fn recognize_lines(
     lines: &[DetectedLine],
     config: &OronoConfig,
 ) -> Result<Vec<TextLine>, OronoError> {
+    recognize_lines_with(backend, vocab, image, lines, config, Grouping::Bucket)
+}
+
+/// Implementation of [`recognize_lines`] with an explicit grouping strategy.
+///
+/// `grouping` only changes the batching key (and therefore the padded tensor
+/// width); rectification, decoding and the returned line order are identical.
+pub(crate) fn recognize_lines_with(
+    backend: &mut dyn InferenceBackend,
+    vocab: &Vocab,
+    image: &DynamicImage,
+    lines: &[DetectedLine],
+    config: &OronoConfig,
+    grouping: Grouping,
+) -> Result<Vec<TextLine>, OronoError> {
     if lines.is_empty() {
         return Ok(Vec::new());
     }
@@ -89,7 +133,7 @@ pub(crate) fn recognize_lines(
     let mut groups: Vec<((Orientation, usize), Vec<usize>, bool)> = Vec::new();
     for (index, (line, crop)) in lines.iter().zip(&crops).enumerate() {
         if let Some(c) = crop {
-            let key = (line.orientation, frame_bucket(c.frames));
+            let key = (line.orientation, grouping.frames(c.frames));
             match groups.iter_mut().find(|(k, _, _)| *k == key) {
                 Some((_, members, mixed_frames)) => {
                     if let Some(&first) = members.first() {
@@ -636,5 +680,234 @@ mod tests {
             .recognize_detected(&page(), &[horizontal(150.0)])
             .unwrap_err();
         assert!(matches!(err, OronoError::Inference(_)));
+    }
+
+    #[test]
+    fn grouping_changes_only_the_frame_key_and_padding_target() {
+        for frames in [0, 1, 8, 9, 16, 17, 25, 26, 32] {
+            assert_eq!(Grouping::Bucket.frames(frames), frame_bucket(frames));
+            assert_eq!(Grouping::Exact.frames(frames), frames);
+        }
+
+        // Padding targets the group key, so Exact never pads past the crop.
+        let crop = rectify::RectifiedLine {
+            frames: 25,
+            data: vec![1.0; 25 * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE],
+        };
+        for orientation in [Orientation::Vertical, Orientation::Horizontal] {
+            let mut packed = Vec::new();
+            append_padded_crop(
+                &mut packed,
+                &crop,
+                orientation,
+                Grouping::Exact.frames(crop.frames),
+            );
+            assert_eq!(packed.len(), crop.data.len(), "{orientation:?}");
+            assert_eq!(packed, crop.data, "{orientation:?}");
+        }
+    }
+
+    #[test]
+    fn exact_grouping_keeps_each_lines_true_frame_count() {
+        let vocab = test_vocab();
+        let image = page();
+        let config = OronoConfig::default();
+        // These widths rectify to 25, 26, and 27 frames.
+        let lines = [
+            horizontal_width(100.0, 121.0),
+            horizontal_width(150.0, 126.0),
+            horizontal_width(200.0, 135.0),
+        ];
+
+        let mut bucket_backend = RecordingBackend {
+            parallelism: 4,
+            ..RecordingBackend::default()
+        };
+        let bucket_calls = bucket_backend.calls.clone();
+        recognize_lines_with(
+            &mut bucket_backend,
+            &vocab,
+            &image,
+            &lines,
+            &config,
+            Grouping::Bucket,
+        )
+        .unwrap();
+        let bucket_calls = bucket_calls.lock().unwrap().clone();
+        assert_eq!(bucket_calls.len(), 1);
+        assert_eq!(bucket_calls[0].1, 3, "bucket groups all three lines");
+        assert_eq!(bucket_calls[0].2, 32, "bucket rounds up to 32 frames");
+
+        let mut exact_backend = RecordingBackend {
+            parallelism: 4,
+            ..RecordingBackend::default()
+        };
+        let exact_calls = exact_backend.calls.clone();
+        recognize_lines_with(
+            &mut exact_backend,
+            &vocab,
+            &image,
+            &lines,
+            &config,
+            Grouping::Exact,
+        )
+        .unwrap();
+        let exact_calls = exact_calls.lock().unwrap().clone();
+        assert_eq!(
+            exact_calls
+                .iter()
+                .map(|call| (call.0, call.1, call.2))
+                .collect::<Vec<_>>(),
+            vec![
+                (Orientation::Horizontal, 1, 25),
+                (Orientation::Horizontal, 1, 26),
+                (Orientation::Horizontal, 1, 27),
+            ]
+        );
+    }
+
+    #[test]
+    fn exact_grouping_matches_recognizing_each_line_alone() {
+        let vocab = test_vocab();
+        let image = page();
+        let config = OronoConfig::default();
+        let lines = [
+            horizontal_width(100.0, 121.0),
+            horizontal_width(150.0, 126.0),
+            horizontal_width(200.0, 135.0),
+        ];
+        let mut backend = RecordingBackend {
+            mark_each_step: true,
+            ..RecordingBackend::default()
+        };
+
+        let exact = recognize_lines_with(
+            &mut backend,
+            &vocab,
+            &image,
+            &lines,
+            &config,
+            Grouping::Exact,
+        )
+        .unwrap();
+        assert_eq!(exact.len(), lines.len());
+        for (index, line) in lines.iter().enumerate() {
+            let alone = recognize_lines(
+                &mut backend,
+                &vocab,
+                &image,
+                std::slice::from_ref(line),
+                &config,
+            )
+            .unwrap();
+            assert_eq!(exact[index].text, alone[0].text, "line {index}");
+            assert_eq!(exact[index].orientation, alone[0].orientation);
+            assert!(
+                (exact[index].recognition_confidence - alone[0].recognition_confidence).abs()
+                    <= 1e-6,
+                "line {index}: {} vs {}",
+                exact[index].recognition_confidence,
+                alone[0].recognition_confidence
+            );
+        }
+    }
+
+    /// Real-model bucket/exact parity check (ignored by default).
+    ///
+    /// Needs the official ONNX models in `ORONO_MODELS_DIR` (default
+    /// `./orono-tiny-models`) and a rendered page in `ORONO_E2E_PAGE` (default
+    /// `/tmp/orono-e2e/page.png`; any page from
+    /// `scripts/generate_synthetic_eval.py`, e.g.
+    /// `eval-local/synthetic/mixed/page_01.png`, works). Run with:
+    ///
+    /// ```sh
+    /// ORONO_E2E_PAGE=eval-local/synthetic/mixed/page_01.png \
+    ///   cargo test --release --lib -- --ignored --nocapture real_model_bucket
+    /// ```
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR and a fixture page"]
+    fn real_model_bucket_and_exact_grouping_agree_line_by_line() {
+        // Bucket padding changes the input width, which changes the model's
+        // effective boundary context and `tract`'s shape-specific kernels, so
+        // per-frame softmax probabilities are not bit-stable between modes.
+        // Text equality is the strict check; this bound only catches gross drift.
+        const CONFIDENCE_TOLERANCE: f32 = 5e-2;
+
+        let models = std::env::var("ORONO_MODELS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from("orono-tiny-models"));
+        assert!(
+            models.exists(),
+            "models dir not found: {}",
+            models.display()
+        );
+        let page = std::env::var("ORONO_E2E_PAGE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from("/tmp/orono-e2e/page.png"));
+        if !page.exists() {
+            eprintln!("skipping: fixture page not found (set ORONO_E2E_PAGE)");
+            return;
+        }
+
+        let mut ocr =
+            OronoOcr::from_dir(&models, OronoConfig::default()).expect("engine must load");
+        ocr.warmup().expect("warmup must succeed");
+        let image = image::open(&page).expect("fixture page must decode");
+        let detected = ocr.detect(&image).expect("detection must succeed");
+        assert!(
+            !detected.is_empty(),
+            "fixture page must yield detected lines"
+        );
+        let vocab = ocr.vocab.clone().expect("engine must load a vocabulary");
+
+        let bucket = recognize_lines_with(
+            ocr.backend.as_mut(),
+            &vocab,
+            &image,
+            &detected,
+            &ocr.config,
+            Grouping::Bucket,
+        )
+        .expect("bucket recognition must succeed");
+        let exact = recognize_lines_with(
+            ocr.backend.as_mut(),
+            &vocab,
+            &image,
+            &detected,
+            &ocr.config,
+            Grouping::Exact,
+        )
+        .expect("exact recognition must succeed");
+
+        assert_eq!(bucket.len(), exact.len(), "line count");
+        let mut worst = (0usize, 0.0f32, 0.0f32, 0.0f32);
+        for (index, (b, e)) in bucket.iter().zip(&exact).enumerate() {
+            let diff = (b.recognition_confidence - e.recognition_confidence).abs();
+            if diff > worst.1 {
+                worst = (
+                    index,
+                    diff,
+                    b.recognition_confidence,
+                    e.recognition_confidence,
+                );
+            }
+            assert_eq!(b.orientation, e.orientation, "line {index} orientation");
+            assert_eq!(b.text, e.text, "line {index} text");
+            assert!(
+                diff <= CONFIDENCE_TOLERANCE,
+                "line {index} confidence diff {diff} exceeds {CONFIDENCE_TOLERANCE} ({} vs {})",
+                b.recognition_confidence,
+                e.recognition_confidence
+            );
+        }
+        println!(
+            "{} lines on {}: bucket/exact text agree, worst confidence diff {:e} at line {} ({} vs {})",
+            bucket.len(),
+            page.display(),
+            worst.1,
+            worst.0,
+            worst.2,
+            worst.3
+        );
     }
 }

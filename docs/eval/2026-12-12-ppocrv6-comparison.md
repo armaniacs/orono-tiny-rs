@@ -214,6 +214,8 @@ cargo run --release --example eval_bench -- \
 
 - 条件: Apple M1、`--release`、`--warmup 1 --runs 3`。CER は全 10 頁で完全一致。速度はシステム負荷の変動を含む参考値である。
 - 自動テスト: フレーム→バケット境界（0・1・8・9・16・17・25）、縦横両方向の padding 内容、近い行長の 1 バッチ化、`max_batch_size=1`、元フレーム prefix を超える文字が出力されないこと、並列結果順序。`cargo test` 97 passed。
+- 行単位一致（2026-12-13 追記・PBI-25）: 実モデルで同一頁をバケットあり／正確フレーム長（`Grouping::Exact`）の 2 モードで認識し、行数・行順・書字方向・各行テキストを比較した。合成 10 頁・計 92 行で **テキスト不一致 0 行**。confidence は最大 `3.84e-2` の差が出た（例: `0.8952` vs `0.9337`）。入力幅が変わると境界の文脈と `tract` の形状別カーネル選択が変わるため、確率値の完全一致は原理的に得られない。テストはテキスト完全一致を等価性の主判定とし、confidence は総崩れ検出用に差 `5e-2` を上限として表明する。
+- 行単位一致テストの実行方法: `ORONO_E2E_PAGE=eval-local/synthetic/mixed/page_01.png cargo test --release --lib -- --ignored --nocapture real_model_bucket`（公式 ONNX を `ORONO_MODELS_DIR`、既定 `./orono-tiny-models` に配置）。
 
 ---
 
