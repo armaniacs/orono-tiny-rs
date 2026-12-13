@@ -723,7 +723,8 @@ mod tests {
     #[test]
     fn plan_cache_capacity_covers_a_mixed_orientation_page() {
         // Measured on synthetic 31-line pages (docs/adr/0002): both orientations
-        // together need 32 distinct plans, and FIFO thrashes above capacity.
+        // together need 32 distinct plans. LRU still misses every revisit beyond
+        // capacity, so the capacity (not the policy) has to cover the working set.
         const { assert!(MAX_PLAN_CACHE_ENTRIES >= 32) };
     }
 
