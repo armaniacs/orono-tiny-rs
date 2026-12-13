@@ -22,10 +22,10 @@ Scenario: 正常な出力は従来どおり
 ```
 
 ## 受け入れ基準
-- [ ] `members.len() * steps * VOCAB_SIZE` が checked 演算
-- [ ] overflow 時は `UnexpectedOutputShape { expected, actual }`
-- [ ] fake backend が巨大 steps を「確保せずに」返せる形になっている
-- [ ] release でも同じテストが通る
+- [x] `members.len() * steps * VOCAB_SIZE` が checked 演算
+- [x] overflow 時は `UnexpectedOutputShape { expected, actual }`
+- [x] fake backend が巨大 steps を「確保せずに」返せる形になっている（`huge_steps`）
+- [x] release でも同じテストが通る（`cargo test --release --lib ...`: 1 passed）
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -76,8 +76,8 @@ let expected = members
 - `steps == 0` の既存チェックが先にあるので、0 はそちらで返る。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み
