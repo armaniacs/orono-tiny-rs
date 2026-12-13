@@ -55,15 +55,43 @@ impl Grouping {
     }
 }
 
+/// Validates the flat buffer length a rectified crop must have.
+///
+/// `rectify_line` always produces `frames * 16 * 64` values, but this function
+/// is the boundary where a future invariant break must become an
+/// [`OronoError`] instead of a slice panic.
+fn validate_crop_len(crop: &rectify::RectifiedLine) -> Result<(), OronoError> {
+    let expected = crop.frames * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE;
+    if crop.data.len() == expected {
+        Ok(())
+    } else {
+        Err(OronoError::Inference(format!(
+            "rectified crop length mismatch: expected {expected} values for {} frames, got {}",
+            crop.frames,
+            crop.data.len()
+        )))
+    }
+}
+
 /// Appends one rectified crop to a batch buffer, padding the long axis with
 /// white (`0.0`) up to `bucket_frames`.
+///
+/// Returns [`OronoError::Inference`] if the crop buffer does not match its
+/// declared frame count; no partial tensor is appended in that case.
 fn append_padded_crop(
     packed: &mut Vec<f32>,
     crop: &rectify::RectifiedLine,
     orientation: Orientation,
     bucket_frames: usize,
-) {
-    let target_frames = bucket_frames.max(crop.frames);
+) -> Result<(), OronoError> {
+    validate_crop_len(crop)?;
+    if bucket_frames < crop.frames {
+        return Err(OronoError::Inference(format!(
+            "bucket frames {bucket_frames} cannot hold a crop with {} frames",
+            crop.frames
+        )));
+    }
+    let target_frames = bucket_frames;
     match orientation {
         Orientation::Vertical => {
             packed.extend_from_slice(&crop.data);
@@ -82,6 +110,7 @@ fn append_padded_crop(
             }
         }
     }
+    Ok(())
 }
 
 /// Recognizes `lines` and returns one [`TextLine`] per input line, in input order.
@@ -172,17 +201,17 @@ pub(crate) fn recognize_lines_with(
                 let mut packed = Vec::with_capacity(members.len() * per_item);
                 for &index in members {
                     if let Some(crop) = &crops[index] {
-                        append_padded_crop(&mut packed, crop, *orientation, *frames);
+                        append_padded_crop(&mut packed, crop, *orientation, *frames)?;
                     }
                 }
-                RecognizerBatch {
+                Ok(RecognizerBatch {
                     orientation: *orientation,
                     batch: members.len(),
                     frames: *frames,
                     input: packed,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, OronoError>>()?;
         let outputs = backend.run_recognizer_batches(requests);
         if outputs.len() != jobs.len() {
             return Err(OronoError::Inference(format!(
@@ -485,6 +514,43 @@ mod tests {
     }
 
     #[test]
+    fn inconsistent_crop_length_is_an_error_not_a_panic() {
+        let expected = 2 * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE;
+        for len in [expected - 1, expected + 1] {
+            let crop = rectify::RectifiedLine {
+                frames: 2,
+                data: vec![1.0; len],
+            };
+            for orientation in [Orientation::Vertical, Orientation::Horizontal] {
+                let mut packed = Vec::new();
+                let err = append_padded_crop(&mut packed, &crop, orientation, 2)
+                    .expect_err("length mismatch must be rejected");
+                assert!(
+                    matches!(err, OronoError::Inference(_)),
+                    "{orientation:?}: {err:?}"
+                );
+                assert!(
+                    packed.is_empty(),
+                    "{orientation:?}: a partial tensor must not escape"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bucket_narrower_than_crop_is_rejected() {
+        let crop = rectify::RectifiedLine {
+            frames: 40,
+            data: vec![0.0; 40 * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE],
+        };
+        let mut packed = Vec::new();
+        let err = append_padded_crop(&mut packed, &crop, Orientation::Horizontal, 32)
+            .expect_err("a bucket narrower than the crop must be rejected");
+        assert!(matches!(err, OronoError::Inference(_)), "{err:?}");
+        assert!(packed.is_empty());
+    }
+
+    #[test]
     fn bucket_padding_appends_white_along_each_orientations_long_axis() {
         let crop = rectify::RectifiedLine {
             frames: 2,
@@ -494,7 +560,7 @@ mod tests {
         };
 
         let mut vertical = Vec::new();
-        append_padded_crop(&mut vertical, &crop, Orientation::Vertical, 4);
+        append_padded_crop(&mut vertical, &crop, Orientation::Vertical, 4).unwrap();
         assert_eq!(
             vertical.len(),
             4 * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE
@@ -505,7 +571,7 @@ mod tests {
             .all(|value| *value == 0.0));
 
         let mut horizontal = Vec::new();
-        append_padded_crop(&mut horizontal, &crop, Orientation::Horizontal, 4);
+        append_padded_crop(&mut horizontal, &crop, Orientation::Horizontal, 4).unwrap();
         assert_eq!(
             horizontal.len(),
             4 * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE
@@ -701,7 +767,8 @@ mod tests {
                 &crop,
                 orientation,
                 Grouping::Exact.frames(crop.frames),
-            );
+            )
+            .unwrap();
             assert_eq!(packed.len(), crop.data.len(), "{orientation:?}");
             assert_eq!(packed, crop.data, "{orientation:?}");
         }
