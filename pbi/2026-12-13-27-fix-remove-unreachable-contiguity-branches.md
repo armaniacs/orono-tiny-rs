@@ -26,7 +26,7 @@ Scenario: 出力フラット化の結果が現行と一致する
 Scenario: 到達不能なエラー経路が消えている
   Given リポジトリのソースがある
   When  "not contiguous" を検索する
-  Then  該当するエラー生成が存在しない（または debug_assert へ置換されている）
+  Then  "not contiguous" というエラー生成が存在しない（契約違反は汎用 `OronoError` で返し、panic しない）
 
 Scenario: tract を更新したときの前提がコメントで分かる
   Given 実装者が as_slice の前提を確認する
@@ -36,7 +36,7 @@ Scenario: tract を更新したときの前提がコメントで分かる
 
 ## 受け入れ基準
 
-- [x] 到達不能な「not contiguous」分岐を削除し、`view.as_slice()` を直接使う（`debug_assert!(view.is_standard_layout())` を置く）
+- [x] 到達不能な「not contiguous」分岐を通常経路から外し、契約違反時は `OronoError` で返す（panic しない。`debug_assert!(view.is_standard_layout())` を置く）
 - [x] `to_plain_array_view` が C-order ビューを返す根拠（tract 0.23.11 `tract-data/src/tensor/plain_view.rs` の `to_array_view_unchecked`）をコメントに残す
 - [x] 実モデル参照テスト（`#[ignore]`）と合成 10 頁の CER が不変
 - [x] 公開 API・出力・性能に変更なし
@@ -98,16 +98,16 @@ grep -n "tract" Cargo.lock | head
 
 ### 落とし穴
 
-- `as_slice().expect(...)` に置き換えるとパニック方針（PBI-20 と同根）に反する。`debug_assert` かコメントで済ませる。
+- `as_slice().expect(...)` に置き換えるとパニック方針（PBI-20 と同根）に反する。`debug_assert` と汎用 `OronoError` のフォールバックを残す。
 - `to_plain_array_view` が `Err` を返すケース（non-plain storage / dtype 不一致）は既に `map_err` で処理済み。そこまで消さない。
 - tract のバージョンを上げる際は `plain_view.rs` の実装を再確認する（Cargo.lock で固定されている前提）。
 
 ## 実装結果（2026-12-13）
 
 - 本番コード: `src/backend/tract.rs`
-- `plain_view_slice` ヘルパを追加。`debug_assert!(view.is_standard_layout())` の後、`as_slice().expect("tract plain views are always C-order contiguous")` でフラット化する。
+- `plain_view_slice` ヘルパを追加。`debug_assert!(view.is_standard_layout())` の後、`as_slice()` が `None` の場合は汎用の `OronoError::Inference`（「C-order contract violated」）を返す。panic はしない。
 - ヘルパの doc comment に、tract 0.23.11 の `to_plain_array_view` が `ArrayViewD::from_shape_ptr`（C-order 固定ストライド）を返す根拠と、tract 更新時の再確認事項を記載。
-- 到達不能だった `koume output is not contiguous` / `recognizer output is not contiguous` の `OronoError::Inference` 分岐を削除。`to_plain_array_view` 自体の `Err`（`map_err`）は維持。
+- 到達不能だった `koume output is not contiguous` / `recognizer output is not contiguous` の分岐を削除し、汎用の契約違反エラーに置き換えた。`to_plain_array_view` 自体の `Err`（`map_err`）は維持。
 - 検証:
   - `grep -rn "not contiguous" src/` → 0 件
   - 実モデル参照テスト（`ORONO_E2E_PAGE=eval-local/synthetic/mixed/page_01.png`、mixed 頁）→ 1 passed（4.0s）

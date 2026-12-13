@@ -182,7 +182,7 @@ impl InferenceBackend for TractBackend {
             .to_plain_array_view::<f32>()
             .map_err(|err| OronoError::Inference(format!("invalid koume output: {err:?}")))?;
         validate_koume_text_logits_shape(view.shape())?;
-        Ok(plain_view_slice(&view).to_vec())
+        Ok(plain_view_slice(&view)?.to_vec())
     }
 
     fn run_recognizer(
@@ -249,10 +249,16 @@ impl InferenceBackend for TractBackend {
 /// `ArrayViewD::from_shape_ptr` (C-order fixed strides) in
 /// `tract-data/src/tensor/plain_view.rs`, so `as_slice()` is always `Some`.
 /// Re-check this assumption when upgrading tract.
-fn plain_view_slice<'a, T>(view: &'a tract_ndarray::ArrayViewD<'_, T>) -> &'a [T] {
+fn plain_view_slice<'a, T>(
+    view: &'a tract_ndarray::ArrayViewD<'_, T>,
+) -> Result<&'a [T], OronoError> {
     debug_assert!(view.is_standard_layout());
-    view.as_slice()
-        .expect("tract plain views are always C-order contiguous")
+    view.as_slice().ok_or_else(|| {
+        OronoError::Inference(
+            "tract plain view violated the C-order contract; re-check the tract upgrade notes"
+                .to_string(),
+        )
+    })
 }
 
 fn valid_recognizer_input(batch: usize, frames: usize, input_len: usize) -> bool {
@@ -421,7 +427,7 @@ fn decode_logits(
         .to_plain_array_view::<f32>()
         .map_err(|err| OronoError::Inference(format!("invalid recognizer output: {err:?}")))?;
     let steps = validate_kibinago_logits_shape(view.shape(), batch, length)?;
-    Ok((steps, plain_view_slice(&view).to_vec()))
+    Ok((steps, plain_view_slice(&view)?.to_vec()))
 }
 
 /// Collects ONNX output names in outlet order for contract validation.

@@ -123,7 +123,7 @@ grep -n "VOCAB_SIZE" src/backend/mod.rs
   - `estimated_request_bytes_counts_input_logits_and_working_set`（式の固定）
   - `production_budget_serializes_large_batches_but_keeps_small_ones_parallel`（32 行×32 フレーム→1、8 行×32 フレーム→4）
   - `inflight_budget_bounds_requests_without_changing_output`（予算 1 で 1 リクエストずつ、無制限とのテキスト・confidence ビット一致）
-- 実測（eval §10.6）: 127 行頁 p4 は 1,180,368,896 B → 596,590,592 B（約半減、p1 相当）。32 行頁は 451,149,824 B → 459,210,752 B（誤差範囲、窓は 4 のまま）。1 行頁は不変。
+- 実測（eval §10.6、各 10 頁）: 127 行頁 p4 は 1,180,368,896 B → 592,297,984 B（約半減、p1 相当）。32 行頁は 451,149,824 B → 459,210,752 B（誤差範囲、窓は 4 のまま）。1 行頁は不変。
 - 検証: `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features`。
 
 ## Definition of Done

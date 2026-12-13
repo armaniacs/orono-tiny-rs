@@ -112,6 +112,7 @@ sed -n '61,100p' src/parallel.rs
 - 3 色プレーンの正規化を連結スライス 1 本の `for_each_chunk_mut` に統合。チャンクは行境界に揃え、`global_row / size` でプレーンを、`global_row % size` で行を求める。列の評価順は現行どおり。
 - `valid` は行プレフィックスの memset 的な処理のためシリアルのまま維持し、スコープ生成は 1 頁あたり 1 回に削減。
 - 追加テスト: `build_detector_inputs_matches_golden_for_representative_shapes`（1024x512 / 1x1 / 4000x50 / 1025x2050 / 1024x1024 の `x`・`valid` を FNV-1a でビット固定）。
+- 追加テスト: `worker_count_three_crosses_plane_boundaries_without_changing_output`（workers=3 で `rows_per_chunk=342` が 1024 を割り切らずプレーン境界を跨ぐケースを、1024x512 の同一ゴールデンで固定）。
 - 検証: `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（109 passed, 7 ignored）。
 - 未実施: `examples/eval_bench` の合成 10 頁 CER・頁レイテンシ比較（実モデルと評価データが必要。参考値項目のため実装の完了判定からは分離）。
 

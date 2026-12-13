@@ -112,8 +112,8 @@ sed -n '9,18p' src/config.rs
 
 - `docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md` §2.3:
   - logits のデコード範囲を「元の行のフレーム数 prefix（`steps.min(original_frames)`）」へ修正。
-  - グルーピングを `(orientation, 8 フレームバケット)` と `min(max_batch_size, ceil(グループ行数 / 認識器並列度))` へ修正し、inflight 上限（256 MiB、係数 6）を明記。
-- 同 §3.1: `RecognizerBatch`、`recognizer_parallelism`、`run_recognizer_batches` を追記し、inflight の計算と eval §10.6 を参照。
+  - グルーピングを `(orientation, 8 フレームバケット)` と `min(max_batch_size, ceil(グループ行数 / 認識器並列度))` へ修正し、mixed グループで行数が並列度以下の場合は分割しない例外を明記。inflight 上限（256 MiB、係数 6）も追記。
+- 同 §3.1: `RecognizerBatch`、`recognizer_parallelism`、`run_recognizer_batches` を追記し、inflight の計算と eval §10.6 を参照。`inflight` は 1 未満にならないため、単一リクエストが予算を超える場合は上限できないことも明記。
 - `src/config.rs`: `max_batch_size` の rustdoc をバケット形状基準へ更新し、256 MiB の inflight 予算と係数 6 を追記。
 - `CHANGELOG.md`: PBI-22 の同時実行上限と、PBI-20 の不整合 crop エラー化を追記。
 - 照合: `grep -n "先頭 \`frames\`\|同一 \`(orientation, frames)\`"` が設計書にヒットしないこと、`cargo doc --no-deps` / `cargo test --doc` が通ることを確認。

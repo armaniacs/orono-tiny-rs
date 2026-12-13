@@ -114,6 +114,7 @@ grep -rn "bucket" tests/ src/recognize/mod.rs | head
 - `Grouping::Bucket` / `Grouping::Exact` を内部シームとして追加。公開 API・`OronoConfig` は変更なし。
 - fake backend の単体テストで、グルーピングが変えるのはフレームキーとパディング幅だけであることを固定。
 - 実モデル `#[ignore]` テストを追加。合成 10 頁・計 92 行でテキスト不一致 0 行。confidence は入力幅により最大 `3.84e-2` 差が出るため、テキスト完全一致を主判定とし `5e-2` を総崩れ検出用の上限とした（eval §7）。
+- テキストは行ごとの完全一致で比較しており、ハッシュ比較より強い判定である。confidence の `5e-2` は総崩れ検出用で、微妙な劣化は頁 CER（`eval_bench`）と組み合わせて確認する。
 - 検証: `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（109 passed, 7 ignored）。
 
 ## Definition of Done

@@ -38,7 +38,7 @@ Scenario: 文字列は exp の精度に依存しない
 ## 受け入れ基準
 
 - [ ] 許容差を `4.0 * f32::EPSILON` 相当（confidence のスケールを考慮した式）へ変更し、根拠コメントを更新する
-- [ ] NaN 行（行頭 NaN / 途中 NaN / 全 NaN）のテストを追加し、期待挙動（現状は「行頭 NaN で文字が落ちる」）を明文化する。バグと判断する場合は本 PBI では固定のみ行い、修正は別 PBI として起票する
+- [x] NaN 行（行頭 NaN / 途中 NaN / 全 NaN）のテストを追加し、期待挙動（現状は「行頭 NaN で文字が落ちる」）を明文化する。バグと判断する場合は本 PBI では固定のみ行い、修正は別 PBI として起票する（PBI-31）
 - [ ] `max_softmax_probability` の doc comment を「等価テストが差を bound する」から、実際の許容差と根拠に合わせた表現へ更新する
 - [ ] CHANGELOG の「decoded text is unchanged」を「文字列は構造的に不変（exp は confidence のみに影響）」と明確化する
 - [ ] 変異テストの記録（壊した内容と、失敗したテスト名）を PBI に残す
@@ -160,6 +160,6 @@ grep -n "NAN\|is_nan" src/recognize/ctc.rs
 
 ### 残課題・懸念
 
-- **NaN logits の扱いは未決定**: 行頭 NaN の文字欠落と、NaN を含む発話フレームの confidence 0.0（分母の希釈つき）は現状固定しただけ。`OronoError` での拒否か `-inf` への正規化かを決める別 PBI の起票を推奨（本並行タスクでは PBI ファイル新規作成が禁止のため、コントローラ側で起票が必要）。
+- **NaN logits の扱いは未決定**: 行頭 NaN の文字欠落と、NaN を含む発話フレームの confidence 0.0（分母の希釈つき）は現状固定しただけ。`OronoError` での拒否か `-inf` への正規化か、現状維持かを決める PBI-31 を起票した（`pbi/2026-12-13-31-fix-nonfinite-logits-policy.md`）。
 - `pbi/README.md` のステータス更新はコントローラ担当のため未実施。
 
