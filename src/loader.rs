@@ -1,11 +1,12 @@
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::Path;
 
 use crate::error::OronoError;
 use crate::manifest::{
-    verify_digest, ExpectedChecksums, DETECTOR_FILENAME, OFFICIAL_CHECKSUMS,
-    RECOGNIZER_HORIZONTAL_FILENAME, RECOGNIZER_VERTICAL_FILENAME, VOCAB_FILENAME,
+    verify_digest, ExpectedChecksums, DETECTOR_FILENAME, DETECTOR_MAX_BYTES, OFFICIAL_CHECKSUMS,
+    RECOGNIZER_HORIZONTAL_FILENAME, RECOGNIZER_MAX_BYTES, RECOGNIZER_VERTICAL_FILENAME,
+    VOCAB_FILENAME, VOCAB_MAX_BYTES,
 };
 use crate::types::ModelBytes;
 use crate::vocab::Vocab;
@@ -61,10 +62,12 @@ impl ModelBundle {
         verify_sha256: bool,
         expected: &ExpectedChecksums<'_>,
     ) -> Result<Self, OronoError> {
-        let detector_onnx = read_required_file(dir, DETECTOR_FILENAME)?;
-        let recognizer_vertical_onnx = read_required_file(dir, RECOGNIZER_VERTICAL_FILENAME)?;
-        let recognizer_horizontal_onnx = read_required_file(dir, RECOGNIZER_HORIZONTAL_FILENAME)?;
-        let vocab_json = read_required_file(dir, VOCAB_FILENAME)?;
+        let detector_onnx = read_required_file(dir, DETECTOR_FILENAME, DETECTOR_MAX_BYTES)?;
+        let recognizer_vertical_onnx =
+            read_required_file(dir, RECOGNIZER_VERTICAL_FILENAME, RECOGNIZER_MAX_BYTES)?;
+        let recognizer_horizontal_onnx =
+            read_required_file(dir, RECOGNIZER_HORIZONTAL_FILENAME, RECOGNIZER_MAX_BYTES)?;
+        let vocab_json = read_required_file(dir, VOCAB_FILENAME, VOCAB_MAX_BYTES)?;
 
         verify_all_and_parse(
             ModelBytes {
@@ -100,15 +103,56 @@ impl ModelBundle {
     }
 }
 
-fn read_required_file(dir: &Path, filename: &str) -> Result<Vec<u8>, OronoError> {
+/// Symlinks are followed, so the checks apply to the link target. The type and size checks
+/// run before `open` because opening a FIFO blocks until a writer appears. A FIFO swapped in
+/// between the check and `open` can still block; closing that window needs `O_NONBLOCK`,
+/// which would require libc in the default build.
+fn read_required_file(dir: &Path, filename: &str, max_bytes: u64) -> Result<Vec<u8>, OronoError> {
     let path = dir.join(filename);
-    fs::read(&path).map_err(|err| {
+    let metadata = fs::metadata(&path).map_err(|err| {
         if err.kind() == io::ErrorKind::NotFound {
-            OronoError::MissingModelFile(path)
+            OronoError::MissingModelFile(path.clone())
         } else {
-            OronoError::io("reading model file", path, err)
+            OronoError::io("reading model file", path.clone(), err)
         }
-    })
+    })?;
+    if !metadata.is_file() {
+        return Err(OronoError::io(
+            "reading model file",
+            path,
+            io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"),
+        ));
+    }
+    if metadata.len() > max_bytes {
+        return Err(size_limit_error(&path, max_bytes));
+    }
+    let file = File::open(&path).map_err(|err| OronoError::io("reading model file", &path, err))?;
+    read_capped(file, &path, max_bytes)
+}
+
+/// Reads at most `max_bytes + 1` bytes so a file that grows after the metadata check
+/// is still rejected without buffering its full contents.
+fn read_capped<R: Read>(reader: R, path: &Path, max_bytes: u64) -> Result<Vec<u8>, OronoError> {
+    let mut bytes = Vec::new();
+    reader
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| OronoError::io("reading model file", path, err))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(size_limit_error(path, max_bytes));
+    }
+    Ok(bytes)
+}
+
+fn size_limit_error(path: &Path, max_bytes: u64) -> OronoError {
+    OronoError::io(
+        "reading model file",
+        path,
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("file exceeds the {max_bytes}-byte limit"),
+        ),
+    )
 }
 
 fn verify_all_and_parse(
@@ -142,6 +186,7 @@ fn verify_all_and_parse(
 mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
 
     use super::*;
     use crate::backend::VOCAB_SIZE;
@@ -291,5 +336,98 @@ mod tests {
                 other => panic!("expected ChecksumMismatch for {expected_file}, got {other:?}"),
             }
         }
+    }
+
+    fn assert_io_kind(err: OronoError, expected: io::ErrorKind) {
+        match err {
+            OronoError::Io { source, .. } => assert_eq!(source.kind(), expected),
+            other => panic!("expected Io error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn read_capped_accepts_exactly_the_limit() {
+        let bytes = read_capped(&[7u8; 16][..], Path::new("model.onnx"), 16)
+            .expect("a file of exactly the limit must be accepted");
+        assert_eq!(bytes.len(), 16);
+    }
+
+    #[test]
+    fn read_capped_rejects_one_byte_past_the_limit() {
+        let err = read_capped(&[7u8; 17][..], Path::new("model.onnx"), 16).unwrap_err();
+        assert_io_kind(err, io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn read_required_file_enforces_size_boundary() {
+        let dir = UnitTempDir::new("boundary");
+        fs::write(dir.0.join(VOCAB_FILENAME), [1u8; 16]).unwrap();
+
+        let bytes = read_required_file(&dir.0, VOCAB_FILENAME, 16).expect("limit is inclusive");
+        assert_eq!(bytes.len(), 16);
+
+        let err = read_required_file(&dir.0, VOCAB_FILENAME, 15).unwrap_err();
+        assert_io_kind(err, io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn read_required_file_rejects_directory() {
+        let dir = UnitTempDir::new("dir");
+        fs::create_dir(dir.0.join(DETECTOR_FILENAME)).unwrap();
+        let err = read_required_file(&dir.0, DETECTOR_FILENAME, 16).unwrap_err();
+        assert_io_kind(err, io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn read_required_file_reports_missing_file() {
+        let dir = UnitTempDir::new("missing");
+        let err = read_required_file(&dir.0, DETECTOR_FILENAME, 16).unwrap_err();
+        assert!(matches!(err, OronoError::MissingModelFile(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_required_file_follows_symlink_to_regular_file() {
+        let dir = UnitTempDir::new("symlink_ok");
+        let target = dir.0.join("real.bin");
+        fs::write(&target, b"abc").unwrap();
+        std::os::unix::fs::symlink(&target, dir.0.join(VOCAB_FILENAME)).unwrap();
+        assert_eq!(
+            read_required_file(&dir.0, VOCAB_FILENAME, 16).unwrap(),
+            b"abc"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_required_file_rejects_symlink_to_directory() {
+        let dir = UnitTempDir::new("symlink_dir");
+        let target = dir.0.join("subdir");
+        fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, dir.0.join(VOCAB_FILENAME)).unwrap();
+        let err = read_required_file(&dir.0, VOCAB_FILENAME, 16).unwrap_err();
+        assert_io_kind(err, io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_required_file_rejects_fifo_without_blocking() {
+        let dir = UnitTempDir::new("fifo");
+        let fifo = dir.0.join(DETECTOR_FILENAME);
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("run mkfifo");
+        assert!(status.success());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dir_path = dir.0.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_required_file(&dir_path, DETECTOR_FILENAME, 16));
+        });
+        let result = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("read_required_file must not block on a FIFO");
+        assert_io_kind(result.unwrap_err(), io::ErrorKind::InvalidInput);
     }
 }

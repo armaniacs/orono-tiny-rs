@@ -191,6 +191,10 @@ impl OronoOcr {
     /// `koume_int8_light.onnx`, `kibinago_v_int8.onnx`, `kibinago_h_int8.onnx`, and
     /// `vocab.json` once into memory, optionally verifies their pinned SHA-256 digests,
     /// and validates the vocabulary contract.
+    ///
+    /// Each file must be a regular file (symlinks are followed to their target) no larger
+    /// than its per-file limit. Violations return [`OronoError::Io`] before the content is
+    /// read, so oversized files and FIFOs fail without exhausting memory or blocking.
     pub fn from_dir(dir: impl AsRef<Path>, config: OronoConfig) -> Result<Self, OronoError> {
         config.validate()?;
         Self::ensure_runtime_compiled(config.runtime)?;

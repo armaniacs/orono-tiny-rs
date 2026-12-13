@@ -1,8 +1,17 @@
 //! BDD integration tests for PBI-003 (offline model bundle loader, SHA-256 verification, and vocab parser).
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(unix)]
+use std::sync::mpsc;
+#[cfg(unix)]
+use std::thread;
+#[cfg(unix)]
+use std::time::Duration;
 
 use orono_tiny::{ModelBytes, OronoConfig, OronoError, OronoOcr};
 
@@ -166,6 +175,63 @@ fn bdd_verify_sha256_false_skips_checksum_and_enforces_vocab_contract() {
     assert!(
         matches!(err_bad_bytes, OronoError::InvalidVocab(_)),
         "expected InvalidVocab from from_bytes, got {err_bad_bytes:?}"
+    );
+}
+
+#[test]
+fn bdd_oversized_model_file_rejected_before_reading() {
+    let dir = TempDir::new("oversized");
+    write_synthetic_bundle(dir.path(), &valid_synthetic_vocab_json());
+    // Apparent size of 4 TiB with no allocated blocks. Reading it would exhaust memory,
+    // so the error must come from the metadata check and not from the read.
+    let detector = dir.path().join("koume_int8_light.onnx");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&detector)
+        .unwrap()
+        .set_len(4 << 40)
+        .unwrap();
+
+    let err = OronoOcr::from_dir(dir.path(), OronoConfig::default()).unwrap_err();
+    match err {
+        OronoError::Io {
+            operation,
+            path,
+            source,
+        } => {
+            assert_eq!(operation, "reading model file");
+            assert_eq!(path, detector);
+            assert_eq!(source.kind(), io::ErrorKind::InvalidData);
+        }
+        other => panic!("expected Io error for oversized file, got {other:?}"),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn bdd_fifo_model_path_rejected_without_blocking() {
+    let dir = TempDir::new("fifo_path");
+    write_synthetic_bundle(dir.path(), &valid_synthetic_vocab_json());
+    let fifo = dir.path().join("kibinago_v_int8.onnx");
+    fs::remove_file(&fifo).unwrap();
+    let status = Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success());
+
+    let (tx, rx) = mpsc::channel();
+    let dir_path = dir.path().to_path_buf();
+    thread::spawn(move || {
+        let _ = tx.send(OronoOcr::from_dir(&dir_path, OronoConfig::default()).err());
+    });
+    let err = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("from_dir must not block on a FIFO")
+        .expect("from_dir must fail for a FIFO model path");
+    assert!(
+        matches!(err, OronoError::Io { .. }),
+        "expected Io error for FIFO, got {err:?}"
     );
 }
 
