@@ -9,7 +9,7 @@ use image::DynamicImage;
 
 pub(crate) use letterbox::round_half_even;
 
-use crate::backend::{InferenceBackend, KOUME_INPUT_SIZE};
+use crate::backend::{run_detector_guarded, InferenceBackend, KOUME_INPUT_SIZE};
 use crate::config::OronoConfig;
 use crate::error::OronoError;
 use crate::parallel::{default_worker_count, map_ordered};
@@ -60,14 +60,7 @@ pub(crate) fn detect_lines(
     let rgb = image.to_rgb8();
     let inputs = letterbox::build_detector_inputs(rgb.as_raw(), width, height, size)?;
 
-    let logits = backend.run_detector(&inputs.x, &inputs.valid)?;
-    let expected = 2 * size * size;
-    if logits.len() != expected {
-        return Err(OronoError::Inference(format!(
-            "unexpected koume text_logits length: expected {expected}, got {}",
-            logits.len()
-        )));
-    }
+    let logits = run_detector_guarded(backend, &inputs.x, &inputs.valid)?;
 
     let regions = pse::expand_detector_logits(
         &logits,
@@ -76,7 +69,7 @@ pub(crate) fn detect_lines(
         size,
         config.det_score_threshold,
         config.det_min_area,
-    );
+    )?;
     let (scale_x, scale_y) = (inputs.geometry.scale_x, inputs.geometry.scale_y);
 
     let lines: Vec<DetectedLine> = map_ordered(&regions, default_worker_count(), |region| {

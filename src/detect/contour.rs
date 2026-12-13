@@ -18,6 +18,11 @@ const DIRECTIONS: [[i32; 2]; 8] = [
 ];
 
 /// Traces the exterior border of region `id`, starting at its raster-first pixel `start`.
+///
+/// Returns an empty vector for inputs that cannot describe a closed contour: a
+/// label map whose length is not `width * height`, an out-of-range `start`, or a
+/// walk cut short by the anti-hang guard. A partial chain is never reported as a
+/// closed contour.
 pub(crate) fn contour_for_label(
     labels: &[i32],
     width: usize,
@@ -25,6 +30,9 @@ pub(crate) fn contour_for_label(
     id: i32,
     start: usize,
 ) -> Vec<Point> {
+    if width == 0 || width.checked_mul(height) != Some(labels.len()) || start >= labels.len() {
+        return Vec::new();
+    }
     let mut x = (start % width) as i32;
     let mut y = (start / width) as i32;
     let mut back = 0usize;
@@ -34,7 +42,7 @@ pub(crate) fn contour_for_label(
     let max_steps = width * height * 8 + 16;
     loop {
         if chain.len() > max_steps {
-            return compress_chain(&chain);
+            return Vec::new();
         }
         let mut found = false;
         for step in 0..8 {
@@ -218,6 +226,14 @@ mod tests {
         assert_eq!(contour_for_label(&labels, 5, 5, 1, 12), vec![[2, 2]]);
         assert_eq!(approximate_contour(&[[2, 2]]), vec![[2, 2]]);
         assert!(approximate_contour(&[]).is_empty());
+    }
+
+    #[test]
+    fn malformed_label_maps_yield_no_contour() {
+        let labels = rect_labels(5, 5, 2, 2, 2, 2);
+        assert!(contour_for_label(&labels[..24], 5, 5, 1, 12).is_empty());
+        assert!(contour_for_label(&labels, 5, 5, 1, 25).is_empty());
+        assert!(contour_for_label(&labels, 0, 5, 1, 0).is_empty());
     }
 
     #[test]

@@ -739,7 +739,7 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             error,
-            OronoError::Inference(ref message) if message == "parallel worker panicked"
+            OronoError::Inference(ref message) if message == "parallel worker panicked: simulated recognizer panic"
         ));
     }
 
