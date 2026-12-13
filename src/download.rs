@@ -295,22 +295,25 @@ fn port_of_authority(authority: &str) -> Option<&str> {
 ///
 /// The origin exception requires the same scheme as well: `http://host:9999`
 /// does not legitimize `https://host:9999`.
-fn port_allowed(
-    authority: &str,
-    scheme: &str,
-    origin_scheme: &str,
-    origin_authority: &str,
-) -> bool {
-    let Some(port) = port_of_authority(authority) else {
+fn port_allowed(target: SchemeAuthority<'_>, origin: SchemeAuthority<'_>) -> bool {
+    let Some(port) = port_of_authority(target.authority) else {
         return true;
     };
-    if scheme == origin_scheme
-        && host_of_authority(authority) == host_of_authority(origin_authority)
-        && Some(port) == port_of_authority(origin_authority)
+    if target.scheme == origin.scheme
+        && host_of_authority(target.authority) == host_of_authority(origin.authority)
+        && Some(port) == port_of_authority(origin.authority)
     {
         return true;
     }
-    matches!((scheme, port), ("https", "443") | ("http", "80"))
+    matches!((target.scheme, port), ("https", "443") | ("http", "80"))
+}
+
+/// Named fields keep the target and origin arguments of [`port_allowed`] from
+/// being swapped silently (both are plain string slices).
+#[derive(Clone, Copy)]
+struct SchemeAuthority<'a> {
+    scheme: &'a str,
+    authority: &'a str,
 }
 
 /// Resolves a `Location` header against `current` and enforces the redirect policy.
@@ -339,7 +342,12 @@ fn resolve_redirect(current: &str, origin: &str, location: &str) -> Result<Strin
     if !host_allowed(&host_of_authority(authority), &origin_host) {
         return Err(deny("host is not allowed"));
     }
-    if !port_allowed(authority, scheme, origin_scheme, origin_authority) {
+    let target_site = SchemeAuthority { scheme, authority };
+    let origin_site = SchemeAuthority {
+        scheme: origin_scheme,
+        authority: origin_authority,
+    };
+    if !port_allowed(target_site, origin_site) {
         return Err(deny("port is not allowed"));
     }
     Ok(target)

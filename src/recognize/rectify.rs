@@ -463,10 +463,7 @@ mod tests {
         // det = a*e - b*d ~ 2e-16 with cof0 = e = 1e308, so e / det overflows.
         let coefficients = [1e-308, 1.0, 0.0, 1.0 - 1e-16, 1e308, 0.0, 0.0, 0.0];
         let result = invert_homography(coefficients);
-        assert!(
-            result.is_none_or(|m| m.iter().all(|v| v.is_finite())),
-            "{coefficients:?} -> {result:?}"
-        );
+        assert!(result.is_none(), "{coefficients:?} -> {result:?}");
     }
 
     #[test]

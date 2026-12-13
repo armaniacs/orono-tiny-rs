@@ -36,6 +36,7 @@ PBI-16〜31 は `pbi/archive/` にあります。v0.1.2 時点の全体コード
 | 57 | [2026-12-14-57-fix-redirect-policy-strictness.md](2026-12-14-57-fix-redirect-policy-strictness.md) | redirect ポリシーの定数・scheme 整理 | fix | 52 | Low | 1 | 実装済み・レビュー待ち (#65) |
 | 58 | [2026-12-14-58-fix-plan-cache-test-comment.md](2026-12-14-58-fix-plan-cache-test-comment.md) | plan cache 容量テストのコメント更新 | fix | 42, 45 | Low | 1 | 実装済み・レビュー待ち (#66) |
 | 59 | [2026-12-14-59-fix-bounded-cache-insert-contract.md](2026-12-14-59-fix-bounded-cache-insert-contract.md) | BoundedCache::insert 契約の明示 | fix | 45 | Low | 1 | 実装済み・レビュー待ち (#67) |
+| 60 | [2026-12-14-60-backlog-investigate-huge-homography-inverse.md](2026-12-14-60-backlog-investigate-huge-homography-inverse.md) | 極端に大きい逆ホモグラフィ成分の下流影響調査 | backlog | 56 | Low | 1 | 未着手 |
 
 ## コードレビュー指摘のトレーサビリティ（2026-12-13）
 
