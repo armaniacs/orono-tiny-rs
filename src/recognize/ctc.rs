@@ -246,6 +246,13 @@ pub(crate) mod tests {
     fn nonfinite_rows_are_rejected() {
         let vocab = test_vocab();
 
+        let assert_rejected = |row: &[f32]| {
+            assert!(
+                greedy_decode(row, 1, VOCAB_SIZE, &vocab).is_err(),
+                "a non-finite row must be rejected"
+            );
+        };
+
         let mut row = vec![0.0f32; VOCAB_SIZE];
         row[0] = f32::NAN;
         row[5] = 9.0;
@@ -259,18 +266,18 @@ pub(crate) mod tests {
         let mut row = vec![0.0f32; VOCAB_SIZE];
         row[3] = f32::NAN;
         row[5] = 9.0;
-        assert!(greedy_decode(&row, 1, VOCAB_SIZE, &vocab).is_err());
+        assert_rejected(&row);
 
         let row = vec![f32::NAN; VOCAB_SIZE];
-        assert!(greedy_decode(&row, 1, VOCAB_SIZE, &vocab).is_err());
+        assert_rejected(&row);
 
         let mut row = vec![0.0f32; VOCAB_SIZE];
         row[3] = f32::INFINITY;
-        assert!(greedy_decode(&row, 1, VOCAB_SIZE, &vocab).is_err());
+        assert_rejected(&row);
 
         let mut row = vec![0.0f32; VOCAB_SIZE];
         row[3] = f32::NEG_INFINITY;
-        assert!(greedy_decode(&row, 1, VOCAB_SIZE, &vocab).is_err());
+        assert_rejected(&row);
     }
 
     #[test]

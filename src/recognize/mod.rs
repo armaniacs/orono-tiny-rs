@@ -129,18 +129,17 @@ fn append_padded_crop(
             crop.frames
         )));
     }
-    let target_frames = bucket_frames;
     match orientation {
         Orientation::Vertical => {
             packed.extend_from_slice(&crop.data);
-            let padding = (target_frames - crop.frames)
+            let padding = (bucket_frames - crop.frames)
                 * KIBINAGO_FRAME_WIDTH
                 * crate::backend::KIBINAGO_SHORT_SIDE;
             packed.resize(packed.len() + padding, 0.0);
         }
         Orientation::Horizontal => {
             let source_width = crop.frames * KIBINAGO_FRAME_WIDTH;
-            let target_width = target_frames * KIBINAGO_FRAME_WIDTH;
+            let target_width = bucket_frames * KIBINAGO_FRAME_WIDTH;
             for row in 0..crate::backend::KIBINAGO_SHORT_SIDE {
                 let start = row * source_width;
                 packed.extend_from_slice(&crop.data[start..start + source_width]);
@@ -489,6 +488,17 @@ mod tests {
             }
             Ok((steps, logits))
         }
+    }
+
+    fn content_backend(parallelism: usize) -> (ContentAddressedBackend, Calls) {
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        (
+            ContentAddressedBackend {
+                parallelism,
+                calls: calls.clone(),
+            },
+            calls,
+        )
     }
 
     fn line(quad: [[f32; 2]; 4], orientation: Orientation) -> DetectedLine {
@@ -939,11 +949,7 @@ mod tests {
 
         for parallelism in [1, 2, 4] {
             for max_batch_size in [1, 32] {
-                let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-                let mut backend = ContentAddressedBackend {
-                    parallelism,
-                    calls: calls.clone(),
-                };
+                let (mut backend, calls) = content_backend(parallelism);
                 let config = OronoConfig {
                     max_batch_size,
                     ..OronoConfig::default()
@@ -1006,35 +1012,14 @@ mod tests {
             ..OronoConfig::default()
         };
 
-        let bucket_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut backend = ContentAddressedBackend {
-            parallelism: 4,
-            calls: bucket_calls.clone(),
+        let run = |grouping: Grouping| {
+            let (mut backend, calls) = content_backend(4);
+            let out = recognize_lines_with(&mut backend, &vocab, &image, &lines, &config, grouping)
+                .unwrap();
+            (out, calls)
         };
-        let bucket = recognize_lines_with(
-            &mut backend,
-            &vocab,
-            &image,
-            &lines,
-            &config,
-            Grouping::Bucket,
-        )
-        .unwrap();
-
-        let exact_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut backend = ContentAddressedBackend {
-            parallelism: 4,
-            calls: exact_calls.clone(),
-        };
-        let exact = recognize_lines_with(
-            &mut backend,
-            &vocab,
-            &image,
-            &lines,
-            &config,
-            Grouping::Exact,
-        )
-        .unwrap();
+        let (bucket, bucket_calls) = run(Grouping::Bucket);
+        let (exact, exact_calls) = run(Grouping::Exact);
 
         assert_eq!(bucket.len(), exact.len());
         // The content-addressed fake backend is shape-invariant, so confidence
