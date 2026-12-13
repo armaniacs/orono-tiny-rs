@@ -1235,6 +1235,34 @@ mod tests {
         }
     }
 
+    /// Looks for `(batch, frames)` shapes whose concretization fails on the real
+    /// recognizers; PBI-61 only matters if such a shape exists.
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn real_models_concretize_every_probed_shape() {
+        let (backend, _) = real_backend().expect("set ORONO_MODELS_DIR");
+        let batches = [1usize, 2, 3, 4, 7, 8, 15, 16, 31, 32];
+        let frames: Vec<usize> = (1..=16).chain((24..=288).step_by(8)).collect();
+        let mut failures = Vec::new();
+        let mut probed = 0usize;
+        for (index, name) in ["vertical", "horizontal"].iter().enumerate() {
+            for &batch in &batches {
+                for &frame_count in &frames {
+                    probed += 1;
+                    if let Err(err) =
+                        concretize(&backend.recognizer_base[index], batch, frame_count)
+                    {
+                        failures.push(format!("{name} batch={batch} frames={frame_count}: {err}"));
+                    }
+                }
+            }
+        }
+        println!("probed={probed} failures={}", failures.len());
+        for failure in &failures {
+            println!("{failure}");
+        }
+    }
+
     /// Records plan-cache behavior on real pages, one backend over all of them.
     ///
     /// `ORONO_E2E_PAGE_LIST` names a text file with one page image path per
