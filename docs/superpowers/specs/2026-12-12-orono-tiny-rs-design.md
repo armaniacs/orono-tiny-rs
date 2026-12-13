@@ -77,12 +77,12 @@
   - `kibinago_h_int8.onnx`（横書き）: `x` `[batch, 1, 64, length]` (`tensor(float)`)
   - いずれも `length = frames * 16`（16px 単位に切り上げパディング）
 - **出力**
-  - `logits`: `[batch, floor(floor(floor(floor(length/2 - 1/2)/2)/2)/2) + 1, 8708]` (`tensor(float)`)（デコード時は先頭 `frames` ステップを使用）
+  - `logits`: `[batch, floor(floor(floor(floor(length/2 - 1/2)/2)/2)/2) + 1, 8708]` (`tensor(float)`)（デコード時は元の行のフレーム数 prefix、`steps.min(original_frames)` を使用）
 - **前処理**（出典: `_pipeline.py`, `ctc.mjs`）
   1. ページ RGB 画像を BT.601 係数でグレースケール化する。
   2. 各行の回転 `quad` に対し、短辺が `64px` になるスケールで幅・高さ（`max(2, round_half_to_even(dim * scale))`）を求め、射影変換（バイリニア、境界値 `255` 白）で正立切り出しする。
   3. 長辺を 16 の倍数へ切り上げて `frames = ceil(long_side / 16)` とし、白背景 `0.0` でパディングしたテンソルへ `1.0 - pixel / 255.0`（白=0.0、黒インク=1.0）を格納する。
-  4. 同一 `(orientation, frames)` の行を最大 `batch = 32` でまとめて推論する。
+  4. 同一 `(orientation, 8 フレームバケット)` の行を `min(max_batch_size, ceil(グループ行数 / 認識器並列度))` 行ずつまとめて推論する。元の行長は同じバケット内で異なってよい。同時実行するリクエスト数は内部メモリ予算（256 MiB、作業メモリ係数 6）で制限される（§3.1）。
 - **後処理**
   - CTC Greedy Decode: 各ステップで `argmax` を取り、連続重複を圧縮し、index `0`（blank）を除去して文字列化する。
   - 上流 Python/JS 実装は行ごとの認識信頼度（`confidence`）を算出していない（`None` / `null`）。本クレートでは CTC デコード時に採用した非 blank フレームの softmax 最大確率の平均を `recognition_confidence` として算出する。
@@ -107,6 +107,13 @@
 既定ビルドの純 Rust 制約と INT8 量子化モデルの互換性・速度要件を両立するため、ONNX 推論実行を内部トレイトで抽象化する。
 
 ```rust
+pub(crate) struct RecognizerBatch {
+    pub orientation: Orientation,
+    pub batch: usize,
+    pub frames: usize,
+    pub input: Vec<f32>,
+}
+
 pub(crate) trait InferenceBackend: Send {
     fn run_detector(
         &mut self,
@@ -121,8 +128,22 @@ pub(crate) trait InferenceBackend: Send {
         frames: usize,
         x: &[f32], // [batch, 1, frames*16, 64] or [batch, 1, 64, frames*16]
     ) -> Result<(usize, Vec<f32>), OronoError>; // (time_steps, logits [batch * T * 8708])
+
+    /// Maximum number of independent recognizer batches this backend can run
+    /// concurrently. The default is serial (`1`).
+    fn recognizer_parallelism(&self) -> usize;
+
+    /// Runs independent requests, returning results in request order. The
+    /// default implementation is serial; thread-safe backends such as `tract`
+    /// override it with bounded scoped workers.
+    fn run_recognizer_batches(
+        &mut self,
+        batches: Vec<RecognizerBatch>,
+    ) -> Vec<Result<(usize, Vec<f32>), OronoError>>;
 }
 ```
+
+`recognize_lines` は `(orientation, 8 フレームバケット)` ごとに `RecognizerBatch` を組み、`min(max_batch_size, ceil(グループ行数 / recognizer_parallelism))` 行ずつに分割する。さらに呼び出し側で `inflight = min(parallelism, 256 MiB / estimated_request_bytes)` を計算し、`inflight` 件ずつ `run_recognizer_batches` へ渡す。`estimated_request_bytes` は packed 入力＋logits に作業メモリ係数 `6` を掛けた推定値で、バッチ構成・パディング幅・出力は `inflight` に依存しない。実測は [評価レポート](../../eval/2026-12-12-ppocrv6-comparison.md) §10.6 を参照。
 
 #### 想定 Cargo features
 

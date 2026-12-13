@@ -10,13 +10,15 @@ pub struct OronoConfig {
     pub det_score_threshold: f32,
     /// Minimum connected-component core area (in pixels on the 1024px canvas).
     pub det_min_area: usize,
-    /// Maximum number of same-shape line crops per recognizer batch (`>= 1`).
+    /// Maximum number of line crops sharing one padded bucket shape per recognizer batch (`>= 1`).
     ///
-    /// Larger batches reduce the number of inference calls but raise peak memory.
-    /// The recognizer keeps every batch's logits (`batch * steps * 8708 * 4` bytes)
-    /// until the whole page is decoded, and up to the internal worker count
-    /// (currently at most 4) inference calls run concurrently, so the transient
-    /// `tract` working set also scales with this value times that concurrency.
+    /// Lines are grouped by `(orientation, 8-frame bucket)`, so their original
+    /// lengths may differ as long as they share the padded shape. Larger batches
+    /// reduce the number of inference calls but raise peak memory. The recognizer
+    /// retains every batch's logits (`batch * steps * 8708 * 4` bytes) until the
+    /// whole page is decoded, and up to the internal worker count (currently at
+    /// most 4) inference calls run concurrently. Concurrency is further bounded
+    /// by an internal 256 MiB inflight budget using a working-set multiplier of 6.
     /// See `docs/eval/2026-12-12-ppocrv6-comparison.md` section 10 for measured
     /// peak RSS and the estimation formula.
     pub max_batch_size: usize,

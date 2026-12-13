@@ -39,13 +39,13 @@ Scenario: rustdoc がバケット後の形状を説明する
 
 ## 受け入れ基準
 
-- [ ] 設計書 `:80` を「元フレーム数の prefix をデコードする（`steps` はバケット幅に一致するため切り捨ては行境界に一致）」へ修正
-- [ ] 設計書 `:85` を「`(orientation, FRAME_BUCKET_SIZE=8 フレームバケット)` を `min(max_batch_size, ceil(並列度))` 単位で推論する」へ修正
-- [ ] 設計書 `:110-123` の `InferenceBackend` に `recognizer_parallelism` / `run_recognizer_batches` / `RecognizerBatch` を追記
-- [ ] `src/config.rs:13` の `max_batch_size` doc を「同一バケット形状（元行長は異なってよい）の最大行数」へ更新
-- [ ] PBI-21 のピークメモリ推定式と PBI-22 の上限（実装値）を設計書または CHANGELOG に反映
-- [ ] 既存の決定記録を消さず、「実装結果」節の追記形式でも可（本リポジトリの PBI 運用に合わせる）
-- [ ] `cargo doc --no-deps` が警告なく通る（doc 変更がある場合）
+- [x] 設計書の logits 説明を「元フレーム数の prefix をデコードする（`steps.min(original_frames)`）」へ修正
+- [x] 設計書のグルーピング記述を「`(orientation, 8 フレームバケット)` を `min(max_batch_size, ceil(グループ行数 / 並列度))` 単位で推論する」へ修正
+- [x] 設計書の `InferenceBackend` に `recognizer_parallelism` / `run_recognizer_batches` / `RecognizerBatch` を追記
+- [x] `src/config.rs` の `max_batch_size` doc を「同一バケット形状（元行長は異なってよい）の最大行数」へ更新
+- [x] PBI-21 のピークメモリ推定式と PBI-22 の上限（256 MiB、係数 6）を設計書と CHANGELOG に反映
+- [x] 既存の決定記録を消さず、実装に合わせた記述へ更新（PBI-21/PBI-22 の節を参照）
+- [x] `cargo doc --no-deps` が警告なく通る（doc 変更がある場合）
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -108,9 +108,19 @@ sed -n '9,18p' src/config.rs
 - 数値（`FRAME_BUCKET_SIZE=8`、`VOCAB_SIZE=8708`）はコードから再確認し、推測で書かない（AGENTS.md の「事実と推測を混ぜない」）。
 - `max_batch_size` に新しい上限を設ける話（PBI-22 で見送った事項）と混同しない。本 PBI は記述の整合のみ。
 
+## 実装結果（2026-12-13）
+
+- `docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md` §2.3:
+  - logits のデコード範囲を「元の行のフレーム数 prefix（`steps.min(original_frames)`）」へ修正。
+  - グルーピングを `(orientation, 8 フレームバケット)` と `min(max_batch_size, ceil(グループ行数 / 認識器並列度))` へ修正し、inflight 上限（256 MiB、係数 6）を明記。
+- 同 §3.1: `RecognizerBatch`、`recognizer_parallelism`、`run_recognizer_batches` を追記し、inflight の計算と eval §10.6 を参照。
+- `src/config.rs`: `max_batch_size` の rustdoc をバケット形状基準へ更新し、256 MiB の inflight 予算と係数 6 を追記。
+- `CHANGELOG.md`: PBI-22 の同時実行上限と、PBI-20 の不整合 crop エラー化を追記。
+- 照合: `grep -n "先頭 \`frames\`\|同一 \`(orientation, frames)\`"` が設計書にヒットしないこと、`cargo doc --no-deps` / `cargo test --doc` が通ることを確認。
+
 ## Definition of Done
 
-- [ ] 全BDDシナリオがドキュメント上で満たされている（照合結果を PR に記載）
-- [ ] `cargo doc --no-deps` / `cargo test --doc` が通る
+- [x] 全BDDシナリオがドキュメント上で満たされている（照合結果を PR に記載）
+- [x] `cargo doc --no-deps` / `cargo test --doc` が通る
 - [ ] コードレビュー完了
-- [ ] ドキュメント更新済み（`pbi/README.md` ステータス更新）
+- [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）
