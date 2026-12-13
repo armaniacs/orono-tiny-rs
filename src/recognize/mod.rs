@@ -401,7 +401,14 @@ fn recognize_lines_with_budget(
                     actual: "0 steps".to_string(),
                 });
             }
-            let expected = members.len() * steps * VOCAB_SIZE;
+            let expected = members
+                .len()
+                .checked_mul(steps)
+                .and_then(|value| value.checked_mul(VOCAB_SIZE))
+                .ok_or_else(|| OronoError::UnexpectedOutputShape {
+                    expected: format!("[{}][{steps}][{VOCAB_SIZE}] (overflow)", members.len()),
+                    actual: format!("{} values", logits.len()),
+                })?;
             if logits.len() != expected {
                 return Err(OronoError::UnexpectedOutputShape {
                     expected: format!(
@@ -482,6 +489,7 @@ mod tests {
         mark_each_step: bool,
         steps_override: Option<usize>,
         extra_steps: usize,
+        huge_steps: bool,
     }
 
     impl InferenceBackend for RecordingBackend {
@@ -508,6 +516,12 @@ mod tests {
                 .unwrap()
                 .push((orientation, batch, frames, x.len()));
             let steps = self.steps_override.unwrap_or(frames + self.extra_steps);
+            if self.huge_steps {
+                // Steps that cannot be multiplied by VOCAB_SIZE: returns no
+                // logits so the production overflow check is exercised without
+                // allocating a huge buffer here.
+                return Ok((usize::MAX, Vec::new()));
+            }
             let mut logits = vec![-1.0f32; batch * steps * VOCAB_SIZE];
             for item in 0..batch {
                 for t in 0..steps {
@@ -1465,6 +1479,22 @@ mod tests {
             .recognize_detected(&page(), &[horizontal(150.0)])
             .unwrap_err();
         assert!(matches!(err, OronoError::UnexpectedOutputShape { .. }));
+    }
+
+    #[test]
+    fn overflowing_expected_logits_length_is_an_unexpected_output_shape() {
+        let backend = RecordingBackend {
+            huge_steps: true,
+            ..RecordingBackend::default()
+        };
+        let mut ocr = engine(backend, 32);
+        let err = ocr
+            .recognize_detected(&page(), &[horizontal(150.0)])
+            .unwrap_err();
+        assert!(
+            matches!(err, OronoError::UnexpectedOutputShape { .. }),
+            "{err:?}"
+        );
     }
 
     #[test]
