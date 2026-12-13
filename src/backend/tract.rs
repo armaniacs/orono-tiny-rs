@@ -89,8 +89,6 @@ impl<K: Eq + Hash + Copy, V> BoundedCache<K, V> {
     /// must not rely on this method to overwrite a cached plan.
     fn insert_if_absent(&mut self, key: K, value: V) {
         if self.map.contains_key(&key) {
-            // Keep the original value (callers only insert after a miss) but
-            // refresh recency: an insert of an existing key is still a use.
             self.touch(&key);
             return;
         }
