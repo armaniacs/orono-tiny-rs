@@ -75,8 +75,8 @@ fn solve(mut matrix: [[f64; 8]; 8], mut rhs: [f64; 8]) -> Option<[f64; 8]> {
 }
 
 /// Inverse homography `[ax, bx, cx, ay, by, cy, gx, gy, gz]` mapping the rectified crop
-/// back into source coordinates; all zeros when the quad is degenerate.
-fn projective_map(quad: &[[f32; 2]; 4], width: usize, height: usize) -> [f64; 9] {
+/// back into source coordinates; `None` when the quad is degenerate.
+fn projective_map(quad: &[[f32; 2]; 4], width: usize, height: usize) -> Option<[f64; 9]> {
     let us = [0.0f32, (width - 1) as f32, (width - 1) as f32, 0.0];
     let vs = [0.0f32, 0.0, (height - 1) as f32, (height - 1) as f32];
     let mut matrix = [[0f64; 8]; 8];
@@ -106,9 +106,7 @@ fn projective_map(quad: &[[f32; 2]; 4], width: usize, height: usize) -> [f64; 9]
         rhs[i] = f64::from(us[i]);
         rhs[i + 4] = f64::from(vs[i]);
     }
-    let Some([a, b, c, d, e, f0, g, h]) = solve(matrix, rhs) else {
-        return [0.0; 9];
-    };
+    let [a, b, c, d, e, f0, g, h] = solve(matrix, rhs)?;
     let cofactors = [
         (-f0).mul_add(h, e),
         c.mul_add(h, -b),
@@ -121,12 +119,26 @@ fn projective_map(quad: &[[f32; 2]; 4], width: usize, height: usize) -> [f64; 9]
         a.mul_add(e, -b * d),
     ];
     let determinant = c.mul_add(cofactors[6], a.mul_add(cofactors[0], b * cofactors[3]));
-    let inverse_determinant = if determinant != 0.0 {
-        1.0 / determinant
-    } else {
-        0.0
-    };
-    cofactors.map(|v| v * inverse_determinant)
+    if determinant == 0.0 || !determinant.is_finite() {
+        return None;
+    }
+    let inverse_determinant = 1.0 / determinant;
+    Some(cofactors.map(|v| v * inverse_determinant))
+}
+
+/// Whether `quad` cannot be rectified: a non-finite coordinate (`NaN.max(2.0)` would
+/// otherwise yield a bogus 2-pixel crop) or a singular homography.
+///
+/// A quad that is merely too long for [`MAX_LONG_SIDE`] is not degenerate; it is
+/// reported by [`crop_dims`] returning `None`.
+pub(crate) fn is_degenerate(quad: &[[f32; 2]; 4], orientation: Orientation) -> bool {
+    if quad.iter().flatten().any(|v| !v.is_finite()) {
+        return true;
+    }
+    match crop_dims(quad, orientation) {
+        Some((cw, ch)) => projective_map(quad, cw, ch).is_none(),
+        None => false,
+    }
 }
 
 fn bilinear_fixed(gray: &[u8], width: usize, height: usize, sx: i64, sy: i64) -> u32 {
@@ -189,7 +201,8 @@ pub(crate) fn crop_frames(quad: &[[f32; 2]; 4], orientation: Orientation) -> Opt
 
 /// Warps and pads one grayscale crop to the recognizer's directional 16-pixel bucket.
 ///
-/// Returns `None` when the quad would require a crop longer than [`MAX_LONG_SIDE`].
+/// Returns `None` when the quad is degenerate or would require a crop longer than
+/// [`MAX_LONG_SIDE`].
 pub(crate) fn rectify_line(
     gray: &[u8],
     width: usize,
@@ -197,6 +210,9 @@ pub(crate) fn rectify_line(
     quad: &[[f32; 2]; 4],
     orientation: Orientation,
 ) -> Option<RectifiedLine> {
+    if quad.iter().flatten().any(|v| !v.is_finite()) {
+        return None;
+    }
     let (cw, ch) = crop_dims(quad, orientation)?;
     let vertical = orientation == Orientation::Vertical;
     let frames = (if vertical { ch } else { cw }).div_ceil(KIBINAGO_FRAME_WIDTH);
@@ -207,7 +223,7 @@ pub(crate) fn rectify_line(
     };
     let mut data = vec![0f32; dst_h * dst_w];
 
-    let [ax, bx, cx, ay, by, cy, gx, gy, gz] = projective_map(quad, cw, ch);
+    let [ax, bx, cx, ay, by, cy, gx, gy, gz] = projective_map(quad, cw, ch)?;
     // OpenCV's perspective warp computes a new origin per 1,024-pixel tile.
     let tile_width = (1024 / ch.min(16)).min(cw);
     let (x_limit, y_limit) = (cw.min(dst_w), ch.min(dst_h));
@@ -370,8 +386,41 @@ mod tests {
     fn degenerate_and_sub_pixel_quads_do_not_panic() {
         let gray = vec![255u8; 20 * 20];
         let point = [[5.0, 5.0]; 4];
-        assert!(rectify_line(&gray, 20, 20, &point, Orientation::Vertical).is_some());
+        assert!(rectify_line(&gray, 20, 20, &point, Orientation::Vertical).is_none());
+        assert!(is_degenerate(&point, Orientation::Vertical));
+        let mut nan = rect(2.0, 2.0, 12.0, 8.0);
+        nan[1][0] = f32::NAN;
+        assert!(rectify_line(&gray, 20, 20, &nan, Orientation::Horizontal).is_none());
+        assert!(is_degenerate(&nan, Orientation::Horizontal));
+        let mut inf = rect(2.0, 2.0, 12.0, 8.0);
+        inf[2][1] = f32::INFINITY;
+        assert!(is_degenerate(&inf, Orientation::Horizontal));
+        let collinear = [[0.0, 0.0], [5.0, 5.0], [10.0, 10.0], [15.0, 15.0]];
+        assert!(is_degenerate(&collinear, Orientation::Horizontal));
         let hair = [[5.0, 0.0], [5.0001, 0.0], [5.0001, 19.0], [5.0, 19.0]];
         assert!(rectify_line(&gray, 20, 20, &hair, Orientation::Vertical).is_none());
+    }
+
+    #[test]
+    fn small_but_valid_quads_are_not_degenerate() {
+        let gray = vec![255u8; 40 * 40];
+        for size in [0.5f32, 1.0, 2.0, 3.0, 10.0] {
+            for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+                let quad = rect(10.0, 10.0, 10.0 + size, 10.0 + size * 4.0);
+                assert!(!is_degenerate(&quad, orientation), "size={size}");
+                assert!(
+                    rectify_line(&gray, 40, 40, &quad, orientation).is_some(),
+                    "size={size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn regular_quad_matches_projective_identity_mapping() {
+        let m = projective_map(&rect(0.0, 0.0, 9.0, 4.0), 10, 5).expect("valid quad");
+        assert!(
+            (m[0] - 1.0).abs() < 1e-9 && (m[4] - 1.0).abs() < 1e-9 && (m[8] - 1.0).abs() < 1e-9
+        );
     }
 }
