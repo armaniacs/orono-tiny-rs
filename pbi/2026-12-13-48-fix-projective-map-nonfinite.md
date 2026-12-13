@@ -27,10 +27,10 @@ Scenario: 通常の台形 quad は従来どおり変換できる
 ```
 
 ## 受け入れ基準
-- [ ] `1.0 / determinant` が非有限なら `None`
-- [ ] 返す 9 成分が全て有限であることをテストで固定
-- [ ] 既存の `regular_quad_matches_projective_identity_mapping` が通る
-- [ ] `is_degenerate(q) == true` のとき `rectify_line(q).is_none()` であることが複数 quad で確認される
+- [x] `1.0 / determinant` が非有限なら `None`
+- [x] 返す 9 成分が全て有限であることをテストで固定
+- [x] 既存の `regular_quad_matches_projective_identity_mapping` が通る
+- [x] `is_degenerate(q) == true` のとき `rectify_line(q).is_none()` であることが複数 quad で確認される
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -77,8 +77,8 @@ grep -n "inverse_determinant\|fn projective_map" src/recognize/rectify.rs
 - `determinant == 0.0` の比較は `-0.0` も真になるのでそのまま使える。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み
