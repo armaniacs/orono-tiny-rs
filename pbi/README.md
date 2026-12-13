@@ -4,7 +4,7 @@
 
 ## アクティブバックログ
 
-PBI-16〜31 は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。
+PBI-16〜31 は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54 として追加しています。
 
 | 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
 |---|---|---|---|---|---|---|---|
@@ -21,6 +21,16 @@ PBI-16〜31 は `pbi/archive/` にあります。v0.1.2 時点の全体コード
 | 42 | [2026-12-13-42-feat-plan-cache-realistic-coverage.md](2026-12-13-42-feat-plan-cache-realistic-coverage.md) | plan cache の実頁カバレッジ・warmup 整合 | feat | 29 | Low | 5 | 実装済み・実頁分布とメモリ未測定 (#49) |
 | 43 | [2026-12-13-43-backlog-loader-verify-off-and-double-read.md](2026-12-13-43-backlog-loader-verify-off-and-double-read.md) | verify off 時の検査・二重読み込み削減 | backlog | 34, 38 | Low | 5 | 一部実装（最小サイズ検査は見送り）(#44) |
 | 44 | [2026-12-13-44-feat-text-invariance-under-batching.md](2026-12-13-44-feat-text-invariance-under-batching.md) | バッチ構成に対するテキスト不変性の実測 | feat | 25, 26, 29 | Low | 3 | 一部実装（実測の記録が未達）(#45) |
+| 45 | [2026-12-13-45-fix-plan-cache-memory-and-eviction.md](2026-12-13-45-fix-plan-cache-memory-and-eviction.md) | plan cache のメモリ実測と eviction 方針の再検討 | fix | 42 | Medium | 5 | 未着手 |
+| 46 | [2026-12-13-46-fix-bound-recognize-detected-image.md](2026-12-13-46-fix-bound-recognize-detected-image.md) | recognize_detected の画像サイズ上限 | fix | 32 | Medium | 2 | 未着手 |
+| 47 | [2026-12-13-47-fix-recognizer-frame-length-overflow.md](2026-12-13-47-fix-recognizer-frame-length-overflow.md) | 認識器入力長検証の checked 演算 | fix | 40 | Low | 1 | 未着手 |
+| 48 | [2026-12-13-48-fix-projective-map-nonfinite.md](2026-12-13-48-fix-projective-map-nonfinite.md) | 射影変換の逆行列の非有限ガード | fix | 37 | Low | 1 | 未着手 |
+| 49 | [2026-12-13-49-fix-recognizer-output-length-overflow.md](2026-12-13-49-fix-recognizer-output-length-overflow.md) | recognizer 出力長検証の checked 演算 | fix | 40 | Low | 1 | 未着手 |
+| 50 | [2026-12-13-50-fix-row-chunk-contract.md](2026-12-13-50-fix-row-chunk-contract.md) | for_each_row_chunk_mut の半端行契約 | fix | 41 | Low | 1 | 未着手 |
+| 51 | [2026-12-13-51-fix-steps-error-line-context.md](2026-12-13-51-fix-steps-error-line-context.md) | steps エラーへの行文脈付与 | fix | 37 | Low | 1 | 未着手 |
+| 52 | [2026-12-13-52-fix-download-redirect-host-policy.md](2026-12-13-52-fix-download-redirect-host-policy.md) | download redirect の許可ホスト最小化 | fix | 35 | Low | 2 | 未着手 |
+| 53 | [2026-12-13-53-backlog-relative-redirect-resolution.md](2026-12-13-53-backlog-relative-redirect-resolution.md) | redirect の相対 Location 解決 | backlog | 52 | Low | 3 | 未着手 |
+| 54 | [2026-12-13-54-fix-readme-version-sync.md](2026-12-13-54-fix-readme-version-sync.md) | README のバージョン表記同期 | fix | 38 | Low | 1 | 未着手 |
 
 ## コードレビュー指摘のトレーサビリティ（2026-12-13）
 
