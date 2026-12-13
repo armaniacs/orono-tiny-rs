@@ -481,9 +481,9 @@ mod tests {
     #[test]
     fn from_bundle_rejects_garbage_bytes() {
         let bundle = ModelBundle {
-            detector_onnx: b"not-an-onnx-model".to_vec(),
-            recognizer_vertical_onnx: b"not-an-onnx-model".to_vec(),
-            recognizer_horizontal_onnx: b"not-an-onnx-model".to_vec(),
+            detector_onnx: b"not-an-onnx-model".to_vec().into(),
+            recognizer_vertical_onnx: b"not-an-onnx-model".to_vec().into(),
+            recognizer_horizontal_onnx: b"not-an-onnx-model".to_vec().into(),
             vocab: fixture_vocab(),
         };
         let err = match OrtBackend::from_bundle(&bundle, None) {
@@ -508,9 +508,9 @@ mod tests {
             .unwrap_or_else(|_| std::path::PathBuf::from("orono-tiny-models"));
         let good = ModelBundle::from_dir(&dir, true).expect("verified bundle must load");
         let bad = ModelBundle {
-            detector_onnx: b"not-an-onnx-model".to_vec(),
-            recognizer_vertical_onnx: b"not-an-onnx-model".to_vec(),
-            recognizer_horizontal_onnx: b"not-an-onnx-model".to_vec(),
+            detector_onnx: b"not-an-onnx-model".to_vec().into(),
+            recognizer_vertical_onnx: b"not-an-onnx-model".to_vec().into(),
+            recognizer_horizontal_onnx: b"not-an-onnx-model".to_vec().into(),
             vocab: fixture_vocab(),
         };
         let _first = OrtBackend::from_bundle(&good, None).expect("first backend must build");

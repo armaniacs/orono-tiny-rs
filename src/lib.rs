@@ -224,8 +224,17 @@ impl OronoOcr {
     ) -> Result<Self, OronoError> {
         config.validate()?;
         Self::ensure_runtime_compiled(config.runtime)?;
-        let dir = download::ensure_official_models(cache_dir)?;
-        Self::from_dir(dir, config)
+        let dir = download::resolve_cache_dir(cache_dir);
+        // Hash and read each cached file in a single pass; the downloader's own pre-check
+        // would read and hash every file a second time.
+        let loaded = match ModelBundle::from_dir(&dir, true) {
+            Ok(loaded) => loaded,
+            Err(_) => {
+                download::ensure_official_models(Some(dir.clone()))?;
+                ModelBundle::from_dir(&dir, true)?
+            }
+        };
+        Self::from_loaded_bundle(loaded, config)
     }
 
     /// Internal constructor for injecting an [`InferenceBackend`] implementation or test mock.
@@ -249,7 +258,10 @@ impl OronoOcr {
         self
     }
 
-    fn from_loaded_bundle(bundle: ModelBundle, config: OronoConfig) -> Result<Self, OronoError> {
+    fn from_loaded_bundle(
+        bundle: ModelBundle<'_>,
+        config: OronoConfig,
+    ) -> Result<Self, OronoError> {
         let backend = create_backend(config.runtime, &bundle, config.intra_threads)?;
         Ok(Self {
             backend,
