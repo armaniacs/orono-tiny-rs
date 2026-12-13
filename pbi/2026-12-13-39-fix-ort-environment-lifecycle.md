@@ -26,8 +26,8 @@ Scenario: ORT_DYLIB_PATH の優先が文書化されている
 ```
 
 ## 受け入れ基準
-- [ ] `load_environment()` を `OnceLock` 等で一度だけ実行し結果を共有（失敗は再試行可能にするか方針決定）
-- [ ] session/intra_threads エラー経路を通るテストがある（ORT_DYLIB_PATH 未設定でも実行可能な形）
+- [x] `load_environment()` を process 単位の `SharedInit`（Mutex + clone 共有）で一度だけ実行し結果を共有。失敗はキャッシュせず再試行可能とする方針で決定
+- [ ] session/intra_threads エラー経路を通るテストがある（ORT_DYLIB_PATH 未設定でも実行可能な形）。未達: `build_session` は実 `Environment`（ネイティブ dylib）が必要で、fake 注入は未実装
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -66,7 +66,13 @@ grep -n "load_environment\|CURRENT_ENV" src/backend/ort.rs
 
 ## Definition of Done
 - [ ] 全BDDシナリオが自動テストとしてパスする（対応環境）
-- [ ] `cargo check --features ort` 通過
+- [x] `cargo check --features ort` 通過（clippy --features ort も通過）
 - [ ] コードレビュー完了
 - [ ] リファクタリング完了
-- [ ] ドキュメント更新済み
+- [x] ドキュメント更新済み（`ENVIRONMENT` の doc に ORT_DYLIB_PATH は初回成功時のみ参照と明記）
+
+## 実装結果メモ
+
+- 再現状況: ネイティブ ORT dylib がこの環境に無く、実行時の再現は未実施。ただし `ort-2.0.0-rc.15` のソース上、`EnvironmentBuilder::build` は `CURRENT_ENV` が一度でも設定されると（最初の環境を drop した後も）`only one environment is allowed per process` で失敗する。2 個目の失敗はソース読解による裏取りであり、実測ではない。
+- 対応: `SharedInit<Environment>` で環境を一度だけ構築して clone 共有。fake を使った単体テスト 4 件（一度のみ実行、失敗後の再試行、init 内 panic 後の復旧、並行呼び出し）が通過。
+- 実機 E2E（2 エンジン生成と失敗後復旧）は `#[ignore]` で追加。ORT_DYLIB_PATH とモデルが無いため未実行。
