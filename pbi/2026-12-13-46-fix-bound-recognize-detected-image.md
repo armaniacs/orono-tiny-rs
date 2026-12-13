@@ -82,6 +82,6 @@ grep -n "check_input_size\|to_rgb8" src/detect/mod.rs src/recognize/mod.rs
 ## Definition of Done
 - [x] 全 BDD シナリオが自動テストとして実装されパスする
 - [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] リファクタリング完了（グリーン後）
 - [x] ドキュメント更新済み

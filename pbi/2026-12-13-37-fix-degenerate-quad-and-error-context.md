@@ -79,6 +79,6 @@ grep -n "non-finite\|NonFinite" src/recognize/ctc.rs src/recognize/mod.rs
 ## Definition of Done
 - [x] 全BDDシナリオが自動テストとしてパスする
 - [x] E2E/統合/単体のテストが揃っている
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [ ] リファクタリング完了
 - [ ] ドキュメント更新済み

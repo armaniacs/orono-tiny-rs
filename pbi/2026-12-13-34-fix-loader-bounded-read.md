@@ -74,6 +74,6 @@ grep -n "fs::read" src/loader.rs
 ## Definition of Done
 - [x] 全BDDシナリオが自動テストとしてパスする
 - [x] E2E/統合/単体のテストが揃っている
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [ ] リファクタリング完了
 - [x] rustdoc 更新済み

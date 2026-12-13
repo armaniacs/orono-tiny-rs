@@ -76,6 +76,6 @@ grep -n "rows_per_chunk\|div_ceil\|MAX_WORKERS" src/detect/letterbox.rs src/para
 ## Definition of Done
 - [x] 全BDDシナリオが自動テストとしてパスする
 - [x] E2E/統合/単体のテストが揃っている
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] リファクタリング完了
 - [ ] ドキュメント更新済み
