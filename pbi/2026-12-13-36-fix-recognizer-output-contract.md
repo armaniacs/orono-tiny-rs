@@ -36,10 +36,10 @@ Scenario: output_outlets が失敗する
 ```
 
 ## 受け入れ基準
-- [ ] recognizer も detector 同様に label で出力を選ぶ
-- [ ] `steps.min(original_frames)` の前に `steps >= original_frames` を検証（padding による steps 増は許容）
-- [ ] `output_labels` のエラーを破棄しない
-- [ ] symbol binding（batch/length 名）の前提を検査し、名前不一致時は Err（無特殊化 plan を作らない）
+- [x] recognizer も detector 同様に label で出力を選ぶ
+- [x] `steps.min(original_frames)` の前に `steps >= original_frames` を検証（padding による steps 増は許容）
+- [x] `output_labels` のエラーを破棄しない
+- [x] symbol binding（batch/length 名）の前提を検査し、名前不一致時は Err（無特殊化 plan を作らない）
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -81,8 +81,8 @@ grep -n "outputs.first\|output_labels\|subs.is_empty\|steps.min" src/backend/tra
 - ort backend 側の出力選択も同様に確認する
 
 ## Definition of Done
-- [ ] 全BDDシナリオが自動テストとしてパスする
-- [ ] E2E/統合/単体のテストが揃っている
+- [x] 全BDDシナリオが自動テストとしてパスする
+- [x] E2E/統合/単体のテストが揃っている
 - [ ] コードレビュー完了
 - [ ] リファクタリング完了
-- [ ] ドキュメント更新済み
+- [x] ドキュメント更新済み

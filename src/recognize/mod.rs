@@ -384,6 +384,12 @@ fn recognize_lines_with_budget(
 
         for (output, (_, _frames, members)) in outputs.into_iter().zip(jobs) {
             let (steps, logits) = output?;
+            if steps == 0 {
+                return Err(OronoError::UnexpectedOutputShape {
+                    expected: "at least one output time step".to_string(),
+                    actual: "0 steps".to_string(),
+                });
+            }
             let expected = members.len() * steps * VOCAB_SIZE;
             if logits.len() != expected {
                 return Err(OronoError::UnexpectedOutputShape {
@@ -402,12 +408,15 @@ fn recognize_lines_with_budget(
             let decoded = map_ordered(&decode_jobs, parallelism, |(slot, index)| {
                 let row = &logits[slot * steps * VOCAB_SIZE..(slot + 1) * steps * VOCAB_SIZE];
                 let original_frames = crops[*index].as_ref().map(|crop| crop.frames).unwrap_or(0);
-                // `steps` is the number of output time steps from the ONNX model. It can
-                // theoretically exceed the input frame count due to rounding in the output
-                // length formula (see `kibinago_output_steps`). Decode only the original
-                // line's prefix so bucket padding cannot append characters.
-                let decoded =
-                    ctc::greedy_decode(row, steps.min(original_frames), VOCAB_SIZE, vocab)?;
+                // Bucket padding makes `steps` larger than `original_frames`; fewer
+                // steps than the line has frames would silently drop its tail.
+                if steps < original_frames {
+                    return Err(OronoError::UnexpectedOutputShape {
+                        expected: format!("at least {original_frames} steps"),
+                        actual: format!("{steps} steps"),
+                    });
+                }
+                let decoded = ctc::greedy_decode(row, original_frames, VOCAB_SIZE, vocab)?;
                 Ok((*index, decoded))
             });
             for decoded_line in decoded {
@@ -450,6 +459,8 @@ mod tests {
         nonfinite: bool,
         parallelism: usize,
         mark_each_step: bool,
+        steps_override: Option<usize>,
+        extra_steps: usize,
     }
 
     impl InferenceBackend for RecordingBackend {
@@ -475,7 +486,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((orientation, batch, frames, x.len()));
-            let steps = frames;
+            let steps = self.steps_override.unwrap_or(frames + self.extra_steps);
             let mut logits = vec![-1.0f32; batch * steps * VOCAB_SIZE];
             for item in 0..batch {
                 for t in 0..steps {
@@ -1298,6 +1309,46 @@ mod tests {
             .recognize_detected(&page(), &[horizontal(150.0)])
             .unwrap_err();
         assert!(matches!(err, OronoError::UnexpectedOutputShape { .. }));
+    }
+
+    #[test]
+    fn zero_steps_is_an_unexpected_output_shape() {
+        let backend = RecordingBackend {
+            steps_override: Some(0),
+            ..RecordingBackend::default()
+        };
+        let mut ocr = engine(backend, 32);
+        let err = ocr
+            .recognize_detected(&page(), &[horizontal(150.0)])
+            .unwrap_err();
+        assert!(matches!(err, OronoError::UnexpectedOutputShape { .. }));
+    }
+
+    #[test]
+    fn steps_shorter_than_original_frames_is_an_unexpected_output_shape() {
+        let backend = RecordingBackend {
+            steps_override: Some(1),
+            ..RecordingBackend::default()
+        };
+        let mut ocr = engine(backend, 32);
+        let err = ocr
+            .recognize_detected(&page(), &[horizontal_width(150.0, 200.0)])
+            .unwrap_err();
+        assert!(matches!(err, OronoError::UnexpectedOutputShape { .. }));
+    }
+
+    #[test]
+    fn steps_larger_than_bucket_frames_are_accepted() {
+        let backend = RecordingBackend {
+            extra_steps: 3,
+            ..RecordingBackend::default()
+        };
+        let mut ocr = engine(backend, 32);
+        let lines = ocr
+            .recognize_detected(&page(), &[horizontal(150.0)])
+            .unwrap();
+        assert_eq!(lines.len(), 1);
+        assert!(!lines[0].text.is_empty());
     }
 
     #[test]
