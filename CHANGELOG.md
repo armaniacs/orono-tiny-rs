@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Recognizer plan cache holds 32 plans (was 16)**: on synthetic pages, a horizontal-only 31-line page needed 15-16 distinct `(batch, frames)` keys and a mixed horizontal+vertical page needed 32; above capacity the FIFO cache missed on every revisit. The warmup shapes are unchanged. See `docs/adr/0002-plan-cache-capacity.md` for the measurements and what was not measured (real scans, per-plan memory).
+- **Plan cache is now LRU (was FIFO)**: hot `(orientation, batch, frames)` plans survive one-off scans. A pure cyclic scan over more keys than the capacity still misses every revisit; the 32-entry capacity, not the eviction policy, is what covers a page. Measured on a synthetic mixed page (debug build, `#[ignore]` real-model test): caching 32 plans raises RSS by roughly 0.4-0.5 GiB (about 13-17 MiB per plan, an upper bound that includes allocator retention). See `docs/adr/0002-plan-cache-capacity.md`.
+- **Recognizer plan cache holds 32 plans (was 16)**: on synthetic pages, a horizontal-only 31-line page needed 15-16 distinct `(batch, frames)` keys and a mixed horizontal+vertical page needed 32; above capacity the FIFO cache missed on every revisit. The warmup shapes are unchanged. See `docs/adr/0002-plan-cache-capacity.md` for the measurements and what was not measured (real scans, exact per-plan breakdown).
 
 ### Fixed
 
