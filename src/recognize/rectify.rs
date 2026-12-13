@@ -107,6 +107,16 @@ fn projective_map(quad: &[[f32; 2]; 4], width: usize, height: usize) -> Option<[
         rhs[i + 4] = f64::from(vs[i]);
     }
     let [a, b, c, d, e, f0, g, h] = solve(matrix, rhs)?;
+    invert_homography([a, b, c, d, e, f0, g, h])
+}
+
+/// Inverts a projective transform given its first eight coefficients
+/// `[a, b, c, d, e, f, g, h]` (the ninth is 1).
+///
+/// Returns `None` when the matrix is singular or the inverse is not finite: a
+/// subnormal determinant makes `1 / determinant` overflow to infinity, which
+/// would silently map pixels to bogus coordinates instead of failing.
+fn invert_homography([a, b, c, d, e, f0, g, h]: [f64; 8]) -> Option<[f64; 9]> {
     let cofactors = [
         (-f0).mul_add(h, e),
         c.mul_add(h, -b),
@@ -123,6 +133,9 @@ fn projective_map(quad: &[[f32; 2]; 4], width: usize, height: usize) -> Option<[
         return None;
     }
     let inverse_determinant = 1.0 / determinant;
+    if !inverse_determinant.is_finite() {
+        return None;
+    }
     Some(cofactors.map(|v| v * inverse_determinant))
 }
 
@@ -422,5 +435,57 @@ mod tests {
         assert!(
             (m[0] - 1.0).abs() < 1e-9 && (m[4] - 1.0).abs() < 1e-9 && (m[8] - 1.0).abs() < 1e-9
         );
+    }
+
+    #[test]
+    fn invert_homography_rejects_a_subnormal_determinant() {
+        // [tiny 0 0; 0 tiny 0; 0 0 1] has determinant tiny^2 = 1e-320
+        // (subnormal), so 1 / determinant overflows to infinity.
+        let tiny = 1e-160f64;
+        assert!(!(1.0 / (tiny * tiny)).is_finite());
+        assert!(invert_homography([tiny, 0.0, 0.0, 0.0, tiny, 0.0, 0.0, 0.0]).is_none());
+    }
+
+    #[test]
+    fn invert_homography_of_identity_is_identity() {
+        assert_eq!(
+            invert_homography([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]),
+            Some([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])
+        );
+    }
+
+    #[test]
+    fn projective_map_output_is_always_finite() {
+        for &w in &[1e-30f32, 1.0, 1e6, 1e30, f32::MAX] {
+            for &h in &[1e-30f32, 1.0, 1e6, 1e30, f32::MAX] {
+                let quad = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+                if let Some(m) = projective_map(&quad, 16, 8) {
+                    assert!(m.iter().all(|v| v.is_finite()), "quad {quad:?} -> {m:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn degenerate_quads_are_never_rectified() {
+        let gray = vec![255u8; 40 * 40];
+        let quads = [
+            [[5.0, 5.0]; 4],
+            [[0.0, 0.0], [5.0, 5.0], [10.0, 10.0], [15.0, 15.0]],
+            [[0.0, 0.0], [8.0, 0.0], [8.0, 4.0], [0.0, 4.0]],
+        ];
+        let mut checked = 0;
+        for quad in quads {
+            for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+                if is_degenerate(&quad, orientation) {
+                    checked += 1;
+                    assert!(
+                        rectify_line(&gray, 40, 40, &quad, orientation).is_none(),
+                        "degenerate quad {quad:?} was rectified"
+                    );
+                }
+            }
+        }
+        assert!(checked >= 2, "the sample must contain degenerate quads");
     }
 }
