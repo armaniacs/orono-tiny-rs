@@ -469,10 +469,8 @@ mod tests {
     /// Warping with any quad that yields an inverse homography never panics or
     /// produces non-finite pixels, and the inverse stays far below `f64` overflow.
     ///
-    /// Observed bound, not a proof: 2,489,930 successful inversions over coordinate
-    /// scales 1e-45..1e38 (half pushed toward collinearity) peaked at about 2.8e42,
-    /// so the 1e100 limit below leaves a wide margin. The sweep here is a smaller
-    /// slice of that run.
+    /// The 1e100 limit is a margin, not a derived bound: `f64` overflows near 1e308
+    /// and inverses of valid `f32` quads were seen only up to the low 1e40s.
     #[test]
     fn extreme_quads_keep_the_inverse_bounded_and_the_warp_finite() {
         let mut state = 0x60_60_60u64;
@@ -483,7 +481,7 @@ mod tests {
             ((state >> 11) as f64) / ((1u64 << 53) as f64)
         };
         let gray = vec![128u8; 64 * 64];
-        let mut inverted = 0u32;
+        let (mut inverted, mut collinear_inverted, mut large_inverted) = (0u32, 0u32, 0u32);
         for _ in 0..4_000 {
             let scale = 10f64.powi((next() * 84.0 - 45.0) as i32);
             let mut quad = [[0f32; 2]; 4];
@@ -493,7 +491,8 @@ mod tests {
                     ((next() * 2.0 - 1.0) * scale) as f32,
                 ];
             }
-            if next() < 0.5 {
+            let collinear = next() < 0.5;
+            if collinear {
                 let t = (next() * 1e-7 * scale) as f32;
                 quad[2] = [quad[1][0] + (quad[1][0] - quad[0][0]) * 0.5, quad[1][1] + t];
                 quad[3] = [quad[0][0] + (quad[1][0] - quad[0][0]) * 0.5, quad[0][1] + t];
@@ -504,6 +503,8 @@ mod tests {
                 };
                 if let Some(m) = projective_map(&quad, cw, ch) {
                     inverted += 1;
+                    collinear_inverted += u32::from(collinear);
+                    large_inverted += u32::from(scale >= 1e20);
                     assert!(
                         m.iter().all(|v| v.abs() < 1e100),
                         "{quad:?} {orientation:?} -> {m:?}"
@@ -514,10 +515,14 @@ mod tests {
                 }
             }
         }
+        // Floors well below the deterministic counts, so a change that rejects most
+        // quads (and silently drops the extreme coverage) fails here.
+        assert!(inverted > 2_000, "inverted: {inverted}");
         assert!(
-            inverted > 500,
-            "sweep must exercise the inversion: {inverted}"
+            collinear_inverted > 1_000,
+            "collinear: {collinear_inverted}"
         );
+        assert!(large_inverted > 500, "large scale: {large_inverted}");
     }
 
     #[test]

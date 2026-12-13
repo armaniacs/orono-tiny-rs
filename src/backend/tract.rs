@@ -1235,8 +1235,7 @@ mod tests {
         }
     }
 
-    /// Looks for `(batch, frames)` shapes whose concretization fails on the real
-    /// recognizers; PBI-61 only matters if such a shape exists.
+    /// Every probed `(batch, frames)` shape must concretize on the real recognizers.
     #[test]
     #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
     fn real_models_concretize_every_probed_shape() {
@@ -1258,9 +1257,7 @@ mod tests {
             }
         }
         println!("probed={probed} failures={}", failures.len());
-        for failure in &failures {
-            println!("{failure}");
-        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     /// Records plan-cache behavior on real pages, one backend over all of them.

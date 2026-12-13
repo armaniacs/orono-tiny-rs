@@ -9,7 +9,6 @@
 | 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
 |---|---|---|---|---|---|---|---|
 | 53 | [2026-12-13-53-backlog-relative-redirect-resolution.md](2026-12-13-53-backlog-relative-redirect-resolution.md) | redirect の相対 Location 解決 | backlog | 52 | Low | 3 | 未着手 |
-| 60 | [2026-12-14-60-backlog-investigate-huge-homography-inverse.md](2026-12-14-60-backlog-investigate-huge-homography-inverse.md) | 極端に大きい逆ホモグラフィ成分の下流影響調査 | backlog | 56 | Low | 1 | 調査済み・実害を再現できず（回帰テスト追加） |
 | 61 | [2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md](2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md) | plan concretize 失敗の再試行コスト抑制 | backlog | 45 | Low | 2 | 調査済み・前提不成立のため未実装（再開条件あり） |
 | 62 | [2026-12-14-62-backlog-map-ordered-work-queue.md](2026-12-14-62-backlog-map-ordered-work-queue.md) | map_ordered の待ち合わせ解消 | backlog | なし | Low | 2 | 計測済み・改善なしのため未実装（再開条件あり） |
 
@@ -95,6 +94,7 @@
 | 57 | [2026-12-14-57-fix-redirect-policy-strictness.md](archive/2026-12-14-57-fix-redirect-policy-strictness.md) | redirect ポリシーの定数・scheme 整理 | fix | 52 | Low | 1 | #65, #69 | ARCHIVED |
 | 58 | [2026-12-14-58-fix-plan-cache-test-comment.md](archive/2026-12-14-58-fix-plan-cache-test-comment.md) | plan cache 容量テストのコメント更新 | fix | 42, 45 | Low | 1 | #66, #69 | ARCHIVED |
 | 59 | [2026-12-14-59-fix-bounded-cache-insert-contract.md](archive/2026-12-14-59-fix-bounded-cache-insert-contract.md) | BoundedCache::insert 契約の明示 | fix | 45 | Low | 1 | #67, #69 | ARCHIVED |
+| 60 | [2026-12-14-60-backlog-investigate-huge-homography-inverse.md](archive/2026-12-14-60-backlog-investigate-huge-homography-inverse.md) | 極端に大きい逆ホモグラフィ成分の下流影響調査 | backlog | 56 | Low | 1 | #76 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 
