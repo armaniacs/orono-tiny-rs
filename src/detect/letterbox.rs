@@ -6,7 +6,7 @@
 //! and a nearest-neighbour affine-warp style validity mask.
 
 use crate::error::OronoError;
-use crate::parallel::{default_worker_count, for_each_chunk_mut};
+use crate::parallel::{default_worker_count, for_each_row_chunk_mut};
 
 pub(crate) const IMAGENET_MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 pub(crate) const IMAGENET_STD: [f32; 3] = [0.229, 0.224, 0.225];
@@ -75,9 +75,7 @@ fn resize_integer_area(
     let mut out = vec![0u8; nw * nh * 3];
     let stride = nw * 3;
     let inv = (1.0 / (sx * sy) as f64) as f32 as f64;
-    let rows_per_chunk = nh.div_ceil(workers).max(1);
-    for_each_chunk_mut(&mut out, rows_per_chunk * stride, |start, output| {
-        let first_row = start / stride;
+    for_each_row_chunk_mut(&mut out, stride, workers, |first_row, output| {
         for (local_row, row) in output.chunks_mut(stride).enumerate() {
             let y = first_row + local_row;
             for x in 0..nw {
@@ -134,9 +132,7 @@ fn resize_linear_area(
     let mut out = vec![0u8; nw * nh * 3];
     let stride = nw * 3;
     let px = |y: usize, x: usize, c: usize| i32::from(rgb[(y * width + x) * 3 + c]);
-    let rows_per_chunk = nh.div_ceil(workers).max(1);
-    for_each_chunk_mut(&mut out, rows_per_chunk * stride, |start, output| {
-        let first_row = start / stride;
+    for_each_row_chunk_mut(&mut out, stride, workers, |first_row, output| {
         for (local_row, row) in output.chunks_mut(stride).enumerate() {
             let y = first_row + local_row;
             let (y0, y1, wy0, wy1) = ty[y];
@@ -172,9 +168,7 @@ fn resize_area_rgb(
     let ty = axis_taps(height, nh);
     let stride = nw * 3;
     let mut horiz = vec![0f32; height * stride];
-    let rows_per_chunk = height.div_ceil(workers).max(1);
-    for_each_chunk_mut(&mut horiz, rows_per_chunk * stride, |start, output| {
-        let first_row = start / stride;
+    for_each_row_chunk_mut(&mut horiz, stride, workers, |first_row, output| {
         for (local_row, row) in output.chunks_mut(stride).enumerate() {
             let y = first_row + local_row;
             for (x, taps) in tx.iter().enumerate() {
@@ -192,9 +186,7 @@ fn resize_area_rgb(
     })?;
 
     let mut out = vec![0u8; nh * stride];
-    let output_rows_per_chunk = nh.div_ceil(workers).max(1);
-    for_each_chunk_mut(&mut out, output_rows_per_chunk * stride, |start, output| {
-        let first_row = start / stride;
+    for_each_row_chunk_mut(&mut out, stride, workers, |first_row, output| {
         let mut row = vec![0f32; stride];
         for (local_row, out_row) in output.chunks_mut(stride).enumerate() {
             let y = first_row + local_row;
@@ -254,24 +246,19 @@ fn build_detector_inputs_with_workers(
         .collect();
     let plane = size * size;
     let mut x = vec![0f32; 3 * plane];
-    let rows_per_chunk = size.div_ceil(workers).max(1);
-    // One scope covers all three colour planes. The chunk size is a whole number
-    // of rows, so a chunk never splits a row, and `start / size` is the global row
-    // index across the concatenated planes (row -> plane = row / size). Every row
-    // keeps the original per-column evaluation order, so the output is identical
-    // to the previous one-scope-per-plane loop.
-    for_each_chunk_mut(&mut x, rows_per_chunk * size, |start, output| {
-        let first_row = start / size;
+    // One scope covers all three colour planes, so the worker budget is split over
+    // 3 * size rows. `first_row` is the global row index across the concatenated
+    // planes (plane = row / size).
+    for_each_row_chunk_mut(&mut x, size, workers, |first_row, output| {
         for (local_row, row) in output.chunks_mut(size).enumerate() {
             let global_row = first_row + local_row;
             let c = global_row / size;
             let source_row = global_row % size;
             let table = &tables[c];
-            // If the resized nh or nw exceeds the canvas size (oversize input), the
-            // excess rows/columns remain white padding. The detector input is always
-            // exactly size x size.
+            // nh, nw <= size by construction (see `letterbox_geometry`), so the content
+            // rectangle always fits the canvas; everything outside it is white padding.
             for (col, value) in row.iter_mut().enumerate() {
-                *value = if source_row < nh.min(size) && col < nw.min(size) {
+                *value = if source_row < nh && col < nw {
                     table[usize::from(small[(source_row * nw + col) * 3 + c])]
                 } else {
                     table[255]
@@ -281,6 +268,9 @@ fn build_detector_inputs_with_workers(
     })?;
 
     // warpAffine INTER_NEAREST rounds the inverse coordinate at 10-bit precision.
+    // The valid rectangle is a subset of the content rectangle (nh x nw): on upscale
+    // the trailing destination pixels map past the last source pixel and are invalid
+    // even though they hold resized content.
     let inverse_x = 1.0 / f64::from(geometry.scale_x as f32);
     let inverse_y = 1.0 / f64::from(geometry.scale_y as f32);
     let inside = |p: usize, inverse: f64, length: usize| {
@@ -485,6 +475,89 @@ mod tests {
         let inputs = build_detector_inputs_with_workers(&rgb, width, height, 1024, 3).unwrap();
         assert_eq!(hash_f32(&inputs.x), 0x0a7b_c0b0_4cee_5325);
         assert_eq!(hash_bool(&inputs.valid), 0x48e4_31b1_0a6a_2325);
+    }
+
+    /// Every worker count, including ones that do not divide the row counts, must
+    /// reproduce the single-worker bytes for each resize branch and the plane pass.
+    #[test]
+    fn output_is_identical_for_every_worker_count() {
+        // 1024x512 -> integer 2x2 area; 1500x700 -> fractional area; 300x200 -> linear upscale.
+        for (width, height) in [(2048usize, 1024usize), (1500, 700), (300, 200)] {
+            let rgb = patterned_rgb(width, height, 37, 11);
+            let base = build_detector_inputs_with_workers(&rgb, width, height, 1024, 1).unwrap();
+            for workers in [2usize, 3, 4, 8] {
+                let got =
+                    build_detector_inputs_with_workers(&rgb, width, height, 1024, workers).unwrap();
+                assert_eq!(
+                    hash_f32(&got.x),
+                    hash_f32(&base.x),
+                    "{width}x{height} workers={workers} x"
+                );
+                assert_eq!(got.valid, base.valid, "{width}x{height} workers={workers}");
+            }
+        }
+    }
+
+    /// Independent expectation for the valid extent: a destination index `p` is
+    /// valid when the nearest source index `round(p * src / content)` (exact
+    /// rational arithmetic, ties away from zero) lies inside the source.
+    fn expected_valid_extent(src: usize, content: usize, size: usize) -> usize {
+        (0..size)
+            .take_while(|&p| {
+                (2 * p as u128 * src as u128 + content as u128) / (2 * content as u128)
+                    < src as u128
+            })
+            .count()
+    }
+
+    #[test]
+    fn valid_rect_matches_independent_computation() {
+        // 1x1 -> 1024 is upscaled by 1024: source index 0 covers destination [0, 512).
+        let inputs = build_detector_inputs(&[10, 20, 30], 1, 1, 1024).unwrap();
+        assert_eq!((inputs.geometry.nh, inputs.geometry.nw), (1024, 1024));
+        assert_eq!(inputs.valid.iter().filter(|v| **v).count(), 512 * 512);
+        assert!(inputs.valid[511 * 1024 + 511]);
+        assert!(!inputs.valid[511 * 1024 + 512]);
+        assert!(!inputs.valid[512 * 1024 + 511]);
+
+        for (width, height) in [
+            (1usize, 1usize),
+            (3, 2),
+            (1024, 512),
+            (4000, 50),
+            (1025, 2050),
+        ] {
+            let rgb = vec![128u8; width * height * 3];
+            let inputs = build_detector_inputs(&rgb, width, height, 1024).unwrap();
+            let g = inputs.geometry;
+            let (vw, vh) = (
+                expected_valid_extent(width, g.nw, 1024),
+                expected_valid_extent(height, g.nh, 1024),
+            );
+            assert!(
+                vw <= g.nw && vh <= g.nh,
+                "{width}x{height}: valid within content"
+            );
+            let valid_count = inputs.valid.iter().filter(|v| **v).count();
+            assert_eq!(valid_count, vw * vh, "{width}x{height}");
+            assert!(inputs.valid[(vh - 1) * 1024 + vw - 1], "{width}x{height}");
+        }
+    }
+
+    /// OpenCV `ResizeAreaFastVec` rounds the 2x2 box with `(sum + 2) >> 2`
+    /// (half up), while the general integer-ratio path rounds with `cvRound`
+    /// (half to even). A sum of 2 is the smallest value where they disagree.
+    #[test]
+    fn two_by_two_fast_path_rounds_half_up_unlike_general_half_even() {
+        // 2x2 source, channel sums: R = 2, G = 6, B = 4.
+        let rgb = [1, 3, 1, 1, 3, 1, 0, 0, 1, 0, 0, 1];
+        let out = resize_integer_area(&rgb, 2, 1, 1, 2, 2, 1).unwrap();
+        assert_eq!(out, [1, 2, 1]); // 0.5 -> 1, 1.5 -> 2, 1.0 -> 1
+        assert_eq!(round_half_even(2.0 / 4.0), 0.0);
+        assert_eq!(round_half_even(6.0 / 4.0), 2.0);
+        // The general path keeps half-even: a 1x2 box with sum 1 -> 0.5 -> 0.
+        let general = resize_integer_area(&[1, 0, 0, 0, 0, 0], 2, 1, 1, 2, 1, 1).unwrap();
+        assert_eq!(general, [0, 0, 0]);
     }
 
     /// Pins every `resize_area_rgb` branch (integer / non-integer downscale and
