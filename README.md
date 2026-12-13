@@ -90,6 +90,12 @@ let mut ocr = orono_tiny::OronoOcr::from_pretrained(None, orono_tiny::OronoConfi
 2. 環境変数 `ORONO_CACHE_DIR`
 3. OS 標準キャッシュ配下（`<os_cache>/orono-tiny/<revision>`）
 
+取得時の制限:
+
+- 本文は 1 ファイルあたり 256 MiB まで。`Content-Length` を信用せず、実際に読んだバイト数で打ち切ります。宣言長と受信長が違う場合は途中切れとして失敗します。
+- リダイレクトは、要求元ホストと `*.cdn.hf.co` にだけ従います。userinfo（`@`）やバックスラッシュを含む宛先、https から http への降格は拒否します。
+- 保存先のファイル名は単一のパス要素に限ります。検証に失敗した `.part` は残しません。
+
 ## 制限事項（上流モデル仕様）
 
 - 日本語の活字文書向けです。手書き・くずし字・縁取り装飾文字・表の構造復元・数式の LaTeX 化は対象外です。

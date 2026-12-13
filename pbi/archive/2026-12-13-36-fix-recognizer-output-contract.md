@@ -80,9 +80,13 @@ grep -n "outputs.first\|output_labels\|subs.is_empty\|steps.min" src/backend/tra
 - バケット padding により steps が original より大きくなるのは正常
 - ort backend 側の出力選択も同様に確認する
 
+## DoD 確認メモ（2026-12-14）
+
+- リファクタリング: 出力名の検証 `require_output_names` と形状検証 `validate_kibinago_logits_shape` を tract と ort が共有し、tract の出力選択は `select_output_by_label` にまとめた（`src/backend/`）。
+
 ## Definition of Done
 - [x] 全BDDシナリオが自動テストとしてパスする
 - [x] E2E/統合/単体のテストが揃っている
 - [x] コードレビュー完了
-- [ ] リファクタリング完了
+- [x] リファクタリング完了
 - [x] ドキュメント更新済み

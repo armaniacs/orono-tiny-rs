@@ -82,9 +82,13 @@ grep -n "__download_test_support\|rename\|Content-Length\|redirect" src/download
 - HF は CDN へ redirect する。許可ホストの列挙は実測で確認する（未検証のまま断定しない）
 - Content-Length は信頼せず、実読み取りバイト数で判定する
 
+## DoD 確認メモ（2026-12-14）
+
+- リファクタリング: `resolve_redirect` / `port_allowed` / `install_part` / `validate_asset_filename` に分割し、redirect の許可先を定数化した（`src/download.rs`）。ドキュメント: README の自動取得の節に取得時の制限を追記し、CHANGELOG に追記した。
+
 ## Definition of Done
 - [x] 全BDDシナリオが自動テストとしてパスする
 - [x] E2E/統合/単体のテストが揃っている
 - [x] コードレビュー完了
-- [ ] リファクタリング完了
-- [ ] ドキュメント更新済み
+- [x] リファクタリング完了
+- [x] ドキュメント更新済み

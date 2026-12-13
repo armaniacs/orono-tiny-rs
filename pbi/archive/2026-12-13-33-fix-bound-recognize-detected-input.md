@@ -71,9 +71,13 @@ grep -rn "budget\|BUDGET\|crops" src/recognize/
 - 正当な大頁を拒否しないよう、上限は PBI-21 の実測式に基づく
 - 既存 PBI-22 の分割結果の不変性（PBI-26）を壊さない
 
+## DoD 確認メモ（2026-12-14）
+
+- リファクタリング: 予算計算を `crop_bytes` / `request_retained_bytes` / `check_crops_budget` / `max_items_within_budget` に分離し、定数に根拠コメントを付けた（`src/recognize/mod.rs`）。
+
 ## Definition of Done
 - [x] 全BDDシナリオが自動テストとしてパスする
 - [x] E2E/統合/単体のテストが揃っている
 - [x] コードレビュー完了
-- [ ] リファクタリング完了
+- [x] リファクタリング完了
 - [x] rustdoc / 設計書更新済み

@@ -73,9 +73,13 @@ grep -rn "axis_taps\|to_rgb8\|vec!\[" src/detect/
 - `DynamicImage::to_rgb8` 自体が確保するため、検査は変換前に行う
 - 上限を厳しくしすぎると正当な高解像度スキャンを拒否する。実測のピークメモリ（PBI-21 の推定式）から逆算する
 
+## DoD 確認メモ（2026-12-14）
+
+- リファクタリング: 入力サイズ検査を `check_input_size` に一本化し、`detect` と `recognize_detected` が共有する（`src/detect/mod.rs`、`src/recognize/mod.rs`）。
+
 ## Definition of Done
 - [x] 全BDDシナリオが自動テストとしてパスする
 - [x] E2E/統合/単体のテストが揃っている
 - [x] コードレビュー完了
-- [ ] リファクタリング完了
+- [x] リファクタリング完了
 - [x] rustdoc 更新済み
