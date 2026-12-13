@@ -82,6 +82,6 @@ grep -n "host_allowed\|ALLOWED_REDIRECT_HOST_SUFFIXES" src/download.rs
 ## Definition of Done
 - [x] 全 BDD シナリオが自動テストとして実装されパスする
 - [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] リファクタリング完了（グリーン後）
 - [x] ドキュメント更新済み

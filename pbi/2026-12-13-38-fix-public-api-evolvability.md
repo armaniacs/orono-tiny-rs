@@ -114,6 +114,6 @@ grep -rn "non_exhaustive\|intra_threads\|Io(" src/
 - [x] テストカバレッジが基準を満たす（E2E/統合/単体）
 - [x] 0.1.2 との公開 API 差分が全て CHANGELOG の Breaking changes と移行ガイドに記載されている
 - [x] バージョンが 0.2.0 に更新されている
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] リファクタリング完了
 - [x] ドキュメント更新済み

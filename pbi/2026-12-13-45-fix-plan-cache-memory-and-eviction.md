@@ -96,6 +96,6 @@ grep -n "MAX_PLAN_CACHE_ENTRIES\|struct BoundedCache\|type SharedPlan" src/backe
 ## Definition of Done
 - [x] 全 BDD シナリオが自動テストとして実装されパスする（計測系は記録として残す）
 - [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] リファクタリング完了（グリーン後）
 - [x] ドキュメント更新済み（ADR 0002）

@@ -83,6 +83,6 @@ grep -n "outputs.first\|output_labels\|subs.is_empty\|steps.min" src/backend/tra
 ## Definition of Done
 - [x] 全BDDシナリオが自動テストとしてパスする
 - [x] E2E/統合/単体のテストが揃っている
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [ ] リファクタリング完了
 - [x] ドキュメント更新済み
