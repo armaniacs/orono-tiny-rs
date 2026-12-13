@@ -1170,8 +1170,8 @@ mod tests {
             .filter(|key| backend.plan_stats.hit_keys.contains(key))
             .count();
         println!("warmup keys reused by page: {reused}/{}", warm_keys.len());
-        // Batch-1 warmup shapes only match single-line chunks of exactly 8 or
-        // 32 frames, so a low reuse rate is expected on a varied page.
+        // Batch-1 warmup shapes only match single-line chunks in the 8- or
+        // 32-frame bucket, so a low reuse rate is expected on a varied page.
         assert!(reused >= 1, "no warmup key was reused by the page");
     }
 
