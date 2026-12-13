@@ -319,7 +319,7 @@ fn load_detector(bytes: &[u8]) -> Result<SharedPlan, OronoError> {
     let mut model = tract_onnx::onnx()
         .model_for_read(&mut &bytes[..])
         .map_err(|err| OronoError::BackendInit(format!("failed to parse koume model: {err:?}")))?;
-    require_output_names("koume", &output_labels(&model), &DETECTOR_OUTPUTS)?;
+    require_output_names("koume", &output_labels("koume", &model)?, &DETECTOR_OUTPUTS)?;
     model
         .set_input_fact(
             0,
@@ -358,12 +358,13 @@ fn load_detector(bytes: &[u8]) -> Result<SharedPlan, OronoError> {
 fn load_recognizer(bytes: &[u8], tag: &str) -> Result<(TypedModel, SharedPlan), OronoError> {
     let fail = |what: &str, err: String| OronoError::BackendInit(format!("{tag}: {what}: {err}"));
     let parse = || {
-        tract_onnx::onnx()
+        let mut model = tract_onnx::onnx()
             .model_for_read(&mut &bytes[..])
-            .map_err(|err| fail("failed to parse model", format!("{err:?}")))
+            .map_err(|err| fail("failed to parse model", format!("{err:?}")))?;
+        select_output_by_label(&mut model, tag, RECOGNIZER_OUTPUT)?;
+        Ok::<_, OronoError>(model)
     };
     let model = parse()?;
-    require_output_names(tag, &output_labels(&model), &[RECOGNIZER_OUTPUT])?;
     let base = model
         .into_typed()
         .map_err(|err| fail("failed to type model", format!("{err:?}")))?
@@ -383,16 +384,15 @@ fn load_recognizer(bytes: &[u8], tag: &str) -> Result<(TypedModel, SharedPlan), 
 fn concretize(base: &TypedModel, batch: usize, frames: usize) -> Result<SharedPlan, OronoError> {
     let length = frames * KIBINAGO_FRAME_WIDTH;
     let mut subs: HashMap<Symbol, TDim> = HashMap::new();
-    if let Some(symbol) = base.symbols.get("batch") {
-        subs.insert(symbol, (batch as i64).to_dim());
-    }
-    if let Some(symbol) = base.symbols.get("length") {
-        subs.insert(symbol, (length as i64).to_dim());
-    }
-    if subs.is_empty() {
-        return Err(OronoError::Inference(
-            "recognizer model has no batch/length symbols to concretize".to_string(),
-        ));
+    // Both symbols are required: binding only one would leave the plan
+    // partly symbolic and silently unspecialized.
+    for (name, value) in [("batch", batch), ("length", length)] {
+        let symbol = base.symbols.get(name).ok_or_else(|| {
+            OronoError::Inference(format!(
+                "recognizer model has no {name:?} symbol to concretize"
+            ))
+        })?;
+        subs.insert(symbol, (value as i64).to_dim());
     }
     base.set_symbols(&subs)
         .map_err(|err| {
@@ -420,15 +420,49 @@ fn decode_logits(
 }
 
 /// Collects ONNX output names in outlet order for contract validation.
-fn output_labels(model: &InferenceModel) -> Vec<String> {
-    let Ok(outlets) = model.output_outlets() else {
-        return Vec::new();
-    };
-    outlets
-        .iter()
-        .filter_map(|outlet| model.outlet_label(*outlet))
-        .map(str::to_string)
-        .collect()
+fn output_labels(tag: &str, model: &InferenceModel) -> Result<Vec<String>, OronoError> {
+    labels_or_init_error(
+        tag,
+        model.output_outlets().map(|outlets| {
+            outlets
+                .iter()
+                .filter_map(|outlet| model.outlet_label(*outlet))
+                .map(str::to_string)
+                .collect()
+        }),
+    )
+}
+
+/// Keeps an outlet-listing failure as the root cause instead of letting it
+/// surface later as a misleading "missing output".
+fn labels_or_init_error<E: std::fmt::Debug>(
+    tag: &str,
+    labels: Result<Vec<String>, E>,
+) -> Result<Vec<String>, OronoError> {
+    labels.map_err(|err| OronoError::BackendInit(format!("{tag}: failed to list outputs: {err:?}")))
+}
+
+/// Prunes the model to the single output named `label`, so a custom model that
+/// lists other outputs first cannot feed the wrong tensor to the decoder.
+fn select_output_by_label(
+    model: &mut InferenceModel,
+    tag: &str,
+    label: &str,
+) -> Result<(), OronoError> {
+    require_output_names(tag, &output_labels(tag, model)?, &[label])?;
+    let outlets = model
+        .output_outlets()
+        .map_err(|err| OronoError::BackendInit(format!("{tag}: failed to list outputs: {err:?}")))?
+        .to_vec();
+    let selected = outlets
+        .into_iter()
+        .find(|outlet| model.outlet_label(*outlet) == Some(label))
+        .ok_or_else(|| {
+            OronoError::BackendInit(format!("{tag} is missing required output {label:?}"))
+        })?;
+    model
+        .select_output_outlets(&[selected])
+        .map_err(|err| OronoError::BackendInit(format!("{tag}: failed to prune outputs: {err:?}")))
 }
 
 #[cfg(test)]
@@ -774,5 +808,124 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn varint(mut value: u64, out: &mut Vec<u8>) {
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+
+    fn field_bytes(field: u64, payload: &[u8], out: &mut Vec<u8>) {
+        varint((field << 3) | 2, out);
+        varint(payload.len() as u64, out);
+        out.extend_from_slice(payload);
+    }
+
+    fn field_varint(field: u64, value: u64, out: &mut Vec<u8>) {
+        varint(field << 3, out);
+        varint(value, out);
+    }
+
+    fn value_info(name: &str) -> Vec<u8> {
+        let mut dim = Vec::new();
+        field_varint(1, 2, &mut dim);
+        let mut shape = Vec::new();
+        field_bytes(1, &dim, &mut shape);
+        let mut tensor = Vec::new();
+        field_varint(1, 1, &mut tensor);
+        field_bytes(2, &shape, &mut tensor);
+        let mut ty = Vec::new();
+        field_bytes(1, &tensor, &mut ty);
+        let mut info = Vec::new();
+        field_bytes(1, name.as_bytes(), &mut info);
+        field_bytes(2, &ty, &mut info);
+        info
+    }
+
+    fn node(op: &str, input: &str, output: &str) -> Vec<u8> {
+        let mut node = Vec::new();
+        field_bytes(1, input.as_bytes(), &mut node);
+        field_bytes(2, output.as_bytes(), &mut node);
+        field_bytes(4, op.as_bytes(), &mut node);
+        node
+    }
+
+    /// `x: f32[2]` with outputs listed as `[aux = Identity(x), logits = Neg(x)]`.
+    fn two_output_model_bytes() -> Vec<u8> {
+        let mut graph = Vec::new();
+        field_bytes(1, &node("Identity", "x", "aux"), &mut graph);
+        field_bytes(1, &node("Neg", "x", "logits"), &mut graph);
+        field_bytes(2, b"g", &mut graph);
+        field_bytes(11, &value_info("x"), &mut graph);
+        field_bytes(12, &value_info("aux"), &mut graph);
+        field_bytes(12, &value_info("logits"), &mut graph);
+        let mut opset = Vec::new();
+        field_varint(2, 13, &mut opset);
+        let mut model = Vec::new();
+        field_varint(1, 8, &mut model);
+        field_bytes(7, &graph, &mut model);
+        field_bytes(8, &opset, &mut model);
+        model
+    }
+
+    fn run_selected(label: &str) -> Result<Vec<f32>, OronoError> {
+        let bytes = two_output_model_bytes();
+        let mut model = tract_onnx::onnx()
+            .model_for_read(&mut &bytes[..])
+            .expect("synthetic model parses");
+        select_output_by_label(&mut model, "test", label)?;
+        let plan = model
+            .into_optimized()
+            .and_then(|model| model.into_runnable())
+            .expect("synthetic model builds");
+        let input = Tensor::from_shape(&[2], &[1.0f32, 2.0]).expect("input tensor");
+        let outputs = plan.run(tvec!(input.into())).expect("synthetic model runs");
+        assert_eq!(outputs.len(), 1);
+        let view = outputs[0].to_plain_array_view::<f32>().expect("f32 output");
+        Ok(view.iter().copied().collect())
+    }
+
+    #[test]
+    fn select_output_by_label_uses_named_output_not_first() {
+        assert_eq!(run_selected("logits").unwrap(), vec![-1.0, -2.0]);
+        assert_eq!(run_selected("aux").unwrap(), vec![1.0, 2.0]);
+    }
+
+    #[test]
+    fn select_output_by_label_reports_missing_output() {
+        let err = run_selected("nope").unwrap_err();
+        assert!(matches!(err, OronoError::BackendInit(_)));
+        assert!(err.to_string().contains("missing required output"));
+    }
+
+    #[test]
+    fn labels_or_init_error_preserves_root_cause() {
+        let err = labels_or_init_error::<&str>("m", Err("outlets exploded")).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("outlets exploded"), "{message}");
+        assert!(!message.contains("missing"), "{message}");
+    }
+
+    #[test]
+    fn concretize_requires_both_symbols() {
+        let bytes = two_output_model_bytes();
+        let base = tract_onnx::onnx()
+            .model_for_read(&mut &bytes[..])
+            .unwrap()
+            .into_typed()
+            .unwrap()
+            .into_decluttered()
+            .unwrap();
+        assert!(matches!(
+            concretize(&base, 1, 1),
+            Err(OronoError::Inference(_))
+        ));
     }
 }
