@@ -7,8 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-14
+
+### Breaking changes
+
+The list below was derived from `cargo semver-checks --baseline-rev v0.1.2 --release-type patch` (3 lints failed) plus manual review of behavior changes that the tool does not report. Rewrite examples are in the "Migrating from 0.1 to 0.2" section of the crate-level rustdoc (docs.rs).
+
+- **`OronoConfig` is `#[non_exhaustive]`** (`struct_marked_non_exhaustive`). Struct literals and `..OronoConfig::default()` no longer compile downstream. Use `OronoConfig::default().with_runtime(..)`, `.with_det_score_threshold(..)`, `.with_det_min_area(..)`, `.with_max_batch_size(..)`, `.with_verify_sha256(..)` and `.with_intra_threads(..)`.
+- **`OronoError` is `#[non_exhaustive]`** (`enum_marked_non_exhaustive`). `match` needs a wildcard arm.
+- **`RuntimeKind` is `#[non_exhaustive]`** (`enum_marked_non_exhaustive`). `match` needs a wildcard arm.
+- **`OronoError::Io` changed shape** (`enum_tuple_variant_changed_kind`): `Io(std::io::Error)` is now `Io { operation: &'static str, path: PathBuf, source: std::io::Error }`. The display message includes the operation and path.
+- **`From<std::io::Error> for OronoError` was removed** as a consequence of the `Io` change; convert explicitly or map into your own error type.
+- **`intra_threads = Some(_)` with `RuntimeKind::Tract` is now `OronoError::InvalidConfig`** (previously silently ignored). Not reported by semver-checks.
+- **`Debug` for `ModelBytes` prints byte lengths only** (previously the full byte contents). Not reported by semver-checks.
+- **Stricter limits and output contract** (not reported by semver-checks; details under Changed and Fixed): images above 65,535 px per side or 2^27 pixels return `OronoError::InputTooLarge`; model files that are not regular files or exceed 64 MiB (ONNX) / 8 MiB (`vocab.json`) return `OronoError::Io`; empty model files return `OronoError::ModelFormat`; over-budget `recognize_detected` input returns `OronoError::BudgetExceeded`; a recognizer reporting too few output steps returns `OronoError::UnexpectedOutputShape`; and short lines may be recognized differently from 0.1.x because every request now runs at the bucket width.
+
+### Added
+
+- `OronoConfig::with_runtime`, `with_det_score_threshold`, `with_det_min_area`, `with_max_batch_size`, `with_verify_sha256`, `with_intra_threads`.
+
 ### Changed
 
+- Docs links that pointed at `docs/` (excluded from the published package) are now absolute URLs.
+- A unit test keeps the `max_batch_size` rustdoc (worker count, 256 MiB budget, multiplier 6) in sync with the internal constants.
 - README version wording now matches `Cargo.toml` and the PBI ledger, and `docs/release-checklist.md` records the sync step for future releases.
 - `recognize_detected` rustdoc now lists the error precedence in the implemented order: `InputTooLarge`, degenerate-quad `Inference`, then `BudgetExceeded`.
 - **Redirect policy tightened**: the CDN apex is derived from the allowed suffix, and the origin-port exception now also requires the origin scheme (`http://host:9999` no longer legitimizes `https://host:9999`).
@@ -37,29 +58,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Download redirects are restricted to the origin and `*.cdn.hf.co`**: the client no longer trusts every `*.hf.co` / `*.huggingface.co` host (or any port on them), matching the hosts actually observed serving the pinned assets (2026-12-14). The origin's own port stays usable for local/test servers; other explicit ports must be 443 (`https`) or 80 (`http`).
 - **Stricter recognizer output contract**: the tract backend now selects the recognizer output by its `logits` label (as the detector does) instead of taking the first output, and a failing `output_outlets()` is reported as `BackendInit` with the root cause instead of surfacing as "missing output". Concretizing a recognizer plan now requires both the `batch` and `length` symbols. `recognize_detected` returns `OronoError::UnexpectedOutputShape` when a backend reports `steps == 0` or `steps` smaller than a line's frame count, instead of silently dropping trailing characters; larger `steps` from bucket padding stays valid. The ort backend already selected `logits` by name.
 - `recognize_detected` now bounds memory for untrusted line lists: the rectified crops of the whole page are checked against a 256 MiB budget before any crop is allocated, and each recognizer request (packed input plus logits counted twice for the `to_vec` copy) is shrunk or rejected to fit. Over-budget input returns the new `OronoError::BudgetExceeded` instead of allocating.
-
-## [0.2.0] - 2026-12-13
-
-### Breaking changes
-
-The list below was derived from `cargo semver-checks --baseline-rev v0.1.2 --release-type patch` (3 lints failed) plus manual review of behavior changes that the tool does not report. Rewrite examples are in the "Migrating from 0.1 to 0.2" section of the crate-level rustdoc (docs.rs).
-
-- **`OronoConfig` is `#[non_exhaustive]`** (`struct_marked_non_exhaustive`). Struct literals and `..OronoConfig::default()` no longer compile downstream. Use `OronoConfig::default().with_runtime(..)`, `.with_det_score_threshold(..)`, `.with_det_min_area(..)`, `.with_max_batch_size(..)`, `.with_verify_sha256(..)` and `.with_intra_threads(..)`.
-- **`OronoError` is `#[non_exhaustive]`** (`enum_marked_non_exhaustive`). `match` needs a wildcard arm.
-- **`RuntimeKind` is `#[non_exhaustive]`** (`enum_marked_non_exhaustive`). `match` needs a wildcard arm.
-- **`OronoError::Io` changed shape** (`enum_tuple_variant_changed_kind`): `Io(std::io::Error)` is now `Io { operation: &'static str, path: PathBuf, source: std::io::Error }`. The display message includes the operation and path.
-- **`From<std::io::Error> for OronoError` was removed** as a consequence of the `Io` change; convert explicitly or map into your own error type.
-- **`intra_threads = Some(_)` with `RuntimeKind::Tract` is now `OronoError::InvalidConfig`** (previously silently ignored). Not reported by semver-checks.
-- **`Debug` for `ModelBytes` prints byte lengths only** (previously the full byte contents). Not reported by semver-checks.
-
-### Added
-
-- `OronoConfig::with_runtime`, `with_det_score_threshold`, `with_det_min_area`, `with_max_batch_size`, `with_verify_sha256`, `with_intra_threads`.
-
-### Changed
-
-- Docs links that pointed at `docs/` (excluded from the published package) are now absolute URLs.
-- A unit test keeps the `max_batch_size` rustdoc (worker count, 256 MiB budget, multiplier 6) in sync with the internal constants.
 
 ## [0.1.2] - 2026-12-13
 
