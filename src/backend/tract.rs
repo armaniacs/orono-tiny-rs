@@ -82,7 +82,12 @@ impl<K: Eq + Hash + Copy, V> BoundedCache<K, V> {
         }
     }
 
-    fn insert(&mut self, key: K, value: V) {
+    /// Inserts only when `key` is absent.
+    ///
+    /// An existing key keeps its value and only has its recency refreshed; this
+    /// is defensive because `concretized_plan` inserts after a miss. Callers
+    /// must not rely on this method to overwrite a cached plan.
+    fn insert_if_absent(&mut self, key: K, value: V) {
         if self.map.contains_key(&key) {
             // Keep the original value (callers only insert after a miss) but
             // refresh recency: an insert of an existing key is still a use.
@@ -188,7 +193,7 @@ impl TractBackend {
             batch,
             frames,
         )?;
-        self.plans.insert(key, plan);
+        self.plans.insert_if_absent(key, plan);
         Ok(())
     }
 
@@ -631,18 +636,18 @@ mod tests {
         let mut cache: BoundedCache<u32, u32> = BoundedCache::new(2);
         assert!(cache.get(&1).is_none());
 
-        cache.insert(1, 10);
-        cache.insert(2, 20);
+        cache.insert_if_absent(1, 10);
+        cache.insert_if_absent(2, 20);
         assert_eq!(cache.get(&1), Some(&10));
         assert_eq!(cache.get(&2), Some(&20));
         assert_eq!(cache.len(), 2);
 
-        // Re-inserting an existing key keeps the original value but refreshes
-        // recency, so 2 becomes the eviction candidate.
-        cache.insert(1, 99);
+        // An existing key keeps the original value but refreshes recency, so 2
+        // becomes the eviction candidate.
+        cache.insert_if_absent(1, 99);
         assert_eq!(cache.get(&1), Some(&10));
 
-        cache.insert(3, 30);
+        cache.insert_if_absent(3, 30);
         assert_eq!(cache.len(), 2);
         assert!(cache.get(&2).is_none());
         assert_eq!(cache.get(&1), Some(&10));
@@ -652,8 +657,8 @@ mod tests {
     #[test]
     fn plan_cache_capacity_one_keeps_only_the_latest() {
         let mut cache: BoundedCache<u32, u32> = BoundedCache::new(1);
-        cache.insert(1, 1);
-        cache.insert(2, 2);
+        cache.insert_if_absent(1, 1);
+        cache.insert_if_absent(2, 2);
         assert!(cache.get(&1).is_none());
         assert_eq!(cache.get(&2), Some(&2));
     }
@@ -666,7 +671,7 @@ mod tests {
         let mut cache: BoundedCache<u32, ()> = BoundedCache::new(4);
         for key in TRACE {
             if cache.get(&key).is_none() {
-                cache.insert(key, ());
+                cache.insert_if_absent(key, ());
             }
         }
         for key in [0u32, 1, 2] {
@@ -690,7 +695,7 @@ mod tests {
                         if pass == 1 {
                             second_pass_misses += 1;
                         }
-                        cache.insert(key, ());
+                        cache.insert_if_absent(key, ());
                     }
                 }
             }

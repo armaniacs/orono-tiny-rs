@@ -28,10 +28,10 @@ Scenario: 契約違反を debug で検出する（採用時）
 ```
 
 ## 受け入れ基準
-- [ ] 既存キー insert の意味（値は保持・recency のみ更新）がメソッド名または doc で明確
-- [ ] 既存キーの値が変わらないことをテストで固定
-- [ ] （任意）`debug_assert!(!self.map.contains_key(&key), ...)` を足す場合は `#[cfg(debug_assertions)] #[should_panic]` テストを追加
-- [ ] `plan_cache_evicts_the_least_recently_used` が通る
+- [x] 既存キー insert の意味（値は保持・recency のみ更新）がメソッド名または doc で明確（`insert_if_absent` へ改名）
+- [x] 既存キーの値が変わらないことをテストで固定
+- [x] （任意項目）`debug_assert!` は採用しない: 既存キーの防御経路を debug/release 共通で維持し、契約は改名と doc で示す
+- [x] `plan_cache_evicts_the_least_recently_used` が通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -78,8 +78,8 @@ grep -n "fn insert" src/backend/tract.rs
 - `#[should_panic]` テストは `cfg(debug_assertions)` を付けないと release で落ちる。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み
