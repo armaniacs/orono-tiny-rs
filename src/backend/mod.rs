@@ -94,6 +94,60 @@ pub(crate) struct RecognizerBatch {
     pub input: Vec<f32>,
 }
 
+/// Single source of truth for recognizer input contracts shared by every backend.
+///
+/// Requires `batch >= 1`, `frames >= 1` and
+/// `input_len == batch * frames * KIBINAGO_FRAME_WIDTH * KIBINAGO_SHORT_SIDE`.
+/// Returns the padded sequence length (`frames * KIBINAGO_FRAME_WIDTH`).
+#[cfg_attr(not(any(feature = "tract", feature = "ort")), allow(dead_code))]
+pub(crate) fn validate_recognizer_input(
+    batch: usize,
+    frames: usize,
+    input_len: usize,
+) -> Result<usize, OronoError> {
+    if batch == 0 {
+        return Err(OronoError::Inference(
+            "recognizer batch must be at least 1".to_string(),
+        ));
+    }
+    if frames == 0 {
+        return Err(OronoError::Inference(
+            "recognizer frames must be at least 1".to_string(),
+        ));
+    }
+    let length = frames * KIBINAGO_FRAME_WIDTH;
+    let expected = batch
+        .checked_mul(length)
+        .and_then(|value| value.checked_mul(KIBINAGO_SHORT_SIDE));
+    if expected != Some(input_len) {
+        return Err(OronoError::Inference(format!(
+            "unexpected recognizer input length: expected {}, got {input_len}",
+            expected.map_or_else(|| "overflow".to_string(), |value| value.to_string()),
+        )));
+    }
+    Ok(length)
+}
+
+/// Runs the detector, converting a backend panic into [`OronoError::Inference`]
+/// that keeps the panic payload.
+pub(crate) fn run_detector_guarded(
+    backend: &mut dyn InferenceBackend,
+    x: &[f32],
+    valid: &[bool],
+) -> Result<Vec<f32>, OronoError> {
+    // AssertUnwindSafe: after a panic the caller propagates the Err and never
+    // relies on backend-internal state of this call; inputs are shared slices.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        backend.run_detector(x, valid)
+    }))
+    .unwrap_or_else(|payload| {
+        Err(OronoError::Inference(format!(
+            "detector panicked: {}",
+            crate::parallel::panic_message(payload.as_ref())
+        )))
+    })
+}
+
 /// Checks that a loaded ONNX model exposes every required output name.
 ///
 /// Catches wiring mistakes early (for example, passing recognizer bytes as the
@@ -200,6 +254,8 @@ pub(crate) trait InferenceBackend: Send {
         batches
             .into_iter()
             .map(|request| {
+                // AssertUnwindSafe: a panicking backend only yields Err for this
+                // request; callers treat the whole page as failed.
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     self.run_recognizer(
                         request.orientation,
@@ -208,10 +264,12 @@ pub(crate) trait InferenceBackend: Send {
                         &request.input,
                     )
                 }))
-                .unwrap_or_else(|_| {
-                    Err(OronoError::Inference(
-                        "parallel worker panicked".to_string(),
-                    ))
+                .unwrap_or_else(|payload| {
+                    Err(OronoError::Inference(format!(
+                        "{}: {}",
+                        crate::parallel::WORKER_PANIC_PREFIX,
+                        crate::parallel::panic_message(payload.as_ref())
+                    )))
                 })
             })
             .collect()
@@ -253,6 +311,74 @@ mod tests {
         assert!(validate_kibinago_logits_shape(&[2, 8, 8707], 2, 128).is_err());
         assert!(validate_kibinago_logits_shape(&[2, 7, 8708], 2, 128).is_err());
         assert!(validate_kibinago_logits_shape(&[1, 8, 8708], 2, 128).is_err());
+    }
+
+    #[test]
+    fn validate_recognizer_input_enforces_one_contract() {
+        let per_frame = KIBINAGO_FRAME_WIDTH * KIBINAGO_SHORT_SIDE;
+        assert_eq!(
+            validate_recognizer_input(2, 3, 2 * 3 * per_frame).unwrap(),
+            3 * KIBINAGO_FRAME_WIDTH
+        );
+        for (batch, frames, len) in [
+            (0, 1, 0),
+            (1, 0, 0),
+            (1, 1, 0),
+            (1, 1, per_frame - 1),
+            (1, 1, per_frame + 1),
+            (2, 3, 3 * per_frame),
+            (usize::MAX, 2, 0),
+        ] {
+            assert!(
+                matches!(
+                    validate_recognizer_input(batch, frames, len),
+                    Err(OronoError::Inference(_))
+                ),
+                "batch={batch} frames={frames} len={len}"
+            );
+        }
+    }
+
+    struct PanickingDetector;
+
+    impl InferenceBackend for PanickingDetector {
+        fn run_detector(&mut self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+            panic!("mock detector crash");
+        }
+
+        fn run_recognizer(
+            &mut self,
+            _orientation: Orientation,
+            _batch: usize,
+            _frames: usize,
+            _x: &[f32],
+        ) -> Result<(usize, Vec<f32>), OronoError> {
+            panic!("mock recognizer crash");
+        }
+    }
+
+    #[test]
+    fn detector_panic_becomes_err_with_payload() {
+        let err = run_detector_guarded(&mut PanickingDetector, &[], &[]).unwrap_err();
+        assert!(matches!(
+            err,
+            OronoError::Inference(ref m) if m == "detector panicked: mock detector crash"
+        ));
+    }
+
+    #[test]
+    fn default_batch_runner_keeps_recognizer_panic_payload() {
+        let request = RecognizerBatch {
+            orientation: Orientation::Horizontal,
+            batch: 1,
+            frames: 1,
+            input: Vec::new(),
+        };
+        let results = PanickingDetector.run_recognizer_batches(vec![request]);
+        assert!(matches!(
+            results[0],
+            Err(OronoError::Inference(ref m)) if m == "parallel worker panicked: mock recognizer crash"
+        ));
     }
 
     #[cfg(any(feature = "tract", feature = "ort"))]

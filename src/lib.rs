@@ -286,7 +286,7 @@ impl OronoOcr {
         let size = KOUME_INPUT_SIZE;
         let blank = vec![0.0f32; 3 * size * size];
         let valid = vec![true; size * size];
-        self.backend.run_detector(&blank, &valid)?;
+        crate::backend::run_detector_guarded(self.backend.as_mut(), &blank, &valid)?;
 
         for orientation in [Orientation::Vertical, Orientation::Horizontal] {
             for frames in WARMUP_FRAMES {

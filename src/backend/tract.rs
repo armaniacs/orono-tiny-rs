@@ -18,8 +18,8 @@ use tract_onnx::prelude::*;
 
 use crate::backend::{
     require_output_names, validate_kibinago_logits_shape, validate_koume_text_logits_shape,
-    InferenceBackend, RecognizerBatch, KIBINAGO_FRAME_WIDTH, KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE,
-    MAX_PLAN_CACHE_ENTRIES,
+    validate_recognizer_input, InferenceBackend, RecognizerBatch, KIBINAGO_FRAME_WIDTH,
+    KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE, MAX_PLAN_CACHE_ENTRIES,
 };
 use crate::error::OronoError;
 use crate::loader::ModelBundle;
@@ -202,7 +202,7 @@ impl InferenceBackend for TractBackend {
         x: &[f32],
     ) -> Result<(usize, Vec<f32>), OronoError> {
         let vertical = orientation == Orientation::Vertical;
-        let plan = if valid_recognizer_input(batch, frames, x.len()) {
+        let plan = if validate_recognizer_input(batch, frames, x.len()).is_ok() {
             self.cached_recognizer_plan(vertical, batch, frames)
         } else {
             None
@@ -223,12 +223,17 @@ impl InferenceBackend for TractBackend {
             .iter()
             .map(|request| {
                 let vertical = request.orientation == Orientation::Vertical;
-                let plan =
-                    if valid_recognizer_input(request.batch, request.frames, request.input.len()) {
-                        self.cached_recognizer_plan(vertical, request.batch, request.frames)
-                    } else {
-                        None
-                    };
+                let plan = if validate_recognizer_input(
+                    request.batch,
+                    request.frames,
+                    request.input.len(),
+                )
+                .is_ok()
+                {
+                    self.cached_recognizer_plan(vertical, request.batch, request.frames)
+                } else {
+                    None
+                };
                 (
                     plan,
                     self.recognizer_fallback[orientation_index(vertical)].clone(),
@@ -251,7 +256,7 @@ impl InferenceBackend for TractBackend {
     }
 }
 
-/// Flattens a tract plain view, asserting the C-order contract of
+/// Flattens a tract plain view, checking the C-order contract of
 /// `to_plain_array_view`.
 ///
 /// In tract 0.23.11, `to_plain_array_view` builds an `ArrayViewD` with
@@ -261,19 +266,12 @@ impl InferenceBackend for TractBackend {
 fn plain_view_slice<'a, T>(
     view: &'a tract_ndarray::ArrayViewD<'_, T>,
 ) -> Result<&'a [T], OronoError> {
-    debug_assert!(view.is_standard_layout());
     view.as_slice().ok_or_else(|| {
         OronoError::Inference(
             "tract plain view violated the C-order contract; re-check the tract upgrade notes"
                 .to_string(),
         )
     })
-}
-
-fn valid_recognizer_input(batch: usize, frames: usize, input_len: usize) -> bool {
-    batch > 0
-        && frames > 0
-        && input_len == batch * frames * KIBINAGO_FRAME_WIDTH * KIBINAGO_SHORT_SIDE
 }
 
 fn run_recognizer_with_plans(
@@ -284,25 +282,7 @@ fn run_recognizer_with_plans(
     frames: usize,
     x: &[f32],
 ) -> Result<(usize, Vec<f32>), OronoError> {
-    if batch == 0 {
-        return Err(OronoError::Inference(
-            "recognizer batch must be at least 1".to_string(),
-        ));
-    }
-    if frames == 0 {
-        return Err(OronoError::Inference(
-            "recognizer frames must be at least 1".to_string(),
-        ));
-    }
-    let length = frames * KIBINAGO_FRAME_WIDTH;
-    let per_item = length * KIBINAGO_SHORT_SIDE;
-    if x.len() != batch * per_item {
-        return Err(OronoError::Inference(format!(
-            "unexpected recognizer input length: expected {}, got {}",
-            batch * per_item,
-            x.len()
-        )));
-    }
+    let length = validate_recognizer_input(batch, frames, x.len())?;
     let shape4: [usize; 4] = if orientation == Orientation::Vertical {
         [batch, 1, length, KIBINAGO_SHORT_SIDE]
     } else {
@@ -456,6 +436,17 @@ mod tests {
     use super::*;
     use crate::backend::VOCAB_SIZE;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn plain_view_slice_returns_err_for_non_contiguous_view() {
+        let array = tract_ndarray::Array2::<f32>::zeros((2, 3));
+        let transposed = array.t();
+        let view = transposed.into_dyn();
+        assert!(matches!(
+            plain_view_slice(&view),
+            Err(OronoError::Inference(_))
+        ));
+    }
 
     // Contract tests for `Tensor::from_shape`, the one conversion both input
     // builders (`run_detector` / `run_recognizer_with_plans`) use. They pin the

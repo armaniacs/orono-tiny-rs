@@ -5,6 +5,24 @@ use crate::error::OronoError;
 /// Conservative automatic worker cap shared by CPU-bound preprocessing and inference.
 pub(crate) const MAX_WORKERS: usize = 4;
 
+/// Prefix of every error produced from a panicking parallel worker.
+pub(crate) const WORKER_PANIC_PREFIX: &str = "parallel worker panicked";
+
+/// Renders a panic payload; `panic!` payloads are `&str` or `String` in practice.
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_string()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "non-string panic payload".to_string()
+    }
+}
+
+fn worker_panic(payload: &(dyn std::any::Any + Send)) -> OronoError {
+    OronoError::Inference(format!("{WORKER_PANIC_PREFIX}: {}", panic_message(payload)))
+}
+
 pub(crate) fn default_worker_count() -> usize {
     std::thread::available_parallelism()
         .map(|count| count.get())
@@ -24,16 +42,14 @@ where
 {
     let workers = workers.max(1).min(items.len().max(1));
     if workers == 1 || items.len() <= 1 {
+        // AssertUnwindSafe: `items` is only read and `f` is `Fn`; a panic discards
+        // the partially collected results, so no inconsistent state is observed.
         return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             items.iter().map(&f).collect::<Vec<_>>()
         }))
-        .unwrap_or_else(|_| {
+        .unwrap_or_else(|payload| {
             (0..items.len())
-                .map(|_| {
-                    Err(OronoError::Inference(
-                        "parallel worker panicked".to_string(),
-                    ))
-                })
+                .map(|_| Err(worker_panic(payload.as_ref())))
                 .collect()
         });
     }
@@ -45,11 +61,9 @@ where
             handles
                 .into_iter()
                 .map(|handle| {
-                    handle.join().unwrap_or_else(|_| {
-                        Err(OronoError::Inference(
-                            "parallel worker panicked".to_string(),
-                        ))
-                    })
+                    handle
+                        .join()
+                        .unwrap_or_else(|payload| Err(worker_panic(payload.as_ref())))
                 })
                 .collect::<Vec<_>>()
         });
@@ -70,11 +84,13 @@ where
 {
     let chunk_size = chunk_size.max(1);
     if items.len() <= chunk_size {
-        f(0, items);
-        return Ok(());
+        // AssertUnwindSafe: on panic the caller receives Err and must discard
+        // `items`, which may be partially written.
+        return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(0, items)))
+            .map_err(|payload| worker_panic(payload.as_ref()));
     }
 
-    let panicked = std::thread::scope(|scope| {
+    let panics = std::thread::scope(|scope| {
         let f = &f;
         let handles: Vec<_> = items
             .chunks_mut(chunk_size)
@@ -84,19 +100,15 @@ where
                 scope.spawn(move || f(offset, chunk))
             })
             .collect();
-        let mut panicked = false;
+        let mut first: Option<OronoError> = None;
         for handle in handles {
-            panicked |= handle.join().is_err();
+            if let Err(payload) = handle.join() {
+                first.get_or_insert_with(|| worker_panic(payload.as_ref()));
+            }
         }
-        panicked
+        first
     });
-    if panicked {
-        Err(OronoError::Inference(
-            "parallel worker panicked".to_string(),
-        ))
-    } else {
-        Ok(())
-    }
+    panics.map_or(Ok(()), Err)
 }
 
 /// Splits `items` into whole rows of `row_len` and runs `f(first_row, rows)` on at
@@ -193,7 +205,7 @@ mod tests {
         assert_eq!(results[0].as_ref().unwrap(), &0);
         assert!(matches!(
             results[1],
-            Err(OronoError::Inference(ref message)) if message == "parallel worker panicked"
+            Err(OronoError::Inference(ref message)) if message == "parallel worker panicked: simulated worker panic"
         ));
         assert_eq!(results[2].as_ref().unwrap(), &20);
         assert_eq!(results[3].as_ref().unwrap(), &30);
@@ -228,7 +240,24 @@ mod tests {
             }
         });
         assert!(
-            matches!(result, Err(OronoError::Inference(ref message)) if message == "parallel worker panicked")
+            matches!(result, Err(OronoError::Inference(ref message)) if message == "parallel worker panicked: simulated worker panic")
         );
+    }
+
+    #[test]
+    fn for_each_chunk_mut_converts_single_chunk_fast_path_panics() {
+        let mut values = vec![0usize; 4];
+        let result = for_each_chunk_mut(&mut values, 8, |_, _| panic!("fast path boom"));
+        assert!(matches!(
+            result,
+            Err(OronoError::Inference(ref message)) if message == "parallel worker panicked: fast path boom"
+        ));
+    }
+
+    #[test]
+    fn panic_message_handles_str_string_and_opaque_payloads() {
+        assert_eq!(panic_message(&"literal"), "literal");
+        assert_eq!(panic_message(&String::from("owned")), "owned");
+        assert_eq!(panic_message(&42u8), "non-string panic payload");
     }
 }
