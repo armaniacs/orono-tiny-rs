@@ -5,6 +5,8 @@
 //! is resolved at runtime from `ORT_DYLIB_PATH` (or the process default) when a
 //! backend is actually constructed.
 
+use std::sync::Mutex;
+
 use ort::environment::Environment;
 use ort::session::{HasSelectedOutputs, OutputSelector, RunOptions, Session};
 use ort::value::Tensor;
@@ -70,7 +72,7 @@ impl OrtBackend {
 
     /// Loads all three models from memory and validates their I/O contracts.
     fn build_inner(bundle: &ModelBundle, intra_threads: Option<usize>) -> Result<Self, OronoError> {
-        let environment = load_environment()?;
+        let environment = ENVIRONMENT.get_or_init(load_environment)?;
 
         let detector_options = RunOptions::new()
             .map_err(|err| {
@@ -202,6 +204,46 @@ impl InferenceBackend for OrtBackend {
         let shape: Vec<usize> = shape.iter().map(|&dimension| dimension as usize).collect();
         let steps = validate_kibinago_logits_shape(&shape, batch, length)?;
         Ok((steps, data.to_vec()))
+    }
+}
+
+/// Process-wide ORT environment shared by every backend.
+///
+/// `ort` allows exactly one environment per process: `EnvironmentBuilder::build`
+/// fails once a first one was created, even after that one was dropped. The
+/// environment is therefore built once and cloned (it is `Arc`-backed) for each
+/// backend. Consequently `ORT_DYLIB_PATH` is read only by the first successful
+/// construction; later changes to it are ignored for the process lifetime.
+static ENVIRONMENT: SharedInit<Environment> = SharedInit::new();
+
+/// Lazily initialized, clone-shared value. Failed initializations are not
+/// cached, so a later call may retry (e.g. after `ORT_DYLIB_PATH` is fixed).
+struct SharedInit<T> {
+    slot: Mutex<Option<T>>,
+}
+
+impl<T: Clone> SharedInit<T> {
+    const fn new() -> Self {
+        Self {
+            slot: Mutex::new(None),
+        }
+    }
+
+    /// The lock is held while `init` runs so concurrent callers never race to
+    /// build a second environment.
+    fn get_or_init(&self, init: impl FnOnce() -> Result<T, OronoError>) -> Result<T, OronoError> {
+        // A panic inside `init` (caught by `from_bundle`) poisons the lock but
+        // leaves the slot untouched, so recovering the guard is sound.
+        let mut slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(value) = slot.as_ref() {
+            return Ok(value.clone());
+        }
+        let value = init()?;
+        *slot = Some(value.clone());
+        Ok(value)
     }
 }
 
@@ -375,6 +417,68 @@ mod tests {
     }
 
     #[test]
+    fn shared_init_runs_once_and_shares_value() {
+        let cell: SharedInit<u32> = SharedInit::new();
+        let mut calls = 0;
+        assert_eq!(
+            cell.get_or_init(|| {
+                calls += 1;
+                Ok(7)
+            })
+            .unwrap(),
+            7
+        );
+        assert_eq!(
+            cell.get_or_init(|| {
+                calls += 1;
+                Ok(9)
+            })
+            .unwrap(),
+            7
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn shared_init_retries_after_failure() {
+        let cell: SharedInit<u32> = SharedInit::new();
+        let err = cell.get_or_init(|| Err(OronoError::BackendInit("boom".into())));
+        assert!(matches!(err, Err(OronoError::BackendInit(_))));
+        assert_eq!(cell.get_or_init(|| Ok(3)).unwrap(), 3);
+    }
+
+    #[test]
+    fn shared_init_survives_panic_in_init() {
+        let cell: SharedInit<u32> = SharedInit::new();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = cell.get_or_init(|| panic!("init panic"));
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(cell.get_or_init(|| Ok(5)).unwrap(), 5);
+    }
+
+    #[test]
+    fn shared_init_concurrent_callers_init_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cell: SharedInit<u32> = SharedInit::new();
+        let calls = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let value = cell
+                        .get_or_init(|| {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            Ok(1)
+                        })
+                        .unwrap();
+                    assert_eq!(value, 1);
+                });
+            }
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn from_bundle_rejects_garbage_bytes() {
         let bundle = ModelBundle {
             detector_onnx: b"not-an-onnx-model".to_vec(),
@@ -387,5 +491,31 @@ mod tests {
             Err(err) => err,
         };
         assert!(matches!(err, OronoError::BackendInit(_)));
+    }
+
+    #[test]
+    #[ignore = "requires ORT_DYLIB_PATH and local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn second_backend_and_recovery_after_malformed_model() {
+        if std::env::var("ORT_DYLIB_PATH")
+            .unwrap_or_default()
+            .is_empty()
+        {
+            eprintln!("skipping: ORT_DYLIB_PATH is not set");
+            return;
+        }
+        let dir = std::env::var("ORONO_MODELS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| std::path::PathBuf::from("orono-tiny-models"));
+        let good = ModelBundle::from_dir(&dir, true).expect("verified bundle must load");
+        let bad = ModelBundle {
+            detector_onnx: b"not-an-onnx-model".to_vec(),
+            recognizer_vertical_onnx: b"not-an-onnx-model".to_vec(),
+            recognizer_horizontal_onnx: b"not-an-onnx-model".to_vec(),
+            vocab: fixture_vocab(),
+        };
+        let _first = OrtBackend::from_bundle(&good, None).expect("first backend must build");
+        let _second = OrtBackend::from_bundle(&good, None).expect("second backend must build");
+        assert!(OrtBackend::from_bundle(&bad, None).is_err());
+        OrtBackend::from_bundle(&good, None).expect("backend must build after a failure");
     }
 }
