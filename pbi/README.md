@@ -6,10 +6,10 @@
 
 | 順序 | ID / ファイル | 概要 | 種別 | 依存 | RICE 優先度 | SP | PR | 状態 |
 |---|---|---|---|---|---|---|---|---|
-| 16 | [2026-12-13-16-feat-line-level-parallelism.md](2026-12-13-16-feat-line-level-parallelism.md) | 行単位並列化（認識＋検出前後処理、`std::thread::scope`、公開API不変） | feat | なし | High（最大の高速化余地） | 8 | - | DONE (レビュー待ち) |
-| 17 | [2026-12-13-17-feat-recognizer-frame-bucketing.md](2026-12-13-17-feat-recognizer-frame-bucketing.md) | 認識器フレームバケット統合（推論呼び出し削減、公開API不変） | feat | なし | Medium | 3 | - | DONE (レビュー待ち) |
-| 18 | [2026-12-13-18-feat-eliminate-hot-loop-copies.md](2026-12-13-18-feat-eliminate-hot-loop-copies.md) | ホットループのコピー排除（ピークメモリ削減、公開API不変） | feat | なし | Medium（hygiene） | 3 | - | DONE (レビュー待ち) |
-| 19 | [2026-12-13-19-feat-ctc-decode-pruning.md](2026-12-13-19-feat-ctc-decode-pruning.md) | CTCデコード高速化（等価性保証つき、公開API不変） | feat | なし | Low（効果検証後に判断） | 3 | - | DONE (レビュー待ち) |
+| 16 | [2026-12-13-16-feat-line-level-parallelism.md](2026-12-13-16-feat-line-level-parallelism.md) | 行単位並列化（認識＋検出前後処理、`std::thread::scope`、公開API不変） | feat | なし | High（最大の高速化余地） | 8 | #20 | DONE (レビュー待ち) |
+| 17 | [2026-12-13-17-feat-recognizer-frame-bucketing.md](2026-12-13-17-feat-recognizer-frame-bucketing.md) | 認識器フレームバケット統合（推論呼び出し削減、公開API不変） | feat | なし | Medium | 3 | #21 | DONE (レビュー待ち) |
+| 18 | [2026-12-13-18-feat-eliminate-hot-loop-copies.md](2026-12-13-18-feat-eliminate-hot-loop-copies.md) | ホットループのコピー排除（ピークメモリ削減、公開API不変） | feat | なし | Medium（hygiene） | 3 | #22 | DONE (レビュー待ち) |
+| 19 | [2026-12-13-19-feat-ctc-decode-pruning.md](2026-12-13-19-feat-ctc-decode-pruning.md) | CTCデコード高速化（等価性保証つき、公開API不変） | feat | なし | Low（効果検証後に判断） | 3 | #23 | DONE (レビュー待ち) |
 | 20 | [2026-12-13-20-fix-panic-free-batch-packing.md](2026-12-13-20-fix-panic-free-batch-packing.md) | バッチ詰め直しのパニックフリー化（不変条件破壊を `OronoError` で返す） | fix | なし | Medium | 1 | - | READY |
 | 21 | [2026-12-13-21-fix-measure-and-document-inflight-memory.md](2026-12-13-21-fix-measure-and-document-inflight-memory.md) | 認識器ピークメモリの実測と推定式の文書化（コード変更なし） | fix | なし | High | 1 | - | DONE (レビュー待ち) |
 | 22 | [2026-12-13-22-fix-bound-recognizer-inflight-memory.md](2026-12-13-22-fix-bound-recognizer-inflight-memory.md) | 認識器の同時実行バッチ数を上限化（ピークメモリの予算制御） | fix | 21 | High | 2 | - | READY |
@@ -28,7 +28,7 @@
 
 | 指摘 ID | 内容 | 対応 PBI |
 |---|---|---|
-| R-01 | バケット化の実モデル等価性が手動 eval のみ（全行の入力形状が変わる） | 22 |
+| R-01 | バケット化の実モデル等価性が手動 eval のみ（全行の入力形状が変わる） | 25 |
 | R-02 | 並列化で `workers × max_batch_size` 分の logits が同時常駐しピークメモリが乗算（測定・文書化と上限実装で分割） | 21, 22 |
 | R-03 | `append_padded_crop` のスライス添字が不変条件破壊でパニック（既存のパニック→`OronoError` 方針の外） | 20 |
 | R-04 | 到達不能な「not contiguous」エラー分岐（tract は常に C-order ビュー） | 27 |

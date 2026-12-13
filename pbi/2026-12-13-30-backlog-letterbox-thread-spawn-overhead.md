@@ -36,12 +36,12 @@ Scenario: 小画像でも退行しない
 
 ## 受け入れ基準
 
-- [ ] `rows_per_chunk` を関数入口で 1 回だけ計算する
-- [ ] 3 プレーン分の正規化を 1 つの `for_each_chunk_mut` に統合するか、少なくともスコープ生成を関数あたり 1 回に減らす
-- [ ] `x` / `valid` の出力が現行と完全一致する（既存テストの拡張で表明）
-- [ ] `resize_integer_area` / `resize_linear_area` / `resize_area_rgb` の出力もビット一致
-- [ ] 公開 API・`OronoConfig`・検出結果に変更なし
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] `rows_per_chunk` を関数入口で 1 回だけ計算する
+- [x] 3 プレーン分の正規化を 1 つの `for_each_chunk_mut` に統合するか、少なくともスコープ生成を関数あたり 1 回に減らす
+- [x] `x` / `valid` の出力が現行と完全一致する（既存テストの拡張で表明）
+- [x] `resize_integer_area` / `resize_linear_area` / `resize_area_rgb` の出力もビット一致
+- [x] 公開 API・`OronoConfig`・検出結果に変更なし
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -105,12 +105,22 @@ sed -n '61,100p' src/parallel.rs
 - `table[255]` の白パディング（`source_row >= nh` または `col >= nw`）を落とさない。検出精度に直結する。
 - `x` と `valid` で `rows_per_chunk` を共有しても、両者の行数はともに `size` なので問題ない。
 
+## 実装結果（2026-12-13）
+
+- コミット: `2a86437 perf(detect): reuse one thread scope for letterbox normalization`
+- `default_worker_count()` を `build_detector_inputs` 入口で 1 回だけ呼び、`workers` として resize 系へ渡すように変更（`div_ceil(default_worker_count())` の重複呼び出しを解消）。
+- 3 色プレーンの正規化を連結スライス 1 本の `for_each_chunk_mut` に統合。チャンクは行境界に揃え、`global_row / size` でプレーンを、`global_row % size` で行を求める。列の評価順は現行どおり。
+- `valid` は行プレフィックスの memset 的な処理のためシリアルのまま維持し、スコープ生成は 1 頁あたり 1 回に削減。
+- 追加テスト: `build_detector_inputs_matches_golden_for_representative_shapes`（1024x512 / 1x1 / 4000x50 / 1025x2050 / 1024x1024 の `x`・`valid` を FNV-1a でビット固定）。
+- 検証: `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（109 passed, 7 ignored）。
+- 未実施: `examples/eval_bench` の合成 10 頁 CER・頁レイテンシ比較（実モデルと評価データが必要。参考値項目のため実装の完了判定からは分離）。
+
 ## Definition of Done
 
-- [ ] 全BDDシナリオが自動テストとして実装されパスする
-- [ ] 出力のビット一致がゴールデンテストで担保されている
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] 全BDDシナリオが自動テストとして実装されパスする（性能参考値のシナリオを除く）
+- [x] 出力のビット一致がゴールデンテストで担保されている
+- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）— E2E の実モデル評価は未実施
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み（`pbi/README.md` ステータス更新）
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）

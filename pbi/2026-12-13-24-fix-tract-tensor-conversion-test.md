@@ -36,12 +36,12 @@ Scenario: 正常系のバイト一致は従来どおり確認される
 
 ## 受け入れ基準
 
-- [ ] 長さ不一致（要素数不足・過剰）で `Tensor::from_shape` が `Err` を返すテストを追加する
-- [ ] 0 要素（`shape` に 0 を含む）の扱いをテストで固定する
-- [ ] 既存のバイト一致テストを維持しつつ、「旧経路も同じ aligned copy を通るため同経路比較である」旨をコメントに明記する
-- [ ] テストの意図が「tract 更新時の契約検出」であることをテスト名またはコメントで示す
-- [ ] 公開 API・`OronoError` の型・既存の 99 passed に変更なし
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] 長さ不一致（要素数不足・過剰）で `Tensor::from_shape` が `Err` を返すテストを追加する
+- [x] 0 要素（`shape` に 0 を含む）の扱いをテストで固定する
+- [x] 既存のバイト一致テストを維持しつつ、「旧経路も同じ aligned copy を通るため同経路比較である」旨をコメントに明記する
+- [x] テストの意図が「tract 更新時の契約検出」であることをテスト名またはコメントで示す
+- [x] 公開 API・`OronoError` の型・既存テストに変更なし（総数は他 PBI 追加分を含む 109 passed）
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -107,12 +107,23 @@ grep -n "invalid koume input shape\|invalid recognizer input" -B 3 -A 2 src/back
 - 0 要素テンソルは `to_plain_array_view` の `from_shape(&[], ...)` 分岐と関係する。`as_slice()` が `Some(&[])` になることを確認しておく（PBI-27 の前提）。
 - テストを増やすだけで実装を変えない。`Tensor::from_shape` をラップする独自関数を導入しない（公開しない・依存を増やさない）。
 
+## 実装結果（2026-12-13）
+
+- コミット: `9a24ec2 test(tract): pin tensor conversion contracts for upstream upgrades`
+- 本番コード変更なし。`src/backend/tract.rs` のテストのみ。
+- `tensor_from_slice_matches_legacy_array_conversion` を `tensor_from_shape_matches_legacy_array_bytes` へ改名し、旧 `Array → Tensor` 経路も同じ aligned copy を通る「同経路比較」であることをコメントで明示。
+- 追加テスト:
+  - `tensor_from_shape_rejects_data_length_mismatch`（f32 の不足・過剰、bool マスクの不足・過剰）
+  - `tensor_from_shape_accepts_zero_element_shapes`（`[0, 3]` と空データ、0 次元でも長さ検証は効くこと）
+  - `tensor_from_shape_dtype_follows_element_type`（dtype は要素型で決まり、`from_shape` 単体では dtype 不一致 `Err` を作れないこと）
+- 検証: `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（109 passed, 7 ignored）。
+
 ## Definition of Done
 
-- [ ] 全BDDシナリオが自動テストとして実装されパスする
-- [ ] テストが「同経路比較」であることがコメントで明示されている
-- [ ] テストカバレッジが基準を満たす（単体）
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] 全BDDシナリオが自動テストとして実装されパスする
+- [x] テストが「同経路比較」であることがコメントで明示されている
+- [x] テストカバレッジが基準を満たす（単体）
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み（`pbi/README.md` ステータス更新）
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）

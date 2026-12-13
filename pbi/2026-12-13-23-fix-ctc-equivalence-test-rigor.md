@@ -116,7 +116,7 @@ grep -n "NAN\|is_nan" src/recognize/ctc.rs
 - [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 - [ ] コードレビュー完了（コントローラ待ち）
 - [x] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み（CHANGELOG の主張表現、`pbi/README.md` ステータス）
+- [x] ドキュメント更新済み（CHANGELOG の主張表現、`pbi/README.md` ステータス）
 
 ## 実装結果（2026-12-13）
 
