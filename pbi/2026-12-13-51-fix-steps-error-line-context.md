@@ -21,9 +21,9 @@ Scenario: steps=0 はリクエスト全体の異常として報告される
 ```
 
 ## 受け入れ基準
-- [ ] `steps < original_frames` のエラーに line index / orientation / quad が含まれる
-- [ ] steps==0 の扱い（行特定不能）がコメントで説明されている
-- [ ] 既存テスト `steps_shorter_than_original_frames_is_an_unexpected_output_shape` を文脈確認まで拡張
+- [x] `steps < original_frames` のエラーに line index / orientation / quad が含まれる
+- [x] steps==0 の扱い（行特定不能）がコメントで説明されている
+- [x] 既存テスト `steps_shorter_than_original_frames_is_an_unexpected_output_shape` を文脈確認まで拡張（後続 slot の行番号テストも追加）
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -69,8 +69,8 @@ sed -n '390,440p' src/recognize/mod.rs
 - steps==0 は行を特定できないので、無理に行番号を付けない。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み

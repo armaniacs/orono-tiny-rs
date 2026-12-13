@@ -395,6 +395,8 @@ fn recognize_lines_with_budget(
 
         for (output, (_, _frames, members)) in outputs.into_iter().zip(jobs) {
             let (steps, logits) = output?;
+            // The request as a whole produced no time steps, so no line can be
+            // named; per-line context starts below, where slots map to `lines`.
             if steps == 0 {
                 return Err(OronoError::UnexpectedOutputShape {
                     expected: "at least one output time step".to_string(),
@@ -430,7 +432,10 @@ fn recognize_lines_with_budget(
                 // steps than the line has frames would silently drop its tail.
                 if steps < original_frames {
                     return Err(OronoError::UnexpectedOutputShape {
-                        expected: format!("at least {original_frames} steps"),
+                        expected: format!(
+                            "line {index} ({:?}, quad {:?}): at least {original_frames} steps",
+                            lines[*index].orientation, lines[*index].quad
+                        ),
                         actual: format!("{steps} steps"),
                     });
                 }
@@ -1507,7 +1512,33 @@ mod tests {
         let err = ocr
             .recognize_detected(&page(), &[horizontal_width(150.0, 200.0)])
             .unwrap_err();
-        assert!(matches!(err, OronoError::UnexpectedOutputShape { .. }));
+        let msg = err.to_string();
+        assert!(
+            matches!(err, OronoError::UnexpectedOutputShape { .. }),
+            "{err:?}"
+        );
+        assert!(msg.contains("line 0"), "{msg}");
+        assert!(msg.contains("Horizontal"), "{msg}");
+        assert!(msg.contains("quad"), "{msg}");
+    }
+
+    #[test]
+    fn steps_shorter_than_a_later_members_frames_names_that_line() {
+        // Both lines share a bucket (32 frames) but have 25 and 27 frames;
+        // 26 steps is enough for the first line and short for the second.
+        let backend = RecordingBackend {
+            steps_override: Some(26),
+            ..RecordingBackend::default()
+        };
+        let mut ocr = engine(backend, 32);
+        let lines = [horizontal_width(10.0, 121.0), horizontal_width(50.0, 135.0)];
+        let err = ocr.recognize_detected(&page(), &lines).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            matches!(err, OronoError::UnexpectedOutputShape { .. }),
+            "{err:?}"
+        );
+        assert!(msg.contains("line 1"), "{msg}");
     }
 
     #[test]
