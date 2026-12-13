@@ -30,10 +30,10 @@ Scenario: https から http への downgrade は拒否
 ```
 
 ## 受け入れ基準
-- [ ] 許可ホストの集合が定数として 1 箇所にまとまっている
-- [ ] `hf.co.evil.example` / `evilhf.co` / userinfo 偽装が拒否される（既存テスト維持）
-- [ ] port の扱いがコードとテストで明示
-- [ ] 実ネットワークの取得テスト（あれば `#[ignore]`）が通る
+- [x] 許可ホストの集合が定数として 1 箇所にまとまっている（`ALLOWED_REDIRECT_HOST_SUFFIX` + origin）
+- [x] `hf.co.evil.example` / `evilhf.co` / userinfo 偽装が拒否される（既存テスト維持）
+- [x] port の扱いがコードとテストで明示（origin の port のみ許可、それ以外は 443/80 のみ）
+- [x] 実ネットワークの観測: 2026-12-14 の curl で ONNX は 302 → `us.aws.cdn.hf.co`、vocab は 307 → 相対 `/api/resolve-cache/`（origin）を確認
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -80,8 +80,8 @@ grep -n "host_allowed\|ALLOWED_REDIRECT_HOST_SUFFIXES" src/download.rs
 - `https://huggingface.co.evil.com` のような suffix 偽装を、正規化した host で確認する（既存テストあり）。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み

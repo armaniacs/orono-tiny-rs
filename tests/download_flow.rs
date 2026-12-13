@@ -380,6 +380,28 @@ fn redirect_to_disallowed_host_is_rejected_and_nothing_saved() {
 }
 
 #[test]
+fn same_origin_relative_redirect_is_followed() {
+    // Matches the observed Hugging Face pattern (307 with a relative Location).
+    let dir = temp_cache_dir("relative_redirect");
+    let body = b"payload".to_vec();
+    let hash = sha256_hex(&body);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/resolve/pinned-rev/f.bin".to_string(),
+        MockResponse::Redirect("/resolve/pinned-rev/real.bin".to_string()),
+    );
+    routes.insert(
+        "/resolve/pinned-rev/real.bin".to_string(),
+        MockResponse::Ok(body.clone()),
+    );
+    let server = MockServer::start(routes);
+    ensure_assets_from_base_url(&dir, &server.base_url, &[("f.bin", &hash)]).unwrap();
+    assert_eq!(fs::read(dir.join("f.bin")).unwrap(), body);
+    assert_eq!(server.requests(), 2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn filename_escaping_cache_dir_is_rejected() {
     let parent = temp_cache_dir("traversal");
     let dir = parent.join("cache");
