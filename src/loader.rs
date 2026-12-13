@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
@@ -13,18 +14,18 @@ use crate::vocab::Vocab;
 
 /// Loaded and verified Orono Tiny model weights and CTC vocabulary.
 #[derive(Clone)]
-pub(crate) struct ModelBundle {
+pub(crate) struct ModelBundle<'a> {
     #[allow(dead_code)]
-    pub(crate) detector_onnx: Vec<u8>,
+    pub(crate) detector_onnx: Cow<'a, [u8]>,
     #[allow(dead_code)]
-    pub(crate) recognizer_vertical_onnx: Vec<u8>,
+    pub(crate) recognizer_vertical_onnx: Cow<'a, [u8]>,
     #[allow(dead_code)]
-    pub(crate) recognizer_horizontal_onnx: Vec<u8>,
+    pub(crate) recognizer_horizontal_onnx: Cow<'a, [u8]>,
     #[allow(dead_code)]
     pub(crate) vocab: Vocab,
 }
 
-impl std::fmt::Debug for ModelBundle {
+impl std::fmt::Debug for ModelBundle<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ModelBundle")
             .field("detector_onnx_len", &self.detector_onnx.len())
@@ -40,17 +41,20 @@ impl std::fmt::Debug for ModelBundle {
     }
 }
 
-impl ModelBundle {
+impl<'a> ModelBundle<'a> {
     /// Reads the four required files once from `dir`, optionally verifies their pinned
     /// official SHA-256 digests, and parses/validates `vocab.json`.
-    pub(crate) fn from_dir(dir: &Path, verify_sha256: bool) -> Result<Self, OronoError> {
+    pub(crate) fn from_dir(
+        dir: &Path,
+        verify_sha256: bool,
+    ) -> Result<ModelBundle<'static>, OronoError> {
         Self::from_dir_with_checksums(dir, verify_sha256, &OFFICIAL_CHECKSUMS)
     }
 
     /// Validates in-memory model bytes with optional official SHA-256 verification and
     /// parses/validates `vocab.json`.
     pub(crate) fn from_bytes(
-        bundle: ModelBytes<'_>,
+        bundle: ModelBytes<'a>,
         verify_sha256: bool,
     ) -> Result<Self, OronoError> {
         Self::from_bytes_with_checksums(bundle, verify_sha256, &OFFICIAL_CHECKSUMS)
@@ -61,13 +65,23 @@ impl ModelBundle {
         dir: &Path,
         verify_sha256: bool,
         expected: &ExpectedChecksums<'_>,
-    ) -> Result<Self, OronoError> {
-        let detector_onnx = read_required_file(dir, DETECTOR_FILENAME, DETECTOR_MAX_BYTES)?;
+    ) -> Result<ModelBundle<'static>, OronoError> {
+        Self::from_dir_with_reader(dir, verify_sha256, expected, read_required_file)
+    }
+
+    /// Reads each file through `read` exactly once; tests inject a counting reader.
+    pub(crate) fn from_dir_with_reader(
+        dir: &Path,
+        verify_sha256: bool,
+        expected: &ExpectedChecksums<'_>,
+        mut read: impl FnMut(&Path, &str, u64) -> Result<Vec<u8>, OronoError>,
+    ) -> Result<ModelBundle<'static>, OronoError> {
+        let detector_onnx = read(dir, DETECTOR_FILENAME, DETECTOR_MAX_BYTES)?;
         let recognizer_vertical_onnx =
-            read_required_file(dir, RECOGNIZER_VERTICAL_FILENAME, RECOGNIZER_MAX_BYTES)?;
+            read(dir, RECOGNIZER_VERTICAL_FILENAME, RECOGNIZER_MAX_BYTES)?;
         let recognizer_horizontal_onnx =
-            read_required_file(dir, RECOGNIZER_HORIZONTAL_FILENAME, RECOGNIZER_MAX_BYTES)?;
-        let vocab_json = read_required_file(dir, VOCAB_FILENAME, VOCAB_MAX_BYTES)?;
+            read(dir, RECOGNIZER_HORIZONTAL_FILENAME, RECOGNIZER_MAX_BYTES)?;
+        let vocab_json = read(dir, VOCAB_FILENAME, VOCAB_MAX_BYTES)?;
 
         verify_all_and_parse(
             ModelBytes {
@@ -79,25 +93,25 @@ impl ModelBundle {
             verify_sha256,
             expected,
         )
-        .map(|vocab| Self {
-            detector_onnx,
-            recognizer_vertical_onnx,
-            recognizer_horizontal_onnx,
+        .map(|vocab| ModelBundle {
+            detector_onnx: Cow::Owned(detector_onnx),
+            recognizer_vertical_onnx: Cow::Owned(recognizer_vertical_onnx),
+            recognizer_horizontal_onnx: Cow::Owned(recognizer_horizontal_onnx),
             vocab,
         })
     }
 
     /// Internal testable helper for `from_bytes` with injectable expected checksums.
     pub(crate) fn from_bytes_with_checksums(
-        bundle: ModelBytes<'_>,
+        bundle: ModelBytes<'a>,
         verify_sha256: bool,
         expected: &ExpectedChecksums<'_>,
     ) -> Result<Self, OronoError> {
         let vocab = verify_all_and_parse(bundle, verify_sha256, expected)?;
         Ok(Self {
-            detector_onnx: bundle.detector_onnx.to_vec(),
-            recognizer_vertical_onnx: bundle.recognizer_vertical_onnx.to_vec(),
-            recognizer_horizontal_onnx: bundle.recognizer_horizontal_onnx.to_vec(),
+            detector_onnx: Cow::Borrowed(bundle.detector_onnx),
+            recognizer_vertical_onnx: Cow::Borrowed(bundle.recognizer_vertical_onnx),
+            recognizer_horizontal_onnx: Cow::Borrowed(bundle.recognizer_horizontal_onnx),
             vocab,
         })
     }
@@ -155,11 +169,34 @@ fn size_limit_error(path: &Path, max_bytes: u64) -> OronoError {
     )
 }
 
+fn check_onnx_not_empty(file: &str, bytes: &[u8]) -> Result<(), OronoError> {
+    if bytes.is_empty() {
+        return Err(OronoError::ModelFormat {
+            file: file.to_string(),
+            reason: "file is empty".to_string(),
+        });
+    }
+    Ok(())
+}
+
 fn verify_all_and_parse(
     bundle: ModelBytes<'_>,
     verify_sha256: bool,
     expected: &ExpectedChecksums<'_>,
 ) -> Result<Vocab, OronoError> {
+    // Runs even with verify_sha256=false so an empty or truncated-to-nothing file is not
+    // reported later as a backend failure. ONNX has no magic bytes, so this does not prove
+    // the file is a valid model.
+    check_onnx_not_empty(DETECTOR_FILENAME, bundle.detector_onnx)?;
+    check_onnx_not_empty(
+        RECOGNIZER_VERTICAL_FILENAME,
+        bundle.recognizer_vertical_onnx,
+    )?;
+    check_onnx_not_empty(
+        RECOGNIZER_HORIZONTAL_FILENAME,
+        bundle.recognizer_horizontal_onnx,
+    )?;
+
     if verify_sha256 {
         verify_digest(
             DETECTOR_FILENAME,
@@ -251,9 +288,9 @@ mod tests {
 
         let loaded_dir = ModelBundle::from_dir_with_checksums(&dir.0, true, &expected)
             .expect("from_dir must pass with matching checksums");
-        assert_eq!(loaded_dir.detector_onnx, det);
-        assert_eq!(loaded_dir.recognizer_vertical_onnx, rec_v);
-        assert_eq!(loaded_dir.recognizer_horizontal_onnx, rec_h);
+        assert_eq!(loaded_dir.detector_onnx.as_ref(), &det[..]);
+        assert_eq!(loaded_dir.recognizer_vertical_onnx.as_ref(), &rec_v[..]);
+        assert_eq!(loaded_dir.recognizer_horizontal_onnx.as_ref(), &rec_h[..]);
         assert_eq!(loaded_dir.vocab.len(), VOCAB_SIZE);
         assert_eq!(loaded_dir.vocab.get(0), Some(""));
         assert_eq!(loaded_dir.vocab.get(1), Some("𡸴"));
@@ -270,6 +307,103 @@ mod tests {
         )
         .expect("from_bytes must pass with matching checksums");
         assert_eq!(loaded_bytes.vocab, loaded_dir.vocab);
+    }
+
+    #[test]
+    fn from_dir_reads_each_file_exactly_once_and_verifies() {
+        let det = b"d";
+        let rec_v = b"v";
+        let rec_h = b"h";
+        let vocab_bytes = synthetic_vocab_bytes();
+        let hashes = [
+            sha256_hex(det),
+            sha256_hex(rec_v),
+            sha256_hex(rec_h),
+            sha256_hex(&vocab_bytes),
+        ];
+        let expected = ExpectedChecksums {
+            detector_onnx: &hashes[0],
+            recognizer_vertical_onnx: &hashes[1],
+            recognizer_horizontal_onnx: &hashes[2],
+            vocab_json: &hashes[3],
+        };
+        let mut reads: Vec<String> = Vec::new();
+        let bundle = ModelBundle::from_dir_with_reader(
+            Path::new("unused"),
+            true,
+            &expected,
+            |_, name, _| {
+                reads.push(name.to_string());
+                Ok(match name {
+                    DETECTOR_FILENAME => det.to_vec(),
+                    RECOGNIZER_VERTICAL_FILENAME => rec_v.to_vec(),
+                    RECOGNIZER_HORIZONTAL_FILENAME => rec_h.to_vec(),
+                    _ => vocab_bytes.clone(),
+                })
+            },
+        )
+        .expect("load with counting reader");
+        assert_eq!(bundle.detector_onnx.as_ref(), det);
+        reads.sort();
+        let mut want = vec![
+            DETECTOR_FILENAME,
+            RECOGNIZER_VERTICAL_FILENAME,
+            RECOGNIZER_HORIZONTAL_FILENAME,
+            VOCAB_FILENAME,
+        ];
+        want.sort();
+        assert_eq!(reads, want);
+    }
+
+    #[test]
+    fn from_bytes_borrows_instead_of_copying() {
+        let vocab_bytes = synthetic_vocab_bytes();
+        let det = b"d";
+        let bundle = ModelBundle::from_bytes(
+            ModelBytes {
+                detector_onnx: det,
+                recognizer_vertical_onnx: b"v",
+                recognizer_horizontal_onnx: b"h",
+                vocab_json: &vocab_bytes,
+            },
+            false,
+        )
+        .unwrap();
+        assert!(matches!(bundle.detector_onnx, Cow::Borrowed(_)));
+        assert!(std::ptr::eq(bundle.detector_onnx.as_ptr(), det.as_ptr()));
+    }
+
+    #[test]
+    fn empty_onnx_is_model_format_error_even_without_verification() {
+        let vocab_bytes = synthetic_vocab_bytes();
+        let dir = UnitTempDir::new("empty");
+        fs::write(dir.0.join(DETECTOR_FILENAME), b"").unwrap();
+        fs::write(dir.0.join(RECOGNIZER_VERTICAL_FILENAME), b"x").unwrap();
+        fs::write(dir.0.join(RECOGNIZER_HORIZONTAL_FILENAME), b"x").unwrap();
+        fs::write(dir.0.join(VOCAB_FILENAME), &vocab_bytes).unwrap();
+
+        let err = ModelBundle::from_dir(&dir.0, false).unwrap_err();
+        match err {
+            OronoError::ModelFormat { file, .. } => assert_eq!(file, DETECTOR_FILENAME),
+            other => panic!("expected ModelFormat, got {other:?}"),
+        }
+
+        let err = ModelBundle::from_bytes(
+            ModelBytes {
+                detector_onnx: b"x",
+                recognizer_vertical_onnx: b"x",
+                recognizer_horizontal_onnx: b"",
+                vocab_json: &vocab_bytes,
+            },
+            false,
+        )
+        .unwrap_err();
+        match err {
+            OronoError::ModelFormat { file, .. } => {
+                assert_eq!(file, RECOGNIZER_HORIZONTAL_FILENAME)
+            }
+            other => panic!("expected ModelFormat, got {other:?}"),
+        }
     }
 
     #[test]
