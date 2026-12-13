@@ -155,10 +155,6 @@ fn near_tie(v: f64) -> bool {
     (v - v.floor() - 0.5).abs() < 1e-8
 }
 
-/// Upper bound of one rectified crop in bytes (`f32` values).
-pub(crate) const MAX_CROP_BYTES: usize =
-    MAX_LONG_SIDE * KIBINAGO_SHORT_SIDE * std::mem::size_of::<f32>();
-
 /// Rectified crop size `(width, height)` before frame padding, without allocating.
 ///
 /// Returns `None` when the quad would require a crop longer than [`MAX_LONG_SIDE`].

@@ -246,6 +246,8 @@ pub(crate) fn recognize_lines_with(
 ///
 /// Tests use a tiny budget to force a serial window and compare outputs with the
 /// unbounded run; production always passes [`RECOGNIZER_INFLIGHT_BUDGET_BYTES`].
+// Two independent budgets are injected so tests can shrink each one separately.
+#[allow(clippy::too_many_arguments)]
 fn recognize_lines_with_budget(
     backend: &mut dyn InferenceBackend,
     vocab: &Vocab,
