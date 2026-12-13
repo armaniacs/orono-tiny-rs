@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Recognizer plan cache holds 32 plans (was 16)**: on synthetic pages, a horizontal-only 31-line page needed 15-16 distinct `(batch, frames)` keys and a mixed horizontal+vertical page needed 32; above capacity the FIFO cache missed on every revisit. The warmup shapes are unchanged. See `docs/adr/0002-plan-cache-capacity.md` for the measurements and what was not measured (real scans, per-plan memory).
+
 ### Fixed
 
 - **Backend panics and invalid buffer lengths become `OronoError::Inference`**: a panic inside the detector backend, the recognizer batch runner or a single-chunk parallel fast path is caught and reported with its payload summary. A non-contiguous tract view returns an error in debug builds too. Recognizer input validation (`batch >= 1`, `frames >= 1`, exact length) is shared by the tract and ort backends. `expand_detector_logits`, `contour_for_label` and the letterbox builder reject mismatched buffer lengths, and a contour walk cut short by the anti-hang guard is dropped instead of returned as a closed contour.

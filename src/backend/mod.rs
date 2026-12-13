@@ -79,7 +79,7 @@ pub(crate) fn validate_kibinago_logits_shape(
 /// Bounds the `(orientation, batch, frames)` plan cache so long-running processes
 /// cannot grow memory without limit; the least-recently-inserted entry is evicted.
 #[cfg(feature = "tract")]
-pub(crate) const MAX_PLAN_CACHE_ENTRIES: usize = 16;
+pub(crate) const MAX_PLAN_CACHE_ENTRIES: usize = 32;
 /// Representative recognizer frame counts exercised by [`crate::OronoOcr::warmup`].
 pub(crate) const WARMUP_FRAMES: [usize; 2] = [8, 32];
 

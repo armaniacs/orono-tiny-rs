@@ -98,6 +98,19 @@ pub(crate) struct TractBackend {
     /// Test seam: lets real-model tests vary the worker count, which otherwise
     /// follows the host CPU count and cannot be pinned.
     recognizer_workers: Option<usize>,
+    #[cfg(test)]
+    plan_stats: PlanCacheStats,
+}
+
+/// Plan cache hit/miss record, kept out of release builds so the hot path
+/// carries no bookkeeping.
+#[cfg(test)]
+#[derive(Debug, Default, Clone)]
+struct PlanCacheStats {
+    hits: usize,
+    misses: usize,
+    hit_keys: Vec<PlanKey>,
+    miss_keys: Vec<PlanKey>,
 }
 
 impl TractBackend {
@@ -113,6 +126,8 @@ impl TractBackend {
             recognizer_fallback: [fallback_v, fallback_h],
             plans: BoundedCache::new(MAX_PLAN_CACHE_ENTRIES),
             recognizer_workers: None,
+            #[cfg(test)]
+            plan_stats: PlanCacheStats::default(),
         })
     }
 
@@ -135,7 +150,17 @@ impl TractBackend {
             frames,
         };
         if self.plans.get(&key).is_some() {
+            #[cfg(test)]
+            {
+                self.plan_stats.hits += 1;
+                self.plan_stats.hit_keys.push(key);
+            }
             return Ok(());
+        }
+        #[cfg(test)]
+        {
+            self.plan_stats.misses += 1;
+            self.plan_stats.miss_keys.push(key);
         }
         let plan = concretize(
             &self.recognizer_base[orientation_index(vertical)],
@@ -604,6 +629,56 @@ mod tests {
     }
 
     #[test]
+    fn cyclic_access_over_more_keys_than_capacity_always_misses() {
+        // FIFO under a cyclic scan evicts each key just before it is needed
+        // again, so exceeding capacity turns every repeat visit into a miss.
+        let run = |capacity: usize, keys: u32| {
+            let mut cache: BoundedCache<u32, ()> = BoundedCache::new(capacity);
+            let mut second_pass_misses = 0;
+            for pass in 0..2 {
+                for key in 0..keys {
+                    if cache.get(&key).is_none() {
+                        if pass == 1 {
+                            second_pass_misses += 1;
+                        }
+                        cache.insert(key, ());
+                    }
+                }
+            }
+            second_pass_misses
+        };
+        assert_eq!(run(4, 5), 5);
+        assert_eq!(run(4, 4), 0);
+    }
+
+    #[test]
+    fn plan_key_distinguishes_orientation_batch_and_frames() {
+        let base = PlanKey {
+            vertical: false,
+            batch: 2,
+            frames: 16,
+        };
+        let others = [
+            PlanKey {
+                vertical: true,
+                ..base
+            },
+            PlanKey { batch: 3, ..base },
+            PlanKey { frames: 17, ..base },
+        ];
+        for other in others {
+            assert_ne!(base, other);
+        }
+    }
+
+    #[test]
+    fn plan_cache_capacity_covers_a_mixed_orientation_page() {
+        // Measured on synthetic 31-line pages (docs/adr/0002): both orientations
+        // together need 32 distinct plans, and FIFO thrashes above capacity.
+        const { assert!(MAX_PLAN_CACHE_ENTRIES >= 32) };
+    }
+
+    #[test]
     fn load_detector_rejects_garbage_bytes() {
         let err = load_detector(b"not-an-onnx-model").unwrap_err();
         assert!(matches!(err, OronoError::BackendInit(_)));
@@ -927,5 +1002,141 @@ mod tests {
             concretize(&base, 1, 1),
             Err(OronoError::Inference(_))
         ));
+    }
+
+    fn real_backend() -> Option<(TractBackend, crate::vocab::Vocab)> {
+        let dir = models_dir();
+        if !dir.exists() {
+            return None;
+        }
+        let bundle = ModelBundle::from_dir(&dir, true).ok()?;
+        let backend = TractBackend::from_bundle(&bundle).ok()?;
+        Some((backend, bundle.vocab))
+    }
+
+    /// Synthetic page of `count` horizontal lines whose pixel widths follow a
+    /// deterministic spread, so the frame histogram is reproducible without any
+    /// real scan.
+    fn synthetic_lines(count: usize, orientation: Orientation) -> Vec<crate::types::DetectedLine> {
+        let mut state = 0x2026_1213u64;
+        (0..count)
+            .map(|index| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let long = 120.0 + ((state >> 33) % 1300) as f32;
+                let short = 40.0f32;
+                let offset = index as f32 * 60.0;
+                let quad = if orientation == Orientation::Vertical {
+                    [
+                        [offset, 0.0],
+                        [offset + short, 0.0],
+                        [offset + short, long],
+                        [offset, long],
+                    ]
+                } else {
+                    [
+                        [0.0, offset],
+                        [long, offset],
+                        [long, offset + short],
+                        [0.0, offset + short],
+                    ]
+                };
+                crate::types::DetectedLine {
+                    quad,
+                    polygon: quad.to_vec(),
+                    orientation,
+                    detection_score: 0.9,
+                }
+            })
+            .collect()
+    }
+
+    fn recognize_synthetic_page(
+        backend: &mut TractBackend,
+        vocab: &crate::vocab::Vocab,
+        lines: &[crate::types::DetectedLine],
+    ) {
+        let image = image::DynamicImage::new_rgb8(1600, 2000);
+        let config = crate::config::OronoConfig::default();
+        crate::recognize::recognize_lines(backend, vocab, &image, lines, &config)
+            .expect("synthetic page must recognize");
+    }
+
+    fn warm_like_engine(backend: &mut TractBackend) {
+        for orientation in [Orientation::Vertical, Orientation::Horizontal] {
+            for frames in crate::backend::WARMUP_FRAMES {
+                let packed = vec![0.0f32; frames * KIBINAGO_FRAME_WIDTH * KIBINAGO_SHORT_SIDE];
+                backend
+                    .run_recognizer(orientation, 1, frames, &packed)
+                    .expect("warmup shape must run");
+            }
+        }
+    }
+
+    fn distinct(keys: &[PlanKey]) -> usize {
+        keys.iter().collect::<std::collections::HashSet<_>>().len()
+    }
+
+    fn mixed_page() -> Vec<crate::types::DetectedLine> {
+        let mut lines = synthetic_lines(31, Orientation::Horizontal);
+        lines.extend(synthetic_lines(31, Orientation::Vertical));
+        lines
+    }
+
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn synthetic_31_line_page_records_plan_keys_and_misses() {
+        let (mut backend, vocab) = real_backend().expect("set ORONO_MODELS_DIR");
+        backend.set_recognizer_workers(Some(4));
+        let lines = synthetic_lines(31, Orientation::Horizontal);
+        recognize_synthetic_page(&mut backend, &vocab, &lines);
+        let stats = backend.plan_stats.clone();
+        println!(
+            "31 lines: misses={} hits={} distinct_miss_keys={}",
+            stats.misses,
+            stats.hits,
+            distinct(&stats.miss_keys)
+        );
+        assert!(stats.misses > 0);
+        assert_eq!(stats.misses, distinct(&stats.miss_keys));
+    }
+
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn warmup_keys_are_reused_by_a_page() {
+        let (mut backend, vocab) = real_backend().expect("set ORONO_MODELS_DIR");
+        backend.set_recognizer_workers(Some(4));
+        warm_like_engine(&mut backend);
+        let warm_keys = backend.plan_stats.miss_keys.clone();
+        backend.plan_stats = PlanCacheStats::default();
+        let lines = synthetic_lines(31, Orientation::Horizontal);
+        recognize_synthetic_page(&mut backend, &vocab, &lines);
+        let reused = warm_keys
+            .iter()
+            .filter(|key| backend.plan_stats.hit_keys.contains(key))
+            .count();
+        println!("warmup keys reused by page: {reused}/{}", warm_keys.len());
+        // Batch-1 warmup shapes only match single-line chunks of exactly 8 or
+        // 32 frames, so a low reuse rate is expected on a varied page.
+        assert!(reused >= 1, "no warmup key was reused by the page");
+    }
+
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn second_pass_over_more_keys_than_old_capacity_does_not_thrash() {
+        let (mut backend, vocab) = real_backend().expect("set ORONO_MODELS_DIR");
+        backend.set_recognizer_workers(Some(4));
+        let lines = mixed_page();
+        recognize_synthetic_page(&mut backend, &vocab, &lines);
+        let first_distinct = distinct(&backend.plan_stats.miss_keys);
+        assert!(first_distinct > 16, "page must exceed the former 16 slots");
+        backend.plan_stats = PlanCacheStats::default();
+        recognize_synthetic_page(&mut backend, &vocab, &lines);
+        println!(
+            "mixed page: distinct keys={first_distinct}, pass2 misses={}",
+            backend.plan_stats.misses
+        );
+        assert_eq!(backend.plan_stats.misses, 0);
     }
 }
