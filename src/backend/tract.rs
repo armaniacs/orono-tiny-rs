@@ -41,12 +41,16 @@ struct PlanKey {
     frames: usize,
 }
 
-/// Bounded FIFO cache for concretized recognizer plans.
+/// Bounded LRU cache for concretized recognizer plans.
 ///
-/// Insertion order decides eviction so a long-running process serving many
-/// distinct `(batch, frames)` shapes cannot grow memory without limit.
+/// Recency decides eviction so a long-running process serving many distinct
+/// `(batch, frames)` shapes cannot grow memory without limit, while shapes that
+/// keep being used survive one-off scans. A pure cyclic scan over more keys than
+/// the capacity still misses every revisit; the capacity has to cover the
+/// working set for that pattern (see `docs/adr/0002-plan-cache-capacity.md`).
 struct BoundedCache<K: Eq + Hash + Copy, V> {
     map: HashMap<K, V>,
+    /// Front is the least recently used key, back the most recently used.
     order: VecDeque<K>,
     capacity: usize,
 }
@@ -60,18 +64,35 @@ impl<K: Eq + Hash + Copy, V> BoundedCache<K, V> {
         }
     }
 
-    fn get(&self, key: &K) -> Option<&V> {
-        self.map.get(key)
+    /// Moves `key` to the most-recently-used end. Linear over at most
+    /// `capacity` entries (32 in production), so no second index is needed.
+    fn touch(&mut self, key: &K) {
+        if let Some(position) = self.order.iter().position(|entry| entry == key) {
+            self.order.remove(position);
+            self.order.push_back(*key);
+        }
+    }
+
+    fn get(&mut self, key: &K) -> Option<&V> {
+        if self.map.contains_key(key) {
+            self.touch(key);
+            self.map.get(key)
+        } else {
+            None
+        }
     }
 
     fn insert(&mut self, key: K, value: V) {
         if self.map.contains_key(&key) {
+            // Keep the original value (callers only insert after a miss) but
+            // refresh recency: an insert of an existing key is still a use.
+            self.touch(&key);
             return;
         }
         while self.map.len() >= self.capacity {
             match self.order.pop_front() {
-                Some(oldest) => {
-                    self.map.remove(&oldest);
+                Some(least_recent) => {
+                    self.map.remove(&least_recent);
                 }
                 None => break,
             }
@@ -606,7 +627,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_cache_returns_hits_and_evicts_oldest_first() {
+    fn plan_cache_evicts_the_least_recently_used() {
         let mut cache: BoundedCache<u32, u32> = BoundedCache::new(2);
         assert!(cache.get(&1).is_none());
 
@@ -616,22 +637,50 @@ mod tests {
         assert_eq!(cache.get(&2), Some(&20));
         assert_eq!(cache.len(), 2);
 
-        // Re-inserting an existing key keeps the original value and order.
+        // Re-inserting an existing key keeps the original value but refreshes
+        // recency, so 2 becomes the eviction candidate.
         cache.insert(1, 99);
         assert_eq!(cache.get(&1), Some(&10));
 
-        // Inserting past capacity evicts the least-recently-inserted key.
         cache.insert(3, 30);
         assert_eq!(cache.len(), 2);
-        assert!(cache.get(&1).is_none());
-        assert_eq!(cache.get(&2), Some(&20));
+        assert!(cache.get(&2).is_none());
+        assert_eq!(cache.get(&1), Some(&10));
         assert_eq!(cache.get(&3), Some(&30));
     }
 
     #[test]
-    fn cyclic_access_over_more_keys_than_capacity_always_misses() {
-        // FIFO under a cyclic scan evicts each key just before it is needed
-        // again, so exceeding capacity turns every repeat visit into a miss.
+    fn plan_cache_capacity_one_keeps_only_the_latest() {
+        let mut cache: BoundedCache<u32, u32> = BoundedCache::new(1);
+        cache.insert(1, 1);
+        cache.insert(2, 2);
+        assert!(cache.get(&1).is_none());
+        assert_eq!(cache.get(&2), Some(&2));
+    }
+
+    /// Hot keys re-read between cold inserts: LRU keeps the hot set, while a
+    /// FIFO cache of the same capacity evicts key 0 (the oldest insertion).
+    #[test]
+    fn lru_keeps_hot_keys_that_fifo_would_evict() {
+        const TRACE: [u32; 8] = [0, 1, 2, 3, 0, 1, 2, 4];
+        let mut cache: BoundedCache<u32, ()> = BoundedCache::new(4);
+        for key in TRACE {
+            if cache.get(&key).is_none() {
+                cache.insert(key, ());
+            }
+        }
+        for key in [0u32, 1, 2] {
+            assert!(cache.get(&key).is_some(), "hot key {key} was evicted");
+        }
+        // FIFO reference: insertions 0,1,2,3 fill the cache, 4 evicts 0, so the
+        // hot key 0 would be gone. This is why the cache is LRU.
+    }
+
+    #[test]
+    fn cyclic_scan_over_more_keys_than_capacity_misses_every_revisit_even_with_lru() {
+        // A sequential cyclic scan is LRU's worst case: no policy keeps a
+        // working set larger than the capacity, so every revisit misses.
+        // Capacity must cover the page's key set; policy alone cannot.
         let run = |capacity: usize, keys: u32| {
             let mut cache: BoundedCache<u32, ()> = BoundedCache::new(capacity);
             let mut second_pass_misses = 0;
@@ -1138,5 +1187,47 @@ mod tests {
             backend.plan_stats.misses
         );
         assert_eq!(backend.plan_stats.misses, 0);
+    }
+
+    /// Resident set size of this process in KiB, read from `ps` (macOS/Linux).
+    #[cfg(unix)]
+    fn rss_kib() -> Option<u64> {
+        let pid = std::process::id().to_string();
+        let output = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &pid])
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&output.stdout).trim().parse().ok()
+    }
+
+    /// Records, rather than asserts, the resident memory of a full plan cache.
+    ///
+    /// Transcribe the printed numbers into `docs/adr/0002-plan-cache-capacity.md`.
+    /// Caveats: RSS is current (not peak), the allocator may keep freed
+    /// buffers, and a debug build inflates code pages, so the per-plan figure
+    /// is an upper-bound estimate of the plan data.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn plan_cache_resident_memory_is_recorded() {
+        let (mut backend, vocab) = real_backend().expect("set ORONO_MODELS_DIR");
+        backend.set_recognizer_workers(Some(4));
+        let lines = mixed_page();
+        let before = rss_kib();
+        recognize_synthetic_page(&mut backend, &vocab, &lines);
+        let after_first = rss_kib();
+        recognize_synthetic_page(&mut backend, &vocab, &lines);
+        let after_second = rss_kib();
+        let entries = backend.plans.len();
+        if let (Some(before), Some(first), Some(second)) = (before, after_first, after_second) {
+            let delta = second.saturating_sub(before);
+            println!(
+                "plan cache: {entries} entries; RSS {before} -> {first} -> {second} KiB; \
+                 second-pass delta {delta} KiB; ~{} KiB/plan",
+                delta / entries.max(1) as u64
+            );
+        } else {
+            println!("plan cache: {entries} entries; RSS unavailable");
+        }
     }
 }

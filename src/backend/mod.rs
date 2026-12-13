@@ -77,7 +77,11 @@ pub(crate) fn validate_kibinago_logits_shape(
 /// Maximum number of concretized recognizer plans kept per backend instance.
 ///
 /// Bounds the `(orientation, batch, frames)` plan cache so long-running processes
-/// cannot grow memory without limit; the least-recently-inserted entry is evicted.
+/// cannot grow memory without limit; the least-recently-used entry is evicted.
+///
+/// Memory cost is significant: 32 resident plans measured roughly 0.4-0.5 GiB RSS
+/// on a mixed synthetic page in a debug build (upper bound, including allocator
+/// retention). See `docs/adr/0002-plan-cache-capacity.md`.
 #[cfg(feature = "tract")]
 pub(crate) const MAX_PLAN_CACHE_ENTRIES: usize = 32;
 /// Representative recognizer frame counts exercised by [`crate::OronoOcr::warmup`].

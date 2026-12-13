@@ -16,11 +16,17 @@ Scenario: 32 plan を充填したときの常駐メモリが記録される
   When 合成31行頁と縦横混在頁を認識して plan cache を32件まで充填する
   Then 充填前後の RSS が計測され ADR 0002 に数値（または概算）が追記される
 
-Scenario: 容量超過の循環アクセスでもヒットが残る（LRU 採用時）
+Scenario: ホットなキー集合は単発キーの挿入で追い出されない（LRU 採用時）
+  Given 容量4の plan cache
+  When A,B,C,D,A,B,C,E の順に参照する
+  Then 続く A,B,C の参照は全てヒットする
+  And 旧FIFOでは A が追い出されて miss になっていたことが比較コメントとして残る
+
+Scenario: 純粋な循環スキャンは LRU でも容量超過で全 miss になる
   Given 容量4の plan cache
   When 5キーを2周アクセスする
-  Then 2周目に4件のヒットがある
-  And 旧FIFOでは0件だったことが比較コメントとして残る
+  Then 2周目の miss は5件である（LRU は循環スキャンを救わない）
+  And この事実がテストとコメントに記録される
 
 Scenario: 既存の縦横混在頁の2回目 miss 0 が維持される
   Given 縦横混在62行の合成頁
@@ -29,11 +35,11 @@ Scenario: 既存の縦横混在頁の2回目 miss 0 が維持される
 ```
 
 ## 受け入れ基準
-- [ ] plan 32 件充填時の RSS 増分（または plan 1 件あたりの概算）が計測され ADR 0002 に記録されている
-- [ ] LRU/CLOCK を採用する場合、容量超過の循環アクセスでヒット率が 0 に崩壊しないことを単体テストで固定している
-- [ ] 既存の `#[ignore]` 実モデルテスト `second_pass_over_more_keys_than_old_capacity_does_not_thrash` が引き続き通る
-- [ ] 常駐メモリの見積もり（上限）が ADR と `MAX_PLAN_CACHE_ENTRIES` の doc に書かれている
-- [ ] 測定していない数値を「測定済み」と書いていない
+- [x] plan 32 件充填時の RSS 増分（または plan 1 件あたりの概算）が計測され ADR 0002 に記録されている（約 0.4〜0.5 GiB、上限推定）
+- [x] ホットセット + 単発キーのアクセス列で、LRU が FIFO より多くヒットすることを単体テストで固定している（純粋な循環スキャンは LRU でも全 miss になる事実もテストで記録する）
+- [x] 既存の `#[ignore]` 実モデルテスト `second_pass_over_more_keys_than_old_capacity_does_not_thrash` が引き続き通る（distinct keys=32, pass2 misses=0）
+- [x] 常駐メモリの見積もり（上限）が ADR と `MAX_PLAN_CACHE_ENTRIES` の doc に書かれている
+- [x] 測定していない数値を「測定済み」と書いていない
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -42,7 +48,8 @@ Scenario: 既存の縦横混在頁の2回目 miss 0 が維持される
 
 ### 統合テスト
 - `mixed_page()` を 2 回認識し、2 回目の miss 0 を確認（既存テストの拡張）。
-- キー数を capacity+1 にしたときのヒット数を記録し、FIFO との差を比較できるようにする。
+- ホットセット + 単発キーのアクセス列を 2 周させ、LRU のヒット数を記録する（FIFO との比較コメント付き）。
+- 純粋な循環スキャン（容量+1 キー）が LRU でも全 miss になることを、誤った期待を残さないためにテストで固定する。
 
 ### 単体テスト
 - `BoundedCache` の LRU 化: 循環アクセスでヒットが残る／`get` で recency が更新される／容量 1 の境界。
@@ -77,7 +84,7 @@ grep -n "MAX_PLAN_CACHE_ENTRIES\|struct BoundedCache\|type SharedPlan" src/backe
 
 ### 実装手順
 1. `#[ignore]` 計測テストで RSS を前後比較して出力し、値を ADR に転記する。
-2. 容量超過の循環アクセスを LRU 前提の期待値でテスト化する（Red）。
+2. ホットセット + 単発キーのアクセス列を LRU 前提の期待値でテスト化する（Red）。
 3. `BoundedCache` を LRU 化する（`get` で move-to-back。新しい依存を足さず `HashMap` + `VecDeque` で実装可）。
 4. ADR 0002 にメモリ測定と方針を追記する。
 
@@ -87,8 +94,8 @@ grep -n "MAX_PLAN_CACHE_ENTRIES\|struct BoundedCache\|type SharedPlan" src/backe
 - `get(&self)` のまま recency を更新しようとして `Cell`/`RefCell` を導入すると `Sync` 制約と衝突し得る。`&mut self` 化が最小。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする（計測系は記録として残す）
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] 全 BDD シナリオが自動テストとして実装されパスする（計測系は記録として残す）
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み（ADR 0002）
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み（ADR 0002）
