@@ -4,7 +4,23 @@
 
 ## アクティブバックログ
 
-現在アクティブな PBI はありません。PBI-16〜31 は `pbi/archive/` にあります。
+PBI-16〜31 は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。
+
+| 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
+|---|---|---|---|---|---|---|---|
+| 32 | [2026-12-13-32-fix-bound-detect-input-size.md](2026-12-13-32-fix-bound-detect-input-size.md) | 検出入力サイズの上限化（allocation abort 防止） | fix | なし | High | 3 | READY |
+| 33 | [2026-12-13-33-fix-bound-recognize-detected-input.md](2026-12-13-33-fix-bound-recognize-detected-input.md) | recognize_detected の行数・crop・logits 予算 | fix | 22 | High | 5 | READY |
+| 34 | [2026-12-13-34-fix-loader-bounded-read.md](2026-12-13-34-fix-loader-bounded-read.md) | from_dir の読み込み上限・通常ファイル検証 | fix | なし | High | 3 | READY |
+| 35 | [2026-12-13-35-fix-download-hardening.md](2026-12-13-35-fix-download-hardening.md) | download の本文上限・redirect・パス・rename | fix | なし | High | 5 | READY |
+| 36 | [2026-12-13-36-fix-recognizer-output-contract.md](2026-12-13-36-fix-recognizer-output-contract.md) | 認識器出力契約の厳格化 | fix | なし | Medium | 3 | READY |
+| 37 | [2026-12-13-37-fix-degenerate-quad-and-error-context.md](2026-12-13-37-fix-degenerate-quad-and-error-context.md) | 退化 quad 拒否・非有限 logits の行特定 | fix | 31 | Medium | 3 | READY |
+| 38 | [2026-12-13-38-fix-public-api-evolvability.md](2026-12-13-38-fix-public-api-evolvability.md) | 0.2.0 破壊的変更: non_exhaustive・builder・Io 文脈・Debug・intra_threads・docs 同期・移行ガイド | fix | なし | Medium | 5 | READY |
+| 39 | [2026-12-13-39-fix-ort-environment-lifecycle.md](2026-12-13-39-fix-ort-environment-lifecycle.md) | ort 環境初期化の process 単位化 | fix | なし | Medium | 3 | READY |
+| 40 | [2026-12-13-40-fix-backend-panic-and-validator-unification.md](2026-12-13-40-fix-backend-panic-and-validator-unification.md) | panic 変換・検証一本化・長さ検証 | fix | 36 | Medium | 5 | READY |
+| 41 | [2026-12-13-41-fix-letterbox-threads-and-valid-rect.md](2026-12-13-41-fix-letterbox-threads-and-valid-rect.md) | letterbox のスレッド数・valid 矩形・丸め | fix | 40 | Low | 5 | READY |
+| 42 | [2026-12-13-42-feat-plan-cache-realistic-coverage.md](2026-12-13-42-feat-plan-cache-realistic-coverage.md) | plan cache の実頁カバレッジ・warmup 整合 | feat | 29 | Low | 5 | READY |
+| 43 | [2026-12-13-43-backlog-loader-verify-off-and-double-read.md](2026-12-13-43-backlog-loader-verify-off-and-double-read.md) | verify off 時の検査・二重読み込み削減 | backlog | 34, 38 | Low | 5 | READY |
+| 44 | [2026-12-13-44-feat-text-invariance-under-batching.md](2026-12-13-44-feat-text-invariance-under-batching.md) | バッチ構成に対するテキスト不変性の実測 | feat | 25, 26, 29 | Low | 3 | READY |
 
 ## コードレビュー指摘のトレーサビリティ（2026-12-13）
 
