@@ -21,6 +21,15 @@ pub(crate) const RECOGNIZER_HORIZONTAL_FILENAME: &str = "kibinago_h_int8.onnx";
 /// Official filename for the CTC vocabulary JSON file.
 pub(crate) const VOCAB_FILENAME: &str = "vocab.json";
 
+/// Upper bound on the on-disk size of each asset, enforced before the file is read.
+/// The current INT8 ONNX models are about 22 MB; the headroom absorbs future revisions
+/// while still rejecting multi-GB files that would exhaust memory.
+pub(crate) const DETECTOR_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// See [`DETECTOR_MAX_BYTES`].
+pub(crate) const RECOGNIZER_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// See [`DETECTOR_MAX_BYTES`].
+pub(crate) const VOCAB_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
 /// Expected lowercase hexadecimal SHA-256 digests for the four required Orono Tiny assets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExpectedChecksums<'a> {
