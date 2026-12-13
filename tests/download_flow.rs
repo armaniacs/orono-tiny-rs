@@ -333,10 +333,7 @@ fn integration_http_500_404_and_truncated_stream_fail_cleanly_without_leftovers(
 
 #[test]
 fn from_pretrained_validates_config_before_touching_network() {
-    let bad = OronoConfig {
-        max_batch_size: 0,
-        ..OronoConfig::default()
-    };
+    let bad = OronoConfig::default().with_max_batch_size(0);
     let err = OronoOcr::from_pretrained(None, bad).unwrap_err();
     assert!(matches!(err, OronoError::InvalidConfig(_)));
 }

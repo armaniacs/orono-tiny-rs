@@ -53,10 +53,7 @@ fn bdd_public_api_types_are_accessible_in_default_pure_rust_build() {
 fn bdd_invalid_config_returns_explicit_error_without_panicking() {
     let invalid_thresholds = [-0.01_f32, 1.01, f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
     for threshold in invalid_thresholds {
-        let cfg = OronoConfig {
-            det_score_threshold: threshold,
-            ..OronoConfig::default()
-        };
+        let cfg = OronoConfig::default().with_det_score_threshold(threshold);
         let err = cfg
             .validate()
             .expect_err("threshold out of range must fail");
@@ -65,28 +62,19 @@ fn bdd_invalid_config_returns_explicit_error_without_panicking() {
         let _: &dyn Error = &err;
     }
 
-    let zero_batch = OronoConfig {
-        max_batch_size: 0,
-        ..OronoConfig::default()
-    };
+    let zero_batch = OronoConfig::default().with_max_batch_size(0);
     assert!(matches!(
         zero_batch.validate(),
         Err(OronoError::InvalidConfig(_))
     ));
 
-    let zero_area = OronoConfig {
-        det_min_area: 0,
-        ..OronoConfig::default()
-    };
+    let zero_area = OronoConfig::default().with_det_min_area(0);
     assert!(matches!(
         zero_area.validate(),
         Err(OronoError::InvalidConfig(_))
     ));
 
-    let zero_threads = OronoConfig {
-        intra_threads: Some(0),
-        ..OronoConfig::default()
-    };
+    let zero_threads = OronoConfig::default().with_intra_threads(Some(0));
     assert!(matches!(
         zero_threads.validate(),
         Err(OronoError::InvalidConfig(_))
@@ -100,13 +88,84 @@ fn bdd_invalid_config_returns_explicit_error_without_panicking() {
 #[test]
 fn boundary_config_values_at_valid_limits_succeed() {
     for threshold in [0.0_f32, 1.0_f32] {
-        let cfg = OronoConfig {
-            det_score_threshold: threshold,
-            det_min_area: 1,
-            max_batch_size: 1,
-            intra_threads: Some(1),
-            ..OronoConfig::default()
-        };
+        let cfg = OronoConfig::default()
+            .with_det_score_threshold(threshold)
+            .with_det_min_area(1)
+            .with_max_batch_size(1);
         assert!(cfg.validate().is_ok());
     }
+}
+
+#[test]
+fn bdd_downstream_can_match_non_exhaustive_types_with_wildcards() {
+    let err = OronoConfig::default()
+        .with_max_batch_size(0)
+        .validate()
+        .unwrap_err();
+    let label = match err {
+        OronoError::InvalidConfig(_) => "invalid",
+        _ => "other",
+    };
+    assert_eq!(label, "invalid");
+
+    let kind = match RuntimeKind::default() {
+        RuntimeKind::Tract => "tract",
+        RuntimeKind::Ort => "ort",
+        _ => "unknown",
+    };
+    assert!(!kind.is_empty());
+}
+
+#[test]
+fn bdd_builder_sets_all_fields_without_struct_literal() {
+    let cfg = OronoConfig::default()
+        .with_runtime(RuntimeKind::Tract)
+        .with_det_score_threshold(0.7)
+        .with_det_min_area(4)
+        .with_max_batch_size(16)
+        .with_verify_sha256(false)
+        .with_intra_threads(None);
+    assert!((cfg.det_score_threshold - 0.7).abs() < f32::EPSILON);
+    assert_eq!(cfg.det_min_area, 4);
+    assert_eq!(cfg.max_batch_size, 16);
+    assert!(!cfg.verify_sha256);
+    assert!(cfg.validate().is_ok());
+}
+
+#[test]
+fn bdd_missing_model_dir_error_names_the_path() {
+    let err = OronoOcr::from_dir(
+        Path::new("/nonexistent/orono-models"),
+        OronoConfig::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("/nonexistent/orono-models"));
+}
+
+#[test]
+fn bdd_model_bytes_debug_is_a_short_summary() {
+    let big = vec![0u8; 22 * 1024 * 1024];
+    let bytes = ModelBytes {
+        detector_onnx: &big,
+        recognizer_vertical_onnx: &[],
+        recognizer_horizontal_onnx: &[],
+        vocab_json: &[],
+    };
+    let rendered = format!("{bytes:?}");
+    assert!(
+        rendered.len() < 1024,
+        "debug output was {} bytes",
+        rendered.len()
+    );
+    assert!(rendered.contains(&big.len().to_string()));
+}
+
+#[cfg(feature = "tract")]
+#[test]
+fn bdd_tract_runtime_rejects_intra_threads() {
+    let cfg = OronoConfig::default().with_intra_threads(Some(8));
+    assert!(matches!(
+        OronoOcr::from_dir("/nonexistent", cfg),
+        Err(OronoError::InvalidConfig(_))
+    ));
 }

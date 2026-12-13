@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
+### Breaking changes
+
+The list below was derived from `cargo semver-checks --baseline-rev v0.1.2 --release-type patch` (3 lints failed) plus manual review of behavior changes that the tool does not report. Rewrite examples are in the "Migrating from 0.1 to 0.2" section of the crate-level rustdoc (docs.rs).
+
+- **`OronoConfig` is `#[non_exhaustive]`** (`struct_marked_non_exhaustive`). Struct literals and `..OronoConfig::default()` no longer compile downstream. Use `OronoConfig::default().with_runtime(..)`, `.with_det_score_threshold(..)`, `.with_det_min_area(..)`, `.with_max_batch_size(..)`, `.with_verify_sha256(..)` and `.with_intra_threads(..)`.
+- **`OronoError` is `#[non_exhaustive]`** (`enum_marked_non_exhaustive`). `match` needs a wildcard arm.
+- **`RuntimeKind` is `#[non_exhaustive]`** (`enum_marked_non_exhaustive`). `match` needs a wildcard arm.
+- **`OronoError::Io` changed shape** (`enum_tuple_variant_changed_kind`): `Io(std::io::Error)` is now `Io { operation: &'static str, path: PathBuf, source: std::io::Error }`. The display message includes the operation and path.
+- **`From<std::io::Error> for OronoError` was removed** as a consequence of the `Io` change; convert explicitly or map into your own error type.
+- **`intra_threads = Some(_)` with `RuntimeKind::Tract` is now `OronoError::InvalidConfig`** (previously silently ignored). Not reported by semver-checks.
+- **`Debug` for `ModelBytes` prints byte lengths only** (previously the full byte contents). Not reported by semver-checks.
+
+### Added
+
+- `OronoConfig::with_runtime`, `with_det_score_threshold`, `with_det_min_area`, `with_max_batch_size`, `with_verify_sha256`, `with_intra_threads`.
+
+### Changed
+
+- Docs links that pointed at `docs/` (excluded from the published package) are now absolute URLs.
+- A unit test keeps the `max_batch_size` rustdoc (worker count, 256 MiB budget, multiplier 6) in sync with the internal constants.
+
 ## [0.1.2] - 2026-12-13
 
 ### Changed

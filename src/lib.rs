@@ -32,6 +32,83 @@
 //! assert!(cfg.verify_sha256);
 //! assert_eq!(cfg.max_batch_size, 32);
 //! ```
+//!
+//! # Migrating from 0.1 to 0.2
+//!
+//! 0.2.0 is the only release with breaking changes in this series; later
+//! additions to the types below are non-breaking.
+//!
+//! ## `OronoConfig` is `#[non_exhaustive]`
+//!
+//! Struct literals (including `..Default::default()`) no longer compile in
+//! downstream crates. Use the `with_*` setters.
+//!
+//! ```
+//! use orono_tiny::OronoConfig;
+//!
+//! // 0.1: OronoConfig { max_batch_size: 8, verify_sha256: false, ..OronoConfig::default() }
+//! let cfg = OronoConfig::default()
+//!     .with_max_batch_size(8)
+//!     .with_verify_sha256(false);
+//! assert!(cfg.validate().is_ok());
+//! ```
+//!
+//! ## `OronoError` and `RuntimeKind` are `#[non_exhaustive]`
+//!
+//! `match` expressions need a wildcard arm.
+//!
+//! ```
+//! use orono_tiny::{OronoError, RuntimeKind};
+//!
+//! fn describe(err: &OronoError) -> &'static str {
+//!     match err {
+//!         OronoError::MissingModelFile(_) => "missing model",
+//!         OronoError::Io { .. } => "io",
+//!         _ => "other",
+//!     }
+//! }
+//!
+//! fn runtime_name(kind: RuntimeKind) -> &'static str {
+//!     match kind {
+//!         RuntimeKind::Tract => "tract",
+//!         RuntimeKind::Ort => "ort",
+//!         _ => "unknown",
+//!     }
+//! }
+//! # let _ = (describe, runtime_name);
+//! ```
+//!
+//! ## `OronoError::Io` carries the operation and path
+//!
+//! `Io(std::io::Error)` became `Io { operation, path, source }`, and the
+//! `From<std::io::Error> for OronoError` impl was removed. Patterns and
+//! constructors must be rewritten; the underlying error is available through
+//! `source` and `std::error::Error::source`.
+//!
+//! ```
+//! use orono_tiny::OronoError;
+//!
+//! fn io_kind(err: &OronoError) -> Option<std::io::ErrorKind> {
+//!     match err {
+//!         // 0.1: OronoError::Io(e) => Some(e.kind()),
+//!         OronoError::Io { source, .. } => Some(source.kind()),
+//!         _ => None,
+//!     }
+//! }
+//! # let _ = io_kind;
+//! ```
+//!
+//! ## `intra_threads` with the `tract` runtime is rejected
+//!
+//! `OronoConfig::validate` (and therefore every constructor) now returns
+//! [`OronoError::InvalidConfig`] for `intra_threads = Some(_)` combined with
+//! `RuntimeKind::Tract`. In 0.1 the value was silently ignored. Remove the
+//! setting, or select `RuntimeKind::Ort`.
+//!
+//! ## `Debug` output of `ModelBytes` is a summary
+//!
+//! `{:?}` on [`ModelBytes`] prints only byte lengths instead of the full
+//! contents. Code that parsed the previous output must read the fields directly.
 
 mod backend;
 mod config;

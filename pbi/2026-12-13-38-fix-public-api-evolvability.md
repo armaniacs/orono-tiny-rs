@@ -52,17 +52,17 @@ Scenario: 公開 rustdoc が定数と一致する
 ```
 
 ## 受け入れ基準
-- [ ] `OronoError` / `RuntimeKind` / `OronoConfig` に `#[non_exhaustive]` を付与
-- [ ] `OronoConfig` 用に `Default` と builder（または `with_*`）を提供し、構造体リテラル構築が不要
-- [ ] `Io` variant に path/operation を保持（variant 形状の変更も破壊的変更として記録）
-- [ ] ModelBytes の Debug を要約化
-- [ ] `intra_threads` の tract 時挙動を決定（Err/警告/doc 明記）し、挙動変更なら破壊的変更として記録
-- [ ] 公開 docs の `docs/` リンクが cargo package で 404 にならない（絶対 URL か本文へ内包）
-- [ ] 「worker 最大4」「256MiB」「係数6」を定数と doc test 等で同期
-- [ ] `Cargo.toml` のバージョンを 0.2.0 に更新
-- [ ] `CHANGELOG.md` に「Breaking changes」節を設け、0.1.2 → 0.2.0 の全破壊的変更を列挙
-- [ ] 移行ガイド（`docs/migration-0.2.md` 等）に旧→新のコード例を記載。`cargo package` 後の docs.rs からも辿れる配置にする（README か crate-level rustdoc へ内包、または絶対 URL）
-- [ ] 破壊的変更の列挙は `cargo public-api`（または `cargo semver-checks`）の差分出力を一次情報として作成し、手書きの記憶に頼らない
+- [x] `OronoError` / `RuntimeKind` / `OronoConfig` に `#[non_exhaustive]` を付与
+- [x] `OronoConfig` 用に `Default` と builder（または `with_*`）を提供し、構造体リテラル構築が不要
+- [x] `Io` variant に path/operation を保持（variant 形状の変更も破壊的変更として記録）
+- [x] ModelBytes の Debug を要約化
+- [x] `intra_threads` の tract 時挙動を決定（Err/警告/doc 明記）し、挙動変更なら破壊的変更として記録
+- [x] 公開 docs の `docs/` リンクが cargo package で 404 にならない（絶対 URL か本文へ内包）
+- [x] 「worker 最大4」「256MiB」「係数6」を定数と doc test 等で同期
+- [x] `Cargo.toml` のバージョンを 0.2.0 に更新
+- [x] `CHANGELOG.md` に「Breaking changes」節を設け、0.1.2 → 0.2.0 の全破壊的変更を列挙
+- [x] 移行ガイド（`docs/migration-0.2.md` 等）に旧→新のコード例を記載。`cargo package` 後の docs.rs からも辿れる配置にする（README か crate-level rustdoc へ内包、または絶対 URL）
+- [x] 破壊的変更の列挙は `cargo public-api`（または `cargo semver-checks`）の差分出力を一次情報として作成し、手書きの記憶に頼らない
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -110,10 +110,10 @@ grep -rn "non_exhaustive\|intra_threads\|Io(" src/
 - 0.2.0 リリース手順（タグ・publish）はユーザーの明示指示があるまで実行しない
 
 ## Definition of Done
-- [ ] 全BDDシナリオが自動テストとしてパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体）
-- [ ] 0.1.2 との公開 API 差分が全て CHANGELOG の Breaking changes と移行ガイドに記載されている
-- [ ] バージョンが 0.2.0 に更新されている
+- [x] 全BDDシナリオが自動テストとしてパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体）
+- [x] 0.1.2 との公開 API 差分が全て CHANGELOG の Breaking changes と移行ガイドに記載されている
+- [x] バージョンが 0.2.0 に更新されている
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了
-- [ ] ドキュメント更新済み
+- [x] リファクタリング完了
+- [x] ドキュメント更新済み
