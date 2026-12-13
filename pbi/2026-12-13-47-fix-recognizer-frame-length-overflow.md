@@ -22,10 +22,10 @@ Scenario: 既存の正当な入力は変わらない
 ```
 
 ## 受け入れ基準
-- [ ] `frames * KIBINAGO_FRAME_WIDTH` が `checked_mul` になり、overflow は `OronoError::Inference`
-- [ ] テスト表に `(1, usize::MAX, 0)` と `(usize::MAX, usize::MAX, 0)` を追加
-- [ ] `cargo test` と `cargo test --release` の両方で同じ結果
-- [ ] `batch == 0` / `frames == 0` の既存エラーメッセージは維持
+- [x] `frames * KIBINAGO_FRAME_WIDTH` が `checked_mul` になり、overflow は `OronoError::Inference`
+- [x] テスト表に `(1, usize::MAX, 0)` と `(usize::MAX, usize::MAX, 0)` を追加
+- [x] `cargo test` と `cargo test --release` の両方で同じ結果（release: 1 passed, 0 failed）
+- [x] `batch == 0` / `frames == 0` の既存エラーメッセージは維持
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -73,8 +73,8 @@ let length = frames
 - `(usize::MAX, usize::MAX, 0)` は `length` の overflow で先に Err になること。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み
