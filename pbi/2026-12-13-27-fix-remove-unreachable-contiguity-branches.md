@@ -36,11 +36,11 @@ Scenario: tract を更新したときの前提がコメントで分かる
 
 ## 受け入れ基準
 
-- [ ] `src/backend/tract.rs:186-187` と `:416-419` の到達不能分岐を削除し、`view.as_slice()` を直接使う（または `debug_assert!(view.is_standard_layout())` を置く）
-- [ ] `to_plain_array_view` が C-order ビューを返す根拠（tract 0.23.11 `tract-data/src/tensor/plain_view.rs` の `to_array_view_unchecked`）をコメントに残す
-- [ ] 実モデル参照テスト（`#[ignore]`）と合成 10 頁の CER が不変
-- [ ] 公開 API・出力・性能に変更なし
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] 到達不能な「not contiguous」分岐を削除し、`view.as_slice()` を直接使う（`debug_assert!(view.is_standard_layout())` を置く）
+- [x] `to_plain_array_view` が C-order ビューを返す根拠（tract 0.23.11 `tract-data/src/tensor/plain_view.rs` の `to_array_view_unchecked`）をコメントに残す
+- [x] 実モデル参照テスト（`#[ignore]`）と合成 10 頁の CER が不変
+- [x] 公開 API・出力・性能に変更なし
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -102,11 +102,23 @@ grep -n "tract" Cargo.lock | head
 - `to_plain_array_view` が `Err` を返すケース（non-plain storage / dtype 不一致）は既に `map_err` で処理済み。そこまで消さない。
 - tract のバージョンを上げる際は `plain_view.rs` の実装を再確認する（Cargo.lock で固定されている前提）。
 
+## 実装結果（2026-12-13）
+
+- 本番コード: `src/backend/tract.rs`
+- `plain_view_slice` ヘルパを追加。`debug_assert!(view.is_standard_layout())` の後、`as_slice().expect("tract plain views are always C-order contiguous")` でフラット化する。
+- ヘルパの doc comment に、tract 0.23.11 の `to_plain_array_view` が `ArrayViewD::from_shape_ptr`（C-order 固定ストライド）を返す根拠と、tract 更新時の再確認事項を記載。
+- 到達不能だった `koume output is not contiguous` / `recognizer output is not contiguous` の `OronoError::Inference` 分岐を削除。`to_plain_array_view` 自体の `Err`（`map_err`）は維持。
+- 検証:
+  - `grep -rn "not contiguous" src/` → 0 件
+  - 実モデル参照テスト（`ORONO_E2E_PAGE=eval-local/synthetic/mixed/page_01.png`、mixed 頁）→ 1 passed（4.0s）
+  - 合成 10 頁 `eval_bench`: 全体平均 CER `13.83%`、`vertical_ruby` `67.57%` で、文書化済みベースラインと一致（0.00pt 差分）
+  - `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test`
+
 ## Definition of Done
 
-- [ ] 全BDDシナリオが自動テストとして実装されパスする
-- [ ] 到達不能分岐が削除され、根拠コメントが残っている
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] 全BDDシナリオが自動テストとして実装されパスする
+- [x] 到達不能分岐が削除され、根拠コメントが残っている
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み（`pbi/README.md` ステータス更新）
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）
