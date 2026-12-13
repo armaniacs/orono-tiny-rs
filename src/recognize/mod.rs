@@ -204,19 +204,6 @@ fn append_padded_crop(
     Ok(())
 }
 
-/// Tensor width in frames for one recognizer request.
-///
-/// A single-line chunk cannot benefit from bucketing, so it keeps its own frame
-/// count instead of being padded to the group width. CTC still decodes only the
-/// original prefix, so its text does not depend on the padded width.
-fn request_frames(chunk_len: usize, group_frames: usize, line_frames: usize) -> usize {
-    if chunk_len == 1 {
-        line_frames
-    } else {
-        group_frames
-    }
-}
-
 /// Recognizes `lines` and returns one [`TextLine`] per input line, in input order.
 ///
 /// Lines sharing `(orientation, frame bucket)` are batched up to `config.max_batch_size`.
@@ -344,17 +331,17 @@ fn recognize_lines_with_budget(
             .min(max_items_within_budget(*frames, retained_budget))
             .max(1);
         for chunk in members.chunks(chunk_size) {
-            let line_frames = crops[chunk[0]].as_ref().map_or(*frames, |crop| crop.frames);
-            let job_frames = request_frames(chunk.len(), *frames, line_frames);
-            if !request_retained_bytes(chunk.len(), job_frames)
-                .is_some_and(|b| b <= retained_budget)
-            {
+            // Every chunk uses the group width, even a single line: measured on real
+            // models, a short line run at its own exact width loses trailing
+            // characters (`(5` vs `(5)`), so the text would depend on how the
+            // line happened to be chunked.
+            if !request_retained_bytes(chunk.len(), *frames).is_some_and(|b| b <= retained_budget) {
                 return Err(OronoError::BudgetExceeded(format!(
-                    "a recognizer request of {} line(s) x {job_frames} frames exceeds the {retained_budget}-byte budget",
+                    "a recognizer request of {} line(s) x {frames} frames exceeds the {retained_budget}-byte budget",
                     chunk.len()
                 )));
             }
-            batch_jobs.push((*orientation, job_frames, chunk.to_vec()));
+            batch_jobs.push((*orientation, *frames, chunk.to_vec()));
         }
     }
 
@@ -1259,13 +1246,10 @@ mod tests {
                     })
                     .collect();
 
-                // PBI-29 lets a single-line chunk use its exact frame count, so
-                // the set of request frames legitimately depends on how the
-                // group is split. Multi-line chunks must still use bucket widths.
                 for (_, batch, frames, _) in calls.lock().unwrap().iter() {
                     assert!(
-                        *batch < 2 || frames.is_multiple_of(FRAME_BUCKET_SIZE),
-                        "multi-line chunks must use bucket frames (parallelism={parallelism}, \
+                        frames.is_multiple_of(FRAME_BUCKET_SIZE),
+                        "every request must use bucket frames (parallelism={parallelism}, \
                          max_batch_size={max_batch_size}, batch={batch}, frames={frames})"
                     );
                 }
@@ -1284,7 +1268,7 @@ mod tests {
     }
 
     #[test]
-    fn single_line_chunks_use_exact_frames_without_changing_text() {
+    fn single_line_chunks_use_the_bucket_width_without_changing_text() {
         let vocab = test_vocab();
         let image = page();
         let lines: Vec<_> = [125.0, 129.0, 133.0, 137.0, 141.0]
@@ -1304,7 +1288,7 @@ mod tests {
             (out, calls)
         };
         let (bucket, bucket_calls) = run(Grouping::Bucket);
-        let (exact, exact_calls) = run(Grouping::Exact);
+        let (exact, _) = run(Grouping::Exact);
 
         assert_eq!(bucket.len(), exact.len());
         // The content-addressed fake backend is shape-invariant, so confidence
@@ -1318,47 +1302,31 @@ mod tests {
             );
         }
 
-        // Five mixed-length lines with parallelism 4 split as (2, 2, 1).
-        let single = bucket_calls
-            .lock()
-            .unwrap()
-            .iter()
-            .copied()
-            .find(|(_, batch, _, _)| *batch == 1)
-            .expect("the (2, 2, 1) split must contain a single-line chunk");
-        assert!(
-            single.2 < 32,
-            "a single-line chunk must use its exact frame count, got {}",
-            single.2
-        );
-        assert!(
-            exact_calls
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(_, _, frames, _)| *frames == single.2),
-            "the exact run must contain the same frame count as the single-line chunk"
-        );
-
-        // Plan-cache keys are `(orientation, batch, frames)`. The bucket run
-        // still has two distinct shapes (multi-line bucket + single-line exact),
-        // and the single-line shape is one the per-line exact run also uses.
-        let single_key = (single.0, single.1, single.2);
+        // Five mixed-length lines with parallelism 4 split as (2, 2, 1). The
+        // trailing single-line chunk must run at the bucket width like the others,
+        // so every request shares one plan-cache key.
         let bucket_keys: std::collections::HashSet<_> = bucket_calls
             .lock()
             .unwrap()
             .iter()
             .map(|(orientation, batch, frames, _)| (*orientation, *batch, *frames))
             .collect();
-        let exact_keys: std::collections::HashSet<_> = exact_calls
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(orientation, batch, frames, _)| (*orientation, *batch, *frames))
-            .collect();
-        assert_eq!(bucket_keys.len(), 2, "{bucket_keys:?}");
-        assert!(bucket_keys.contains(&single_key));
-        assert!(exact_keys.contains(&single_key));
+        assert!(
+            bucket_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, batch, _, _)| *batch == 1),
+            "the (2, 2, 1) split must contain a single-line chunk"
+        );
+        assert!(
+            bucket_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, _, frames, _)| *frames == 32),
+            "every request must use the bucket width: {bucket_keys:?}"
+        );
     }
 
     #[test]
@@ -1734,25 +1702,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn request_frames_decision_table() {
-        for (chunk_len, group_frames, line_frames, expected) in [
-            (1, 32, 25, 25),
-            (1, 32, 32, 32),
-            (1, 24, 24, 24),
-            (2, 32, 25, 32),
-            (2, 32, 27, 32),
-            (3, 8, 1, 8),
-            (4, 32, 25, 32),
-        ] {
-            assert_eq!(
-                request_frames(chunk_len, group_frames, line_frames),
-                expected,
-                "chunk_len={chunk_len} group_frames={group_frames} line_frames={line_frames}"
-            );
-        }
-    }
-
     type Shapes = Vec<(Orientation, usize, usize)>;
 
     /// Runs the content-addressed fake and returns each line's text with its
@@ -1824,7 +1773,7 @@ mod tests {
                 &partial[..],
                 vec![
                     (Orientation::Horizontal, 2, 32),
-                    (Orientation::Horizontal, 1, 27),
+                    (Orientation::Horizontal, 1, 32),
                 ],
             ),
             (
@@ -1832,7 +1781,7 @@ mod tests {
                 &mixed[..],
                 vec![
                     (Orientation::Horizontal, 2, 32),
-                    (Orientation::Horizontal, 1, 27),
+                    (Orientation::Horizontal, 1, 32),
                     (Orientation::Vertical, 2, 24),
                 ],
             ),
