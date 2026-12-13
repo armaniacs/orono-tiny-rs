@@ -26,10 +26,10 @@ Scenario: 単一行で logits が予算を超える場合も拒否される
 ```
 
 ## 受け入れ基準
-- [ ] crop 生成前に「行数 × 最大 crop バイト」で予算検査する
-- [ ] 単一リクエストの logits（`to_vec` コピー含む）も予算に算入する
-- [ ] 予算超過は panic/abort でなく `OronoError`
-- [ ] rustdoc の「256MiB」記述と実挙動が一致する
+- [x] crop 生成前に「行数 × 最大 crop バイト」で予算検査する
+- [x] 単一リクエストの logits（`to_vec` コピー含む）も予算に算入する
+- [x] 予算超過は panic/abort でなく `OronoError`
+- [x] rustdoc の「256MiB」記述と実挙動が一致する
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -72,8 +72,8 @@ grep -rn "budget\|BUDGET\|crops" src/recognize/
 - 既存 PBI-22 の分割結果の不変性（PBI-26）を壊さない
 
 ## Definition of Done
-- [ ] 全BDDシナリオが自動テストとしてパスする
-- [ ] E2E/統合/単体のテストが揃っている
+- [x] 全BDDシナリオが自動テストとしてパスする
+- [x] E2E/統合/単体のテストが揃っている
 - [ ] コードレビュー完了
 - [ ] リファクタリング完了
-- [ ] rustdoc / 設計書更新済み
+- [x] rustdoc / 設計書更新済み
