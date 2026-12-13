@@ -22,9 +22,9 @@ Scenario: 退化 quad と過大な行リストが同時にある
 ```
 
 ## 受け入れ基準
-- [ ] rustdoc の順序が実装と一致している
-- [ ] 退化 quad + 過大行リストで `Inference` が返ることをテストで固定
-- [ ] 既存の `too_many_lines_are_rejected_before_any_crop_or_backend_call` と `degenerate_and_nan_quads_are_rejected_with_their_line_index` が通る
+- [x] rustdoc の順序が実装と一致している
+- [x] 退化 quad + 過大行リストで `Inference` が返ることをテストで固定
+- [x] 既存の `too_many_lines_are_rejected_before_any_crop_or_backend_call` と `degenerate_and_nan_quads_are_rejected_with_their_line_index` が通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -68,8 +68,8 @@ sed -n '317,335p' src/lib.rs
 - 行リストは 50,000 件で crop 予算超過を作る（`horizontal(10.0)` で 1 行 8 frames）。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み

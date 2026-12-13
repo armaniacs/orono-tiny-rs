@@ -322,10 +322,10 @@ impl OronoOcr {
     /// guaranteed for the real models.
     ///
     /// Returns [`OronoError::InputTooLarge`] for images beyond the supported size
-    /// (checked before any pixel conversion), then [`OronoError::BudgetExceeded`]
-    /// when the line list cannot fit the internal memory budget, then
-    /// [`OronoError::Inference`] for degenerate quads. An empty `lines` slice
-    /// returns an empty vector without inspecting the image.
+    /// (checked before any pixel conversion), then [`OronoError::Inference`] for
+    /// degenerate quads, then [`OronoError::BudgetExceeded`] when the line list
+    /// cannot fit the internal memory budget. An empty `lines` slice returns an
+    /// empty vector without inspecting the image.
     pub fn recognize_detected(
         &mut self,
         image: &DynamicImage,
