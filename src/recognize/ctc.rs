@@ -45,8 +45,14 @@ pub(crate) fn greedy_decode(
 
 /// Probability of the argmax class: `1 / sum(exp(l - max))`, safe for extreme logits.
 ///
-/// `f32::exp` is sufficient here: the final confidence is stored as `f32`, and
-/// the equivalence test bounds the difference from the previous `f64` path.
+/// `f32::exp` is sufficient here because this value only feeds the confidence,
+/// never the decoded text: argmax and CTC collapsing compare raw logits. The
+/// equivalence test bounds the difference from the `f64::exp` reference path by
+/// four ULP of `f32`, scaled by the confidence magnitude
+/// (`4 * f32::EPSILON * confidence`), which covers the few-ULP error of
+/// `f32::exp` plus the single rounding of the mean to `f32`.
+///
+/// A row containing `NaN` yields a non-finite probability and is mapped to `0.0`.
 fn max_softmax_probability(row: &[f32], max: f32) -> f64 {
     let sum: f64 = row.iter().map(|&l| f64::from((l - max).exp())).sum();
     let p = 1.0 / sum;
@@ -74,6 +80,16 @@ pub(crate) mod tests {
             out[t * VOCAB_SIZE + idx] = peak;
         }
         out
+    }
+
+    /// Four ULP of `f32` at the magnitude of the values being compared.
+    ///
+    /// `f32::EPSILON` is the spacing at 1.0, so the absolute bound scales with the
+    /// confidence: near `0.01` the allowed difference is about 100x smaller than
+    /// near `1.0`. This covers the few-ULP error of `f32::exp` plus the rounding of
+    /// the mean to `f32` (0.5 ULP), and fails for any larger relative drift.
+    fn ulp_bound(scale: f64) -> f64 {
+        4.0 * f64::from(f32::EPSILON) * scale
     }
 
     #[test]
@@ -106,12 +122,20 @@ pub(crate) mod tests {
         let (text, conf) = greedy_decode(&data, 3, VOCAB_SIZE, &vocab);
         assert_eq!(text, "<5>");
         let expected = 1.0 / (1.0 + (VOCAB_SIZE as f64 - 1.0) * (-20f64).exp());
+        let bound = ulp_bound(f64::from(conf).abs().max(expected));
         assert!(
-            (f64::from(conf) - expected).abs() < 1e-6,
-            "{conf} vs {expected}"
+            (f64::from(conf) - expected).abs() <= bound,
+            "{conf} vs {expected} (bound {bound})"
         );
     }
 
+    /// Independent `f64::exp` reference decoder.
+    ///
+    /// Argmax and CTC collapsing are intentionally duplicated instead of shared so
+    /// the two implementations cross-check each other. The only intended numeric
+    /// difference is the precision of `exp` in the confidence; a bug that is
+    /// identical in both copies would not be detected here, which is out of scope
+    /// for this test (its purpose is the `exp` precision bound).
     fn reference_greedy_decode(
         logits: &[f32],
         steps: usize,
@@ -170,10 +194,18 @@ pub(crate) mod tests {
             let (text, confidence) = greedy_decode(&data, steps, VOCAB_SIZE, &vocab);
             let (reference_text, reference_confidence) =
                 reference_greedy_decode(&data, steps, VOCAB_SIZE, &vocab);
+            // Text equality also covers BDD scenario 3: `exp` precision can only
+            // move the confidence, never argmax or CTC collapsing.
             assert_eq!(text, reference_text, "steps={steps}");
+            let delta = (f64::from(confidence) - f64::from(reference_confidence)).abs();
+            let bound = ulp_bound(
+                f64::from(confidence)
+                    .abs()
+                    .max(f64::from(reference_confidence).abs()),
+            );
             assert!(
-                (f64::from(confidence) - f64::from(reference_confidence)).abs() <= 1e-6,
-                "steps={steps}: {confidence} vs {reference_confidence}"
+                delta <= bound,
+                "steps={steps}: {confidence} vs {reference_confidence} (delta {delta}, bound {bound})"
             );
         }
 
@@ -184,8 +216,61 @@ pub(crate) mod tests {
             let (reference_text, reference_confidence) =
                 reference_greedy_decode(&row, 1, VOCAB_SIZE, &vocab);
             assert_eq!(text, reference_text);
-            assert!((f64::from(confidence) - f64::from(reference_confidence)).abs() <= 1e-6);
+            let delta = (f64::from(confidence) - f64::from(reference_confidence)).abs();
+            let bound = ulp_bound(
+                f64::from(confidence)
+                    .abs()
+                    .max(f64::from(reference_confidence).abs()),
+            );
+            assert!(
+                delta <= bound,
+                "peak={peak}: {confidence} vs {reference_confidence} (delta {delta}, bound {bound})"
+            );
         }
+    }
+
+    /// Pins the current behavior for rows containing `NaN`.
+    ///
+    /// `val > NaN` is always false, so a leading `NaN` silently drops the
+    /// character, and `exp(NaN - max)` poisons the frame confidence to `0.0`.
+    /// Whether NaN logits should be rejected (`OronoError`) or treated as `-inf`
+    /// is a follow-up decision, not part of this test.
+    #[test]
+    fn nan_rows_pin_current_behavior() {
+        let vocab = test_vocab();
+
+        // Leading NaN: argmax stays at the initial index 0 (blank).
+        let mut row = vec![0.0f32; VOCAB_SIZE];
+        row[0] = f32::NAN;
+        row[5] = 9.0;
+        let (text, conf) = greedy_decode(&row, 1, VOCAB_SIZE, &vocab);
+        assert_eq!(
+            (text.as_str(), conf),
+            ("", 0.0),
+            "leading NaN decodes as blank"
+        );
+
+        // NaN elsewhere: the finite peak still wins argmax, but the softmax
+        // denominator becomes NaN and the guard maps the confidence to 0.0 even
+        // though a character was emitted.
+        let mut row = vec![0.0f32; VOCAB_SIZE];
+        row[3] = f32::NAN;
+        row[5] = 9.0;
+        let (text, conf) = greedy_decode(&row, 1, VOCAB_SIZE, &vocab);
+        assert_eq!(
+            (text.as_str(), conf),
+            ("<5>", 0.0),
+            "NaN poisons the frame confidence"
+        );
+
+        // All NaN: blank wins, empty text, zero confidence.
+        let row = vec![f32::NAN; VOCAB_SIZE];
+        let (text, conf) = greedy_decode(&row, 1, VOCAB_SIZE, &vocab);
+        assert_eq!(
+            (text.as_str(), conf),
+            ("", 0.0),
+            "all-NaN row decodes as blank"
+        );
     }
 
     #[test]
