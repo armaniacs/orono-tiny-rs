@@ -339,6 +339,12 @@ fn resolve_redirect(current: &str, origin: &str, location: &str) -> Result<Strin
     if cur_scheme == "https" && scheme != "https" {
         return Err(deny("scheme downgrade"));
     }
+    // `host_of_authority` splits on `@`, but the HTTP client's WHATWG parser also
+    // treats `\` as a path separator, so such an authority could name a different
+    // host than the one checked here. No legitimate redirect needs userinfo.
+    if authority.contains(|c: char| c == '@' || c == '\\' || c.is_whitespace() || c.is_control()) {
+        return Err(deny("authority contains userinfo or unsafe characters"));
+    }
     if !host_allowed(&host_of_authority(authority), &origin_host) {
         return Err(deny("host is not allowed"));
     }
@@ -623,6 +629,24 @@ mod tests {
         assert!(resolve_redirect(origin, origin, "http://127.0.0.1:9998/x").is_err());
         // Same host and port but another scheme is not the origin authority.
         assert!(resolve_redirect(origin, origin, "https://127.0.0.1:9999/x").is_err());
+    }
+
+    #[test]
+    fn redirect_policy_rejects_authorities_that_parsers_may_split_differently() {
+        let origin = "https://huggingface.co/r/resolve/rev/f";
+        // WHATWG parsers treat `\` as a path separator, so the real host here is
+        // `evil.example`, while a naive `@` split sees `us.cdn.hf.co`.
+        for location in [
+            "https://evil.example\\@us.cdn.hf.co/x",
+            "https://evil.example\t@us.cdn.hf.co/x",
+            "https://evil.example @us.cdn.hf.co/x",
+            "https://user@us.cdn.hf.co/x",
+        ] {
+            assert!(
+                resolve_redirect(origin, origin, location).is_err(),
+                "{location:?} must be rejected"
+            );
+        }
     }
 
     #[test]
