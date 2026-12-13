@@ -297,6 +297,11 @@ python3 examples/eval_bench/generate_long_lines.py \
   --output-dir eval-local/long_lines/set --pages 10 \
   --lines 32 --chars 7 --font-size 30 --spacing 48
 
+# 127 行頁（4 列 × 32 行）を再生成する場合
+python3 examples/eval_bench/generate_long_lines.py \
+  --output-dir eval-local/long_lines/set127_10 --pages 10 \
+  --columns 4 --lines 32 --chars 7 --font-size 30 --spacing 48
+
 # 2) 計測（--release、ウォームアップ 1 回＋本計測 3 回）
 cargo build --release --example eval_bench
 /usr/bin/time -l target/release/examples/eval_bench \
@@ -317,13 +322,13 @@ cargo build --release --example eval_bench
 |---:|---:|---:|---:|
 | 1 | 309,444,608 | 309,362,688 | -81,920 |
 | 32 | 451,149,824 | 459,210,752 | +8,060,928 |
-| 127 | 1,180,368,896 | 596,590,592 | -583,778,304 |
+| 127 | 1,180,368,896 | 592,297,984 | -588,070,912 |
 
 実装後の生値:
 
 - 1 行: 309,346,304 / 309,362,688 / 309,428,224 B
 - 32 行: 463,667,200 / 457,719,808 / 459,210,752 B
-- 127 行: 596,590,592 / 595,722,240 / 608,845,824 B
+- 127 行: 592,297,984 / 591,085,568 / 597,245,952 B
 
 考察:
 

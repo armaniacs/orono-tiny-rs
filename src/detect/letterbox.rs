@@ -229,9 +229,19 @@ pub(crate) fn build_detector_inputs(
     height: usize,
     size: usize,
 ) -> Result<DetectorInputs, OronoError> {
+    build_detector_inputs_with_workers(rgb, width, height, size, default_worker_count())
+}
+
+fn build_detector_inputs_with_workers(
+    rgb: &[u8],
+    width: usize,
+    height: usize,
+    size: usize,
+    workers: usize,
+) -> Result<DetectorInputs, OronoError> {
+    let workers = workers.max(1);
     let geometry = letterbox_geometry(height, width, size);
     let (nh, nw) = (geometry.nh, geometry.nw);
-    let workers = default_worker_count();
     let small = resize_area_rgb(rgb, width, height, nw, nh, workers)?;
 
     // Padding is white *before* normalization, so padded pixels become (1 - mean) / std.
@@ -464,6 +474,17 @@ mod tests {
                 "{width}x{height} valid"
             );
         }
+    }
+
+    /// `rows_per_chunk = size.div_ceil(3)` does not divide `size`, so this
+    /// worker count makes the normalization chunk span a colour-plane boundary.
+    #[test]
+    fn worker_count_three_crosses_plane_boundaries_without_changing_output() {
+        let (width, height) = (1024, 512);
+        let rgb = patterned_rgb(width, height, 37, 11);
+        let inputs = build_detector_inputs_with_workers(&rgb, width, height, 1024, 3).unwrap();
+        assert_eq!(hash_f32(&inputs.x), 0x0a7b_c0b0_4cee_5325);
+        assert_eq!(hash_bool(&inputs.valid), 0x48e4_31b1_0a6a_2325);
     }
 
     /// Pins every `resize_area_rgb` branch (integer / non-integer downscale and

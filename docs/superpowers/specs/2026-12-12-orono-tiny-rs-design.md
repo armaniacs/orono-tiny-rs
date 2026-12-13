@@ -82,7 +82,7 @@
   1. ページ RGB 画像を BT.601 係数でグレースケール化する。
   2. 各行の回転 `quad` に対し、短辺が `64px` になるスケールで幅・高さ（`max(2, round_half_to_even(dim * scale))`）を求め、射影変換（バイリニア、境界値 `255` 白）で正立切り出しする。
   3. 長辺を 16 の倍数へ切り上げて `frames = ceil(long_side / 16)` とし、白背景 `0.0` でパディングしたテンソルへ `1.0 - pixel / 255.0`（白=0.0、黒インク=1.0）を格納する。
-  4. 同一 `(orientation, 8 フレームバケット)` の行を `min(max_batch_size, ceil(グループ行数 / 認識器並列度))` 行ずつまとめて推論する。元の行長は同じバケット内で異なってよい。同時実行するリクエスト数は内部メモリ予算（256 MiB、作業メモリ係数 6）で制限される（§3.1）。
+  4. 同一 `(orientation, 8 フレームバケット)` の行を `min(max_batch_size, ceil(グループ行数 / 認識器並列度))` 行ずつまとめて推論する。ただし mixed グループで行数が並列度以下の場合は、バケット利得を残すため分割せず 1 バッチにまとめる。元の行長は同じバケット内で異なってよい。同時実行するリクエスト数は内部メモリ予算（256 MiB、作業メモリ係数 6）で制限される（§3.1）。
 - **後処理**
   - CTC Greedy Decode: 各ステップで `argmax` を取り、連続重複を圧縮し、index `0`（blank）を除去して文字列化する。
   - 上流 Python/JS 実装は行ごとの認識信頼度（`confidence`）を算出していない（`None` / `null`）。本クレートでは CTC デコード時に採用した非 blank フレームの softmax 最大確率の平均を `recognition_confidence` として算出する。
@@ -143,7 +143,7 @@ pub(crate) trait InferenceBackend: Send {
 }
 ```
 
-`recognize_lines` は `(orientation, 8 フレームバケット)` ごとに `RecognizerBatch` を組み、`min(max_batch_size, ceil(グループ行数 / recognizer_parallelism))` 行ずつに分割する。さらに呼び出し側で `inflight = min(parallelism, 256 MiB / estimated_request_bytes)` を計算し、`inflight` 件ずつ `run_recognizer_batches` へ渡す。`estimated_request_bytes` は packed 入力＋logits に作業メモリ係数 `6` を掛けた推定値で、バッチ構成・パディング幅・出力は `inflight` に依存しない。実測は [評価レポート](../../eval/2026-12-12-ppocrv6-comparison.md) §10.6 を参照。
+`recognize_lines` は `(orientation, 8 フレームバケット)` ごとに `RecognizerBatch` を組み、`min(max_batch_size, ceil(グループ行数 / recognizer_parallelism))` 行ずつに分割する。ただし mixed グループで行数が並列度以下の場合は、バケット利得を残すため分割せず 1 バッチにまとめる。さらに呼び出し側で `inflight = min(parallelism, 256 MiB / estimated_request_bytes)` を計算し、`inflight` 件ずつ `run_recognizer_batches` へ渡す。`estimated_request_bytes` は packed 入力＋logits に作業メモリ係数 `6` を掛けた推定値で、バッチ構成・パディング幅・出力は `inflight` に依存しない。`inflight` は 1 未満にならないため、単一リクエスト自体が予算を超える場合はそれを上限できない。実測は [評価レポート](../../eval/2026-12-12-ppocrv6-comparison.md) §10.6 を参照。
 
 #### 想定 Cargo features
 
