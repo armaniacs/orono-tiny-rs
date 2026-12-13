@@ -274,6 +274,9 @@ fn recognize_lines_with_budget(
     if lines.is_empty() {
         return Ok(Vec::new());
     }
+    // Before any RGB/gray conversion: the image is as untrusted as the line list.
+    // This also precedes the line/crop budget, so InputTooLarge wins over BudgetExceeded.
+    crate::detect::check_input_size(image.width(), image.height())?;
     let (width, height) = (image.width() as usize, image.height() as usize);
     if width != 0 && height != 0 {
         for (index, line) in lines.iter().enumerate() {
@@ -990,6 +993,62 @@ mod tests {
         let lines: Vec<_> = (0..127).map(|i| horizontal(10.0 + i as f32)).collect();
         let mut ocr = engine(RecordingBackend::default(), 32);
         assert_eq!(ocr.recognize_detected(&page(), &lines).unwrap().len(), 127);
+    }
+
+    fn tall_image() -> DynamicImage {
+        DynamicImage::ImageLuma8(image::GrayImage::new(1, crate::detect::MAX_INPUT_SIDE + 1))
+    }
+
+    #[test]
+    fn oversized_image_is_rejected_before_rgb_conversion() {
+        let backend = RecordingBackend {
+            fail: true,
+            ..RecordingBackend::default()
+        };
+        let mut ocr = engine(backend, 32);
+        let err = ocr
+            .recognize_detected(&tall_image(), &[horizontal(10.0)])
+            .unwrap_err();
+        assert!(matches!(err, OronoError::InputTooLarge { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn oversized_image_wins_over_the_line_budget() {
+        let lines: Vec<_> = (0..50_000).map(|_| horizontal(10.0)).collect();
+        let mut ocr = engine(RecordingBackend::default(), 32);
+        let err = ocr.recognize_detected(&tall_image(), &lines).unwrap_err();
+        assert!(matches!(err, OronoError::InputTooLarge { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn empty_line_list_returns_empty_for_an_oversized_image() {
+        let mut ocr = engine(RecordingBackend::default(), 32);
+        assert!(ocr
+            .recognize_detected(&tall_image(), &[])
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn zero_sized_image_keeps_the_existing_empty_text_behavior() {
+        let backend = RecordingBackend {
+            fail: true,
+            ..RecordingBackend::default()
+        };
+        let mut ocr = engine(backend, 32);
+        let empty = DynamicImage::ImageLuma8(image::GrayImage::new(0, 0));
+        let out = ocr.recognize_detected(&empty, &[horizontal(10.0)]).unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(out[0].text.is_empty());
+    }
+
+    #[test]
+    fn image_at_the_side_limit_is_accepted() {
+        let wide =
+            DynamicImage::ImageLuma8(image::GrayImage::new(crate::detect::MAX_INPUT_SIDE, 2));
+        let mut ocr = engine(RecordingBackend::default(), 32);
+        let out = ocr.recognize_detected(&wide, &[horizontal(0.0)]).unwrap();
+        assert_eq!(out.len(), 1);
     }
 
     #[test]

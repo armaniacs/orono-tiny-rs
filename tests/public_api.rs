@@ -169,3 +169,17 @@ fn bdd_tract_runtime_rejects_intra_threads() {
         Err(OronoError::InvalidConfig(_))
     ));
 }
+
+#[test]
+fn bdd_input_too_large_error_names_dimensions_and_limits() {
+    let err = OronoError::InputTooLarge {
+        width: 1,
+        height: 70_000,
+        max_side: 65_535,
+        max_pixels: 1 << 27,
+    };
+    let msg = err.to_string();
+    assert!(msg.contains("1x70000"), "{msg}");
+    assert!(msg.contains("65535"), "{msg}");
+    assert!(msg.contains("134217728"), "{msg}");
+}
