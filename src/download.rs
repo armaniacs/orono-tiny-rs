@@ -24,30 +24,31 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_REDIRECTS: u32 = 10;
 const STREAM_BUF_SIZE: usize = 64 * 1024;
+/// Per-asset body cap; the largest official asset is ~9.6 MB, so this leaves wide headroom
+/// while still bounding disk use before SHA-256 verification can run.
+pub(crate) const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
+/// Redirect targets are accepted only on the origin host of the request or on these hosts.
+/// Observed: `huggingface.co/.../resolve/...` answers 302 to `us.aws.cdn.hf.co` (xet bridge).
+/// Other regional CDN prefixes under `hf.co` were not observed, hence the suffix match.
+const ALLOWED_REDIRECT_HOST_SUFFIXES: [&str; 2] = ["huggingface.co", "hf.co"];
 
 static PART_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// RAII guard that removes a `.part` temporary file unless explicitly disarmed.
+/// RAII guard that removes the `.part` temporary file on drop. After a successful rename the
+/// path no longer exists, so the removal is a harmless no-op.
 struct TempFileGuard {
     path: PathBuf,
-    armed: bool,
 }
 
 impl TempFileGuard {
     fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
+        Self { path }
     }
 }
 
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
-        if self.armed {
-            let _ = fs::remove_file(&self.path);
-        }
+        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -178,6 +179,19 @@ pub(crate) fn ensure_assets_from_base_url(
     base_url: &str,
     assets: &[(&str, &str)],
 ) -> Result<(), OronoError> {
+    ensure_assets_with_max_bytes(cache_dir, base_url, assets, MAX_ASSET_BYTES)
+}
+
+/// Same as [`ensure_assets_from_base_url`] with an explicit per-asset body cap.
+pub(crate) fn ensure_assets_with_max_bytes(
+    cache_dir: &Path,
+    base_url: &str,
+    assets: &[(&str, &str)],
+    max_bytes: u64,
+) -> Result<(), OronoError> {
+    for (name, _) in assets {
+        validate_asset_filename(name)?;
+    }
     // Fast path: if every asset is already cached and matches SHA-256, do zero network I/O.
     // There is a TOCTOU window between this check and the per-file download below, but
     // it is benign: each file is re-verified by SHA-256 before the atomic rename, so a
@@ -194,7 +208,7 @@ pub(crate) fn ensure_assets_from_base_url(
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(CONNECT_TIMEOUT)
         .timeout_read(READ_TIMEOUT)
-        .redirects(MAX_REDIRECTS)
+        .redirects(0)
         .user_agent(concat!("orono-tiny/", env!("CARGO_PKG_VERSION")))
         .build();
 
@@ -204,10 +218,127 @@ pub(crate) fn ensure_assets_from_base_url(
             continue;
         }
         let url = asset_url(base_url, filename);
-        download_and_verify_one(&agent, &url, cache_dir, &dest, filename, expected_sha256)?;
+        download_and_verify_one(
+            &agent,
+            &url,
+            cache_dir,
+            &dest,
+            filename,
+            expected_sha256,
+            max_bytes,
+        )?;
     }
 
     Ok(())
+}
+
+/// Accepts only a single plain path component so joining onto `cache_dir` cannot escape it.
+pub(crate) fn validate_asset_filename(filename: &str) -> Result<(), OronoError> {
+    let mut components = Path::new(filename).components();
+    let single_normal = matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    );
+    let bad_char = filename
+        .chars()
+        .any(|c| matches!(c, '/' | '\\' | ':' | '\0'));
+    if filename.is_empty() || !single_normal || bad_char {
+        return Err(OronoError::Download(format!(
+            "invalid asset file name `{filename}`: must be a single path component"
+        )));
+    }
+    Ok(())
+}
+
+/// Splits `scheme://authority/rest` into `(scheme, authority, path_and_query)`.
+fn split_url(url: &str) -> Option<(&str, &str, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let idx = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    Some((scheme, &rest[..idx], &rest[idx..]))
+}
+
+fn host_of_authority(authority: &str) -> String {
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if host_port.starts_with('[') {
+        host_port.split(']').next().unwrap_or(host_port)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    host.to_ascii_lowercase()
+}
+
+fn host_allowed(host: &str, origin_host: &str) -> bool {
+    host == origin_host
+        || ALLOWED_REDIRECT_HOST_SUFFIXES
+            .iter()
+            .any(|s| host == *s || host.ends_with(&format!(".{s}")))
+}
+
+/// Resolves a `Location` header against `current` and enforces the redirect host policy.
+fn resolve_redirect(
+    current: &str,
+    origin_host: &str,
+    location: &str,
+) -> Result<String, OronoError> {
+    let deny =
+        |why: &str| OronoError::Download(format!("redirect to `{location}` rejected: {why}"));
+    let (cur_scheme, cur_authority, _) =
+        split_url(current).ok_or_else(|| deny("unparsable current URL"))?;
+    let target = if location.starts_with('/') && !location.starts_with("//") {
+        format!("{cur_scheme}://{cur_authority}{location}")
+    } else if location.starts_with("https://") || location.starts_with("http://") {
+        location.to_string()
+    } else {
+        return Err(deny("unsupported Location form"));
+    };
+    let (scheme, authority, _) = split_url(&target).ok_or_else(|| deny("unparsable target"))?;
+    if cur_scheme == "https" && scheme != "https" {
+        return Err(deny("scheme downgrade"));
+    }
+    if !host_allowed(&host_of_authority(authority), origin_host) {
+        return Err(deny("host is not allowed"));
+    }
+    Ok(target)
+}
+
+fn fetch_following_redirects(
+    agent: &ureq::Agent,
+    url: &str,
+    filename: &str,
+) -> Result<ureq::Response, OronoError> {
+    let origin_host = split_url(url)
+        .map(|(_, a, _)| host_of_authority(a))
+        .ok_or_else(|| OronoError::Download(format!("invalid URL `{url}`")))?;
+    let mut current = url.to_string();
+    for _ in 0..=MAX_REDIRECTS {
+        let response = match agent.get(&current).call() {
+            Ok(resp) => resp,
+            Err(ureq::Error::Status(code, resp)) => {
+                return Err(OronoError::Download(format!(
+                    "HTTP {code} ({}) while fetching `{filename}` from `{current}`",
+                    resp.status_text()
+                )));
+            }
+            Err(ureq::Error::Transport(transport)) => {
+                return Err(OronoError::Download(format!(
+                    "transport error while fetching `{filename}` from `{current}`: {transport}"
+                )));
+            }
+        };
+        if (300..400).contains(&response.status()) {
+            let location = response.header("Location").ok_or_else(|| {
+                OronoError::Download(format!(
+                    "redirect without Location while fetching `{filename}`"
+                ))
+            })?;
+            current = resolve_redirect(&current, &origin_host, location)?;
+            continue;
+        }
+        return Ok(response);
+    }
+    Err(OronoError::Download(format!(
+        "too many redirects while fetching `{filename}`"
+    )))
 }
 
 fn download_and_verify_one(
@@ -217,35 +348,31 @@ fn download_and_verify_one(
     dest: &Path,
     filename: &str,
     expected_sha256: &str,
+    max_bytes: u64,
 ) -> Result<(), OronoError> {
-    let response = match agent.get(url).call() {
-        Ok(resp) => resp,
-        Err(ureq::Error::Status(code, resp)) => {
-            return Err(OronoError::Download(format!(
-                "HTTP {code} ({}) while fetching `{filename}` from `{url}`",
-                resp.status_text()
-            )));
-        }
-        Err(ureq::Error::Transport(transport)) => {
-            return Err(OronoError::Download(format!(
-                "transport error while fetching `{filename}` from `{url}`: {transport}"
-            )));
-        }
-    };
+    let response = fetch_following_redirects(agent, url, filename)?;
 
     let expected_len = response
         .header("Content-Length")
         .and_then(|v| v.trim().parse::<u64>().ok());
+    if let Some(declared) = expected_len {
+        if declared > max_bytes {
+            return Err(OronoError::Download(format!(
+                "`{filename}` declares {declared} bytes, exceeding the {max_bytes} byte limit"
+            )));
+        }
+    }
 
     let part_path = temp_part_path(cache_dir, filename);
-    let mut guard = TempFileGuard::new(part_path.clone());
+    let _guard = TempFileGuard::new(part_path.clone());
 
     let mut hasher = Sha256::new();
     let mut total_bytes = 0u64;
 
     {
         let mut out = File::create(&part_path)?;
-        let mut reader = response.into_reader();
+        // Content-Length is untrusted; the cap applies to bytes actually read (+1 to detect overflow).
+        let mut reader = response.into_reader().take(max_bytes.saturating_add(1));
         let mut buf = [0u8; STREAM_BUF_SIZE];
         loop {
             let n = reader.read(&mut buf).map_err(|e| {
@@ -256,9 +383,14 @@ fn download_and_verify_one(
             if n == 0 {
                 break;
             }
+            total_bytes += n as u64;
+            if total_bytes > max_bytes {
+                return Err(OronoError::Download(format!(
+                    "`{filename}` exceeded the {max_bytes} byte limit; aborting download"
+                )));
+            }
             out.write_all(&buf[..n])?;
             hasher.update(&buf[..n]);
-            total_bytes += n as u64;
         }
         out.flush()?;
     }
@@ -280,27 +412,37 @@ fn download_and_verify_one(
         });
     }
 
-    match fs::rename(&part_path, dest) {
-        Ok(()) => {
-            guard.disarm();
-            Ok(())
-        }
-        Err(first_err) => {
-            // On Windows, `rename` fails if `dest` already exists. If another process
-            // raced and placed a valid file, accept it; otherwise replace stale file.
-            if cached_file_valid(dest, expected_sha256) {
-                return Ok(());
-            }
-            if dest.exists() {
-                let _ = fs::remove_file(dest);
-                fs::rename(&part_path, dest).map_err(|_| first_err)?;
-                guard.disarm();
-                Ok(())
-            } else {
-                Err(OronoError::Io(first_err))
-            }
-        }
+    install_part(&part_path, dest, expected_sha256, |from, to| {
+        fs::rename(from, to)
+    })
+}
+
+/// Moves a verified `.part` file into place. `rename` is injectable for fault-injection tests.
+/// The `.part` file is left for the caller's guard to remove on any error or when another
+/// process already installed a valid file.
+fn install_part<F>(
+    part_path: &Path,
+    dest: &Path,
+    expected_sha256: &str,
+    rename: F,
+) -> Result<(), OronoError>
+where
+    F: Fn(&Path, &Path) -> io::Result<()>,
+{
+    let first_err = match rename(part_path, dest) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    // On Windows, `rename` fails if `dest` exists. A valid file placed by another process
+    // is kept untouched; only a stale or corrupt `dest` is replaced.
+    if cached_file_valid(dest, expected_sha256) {
+        return Ok(());
     }
+    if dest.exists() {
+        let _ = fs::remove_file(dest);
+        return rename(part_path, dest).map_err(OronoError::Io);
+    }
+    Err(OronoError::Io(first_err))
 }
 
 #[cfg(test)]
@@ -373,6 +515,64 @@ mod tests {
         assert_eq!(p2.parent(), Some(dir));
         assert_ne!(p1, p2);
         assert!(p1.to_string_lossy().ends_with(".part"));
+    }
+
+    #[test]
+    fn asset_filename_validation_rejects_traversal_and_separators() {
+        for ok in ["vocab.json", "koume_int8_light.onnx"] {
+            assert!(validate_asset_filename(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "", ".", "..", "../x", "a/b", "/abs", "a\\b", "C:evil", "..\\x", "a\0b",
+        ] {
+            assert!(validate_asset_filename(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn redirect_policy_allows_origin_and_hf_hosts_only() {
+        let cur = "https://huggingface.co/r/resolve/rev/f";
+        let origin = "huggingface.co";
+        assert!(resolve_redirect(cur, origin, "https://us.aws.cdn.hf.co/x?y=1").is_ok());
+        assert_eq!(
+            resolve_redirect(cur, origin, "/api/resolve-cache/f").unwrap(),
+            "https://huggingface.co/api/resolve-cache/f"
+        );
+        assert!(resolve_redirect(cur, origin, "https://evil.example/x").is_err());
+        assert!(resolve_redirect(cur, origin, "https://hf.co.evil.example/x").is_err());
+        assert!(resolve_redirect(cur, origin, "https://evilhf.co/x").is_err());
+        assert!(resolve_redirect(cur, origin, "https://huggingface.co@evil.example/x").is_err());
+        assert!(resolve_redirect(cur, origin, "//evil.example/x").is_err());
+        assert!(resolve_redirect(cur, origin, "http://huggingface.co/x").is_err());
+    }
+
+    #[test]
+    fn install_part_reports_second_rename_error_and_keeps_valid_dest() {
+        use std::cell::Cell;
+        let dir = env::temp_dir().join(format!("orono_tiny_install_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("p.part");
+        let dest = dir.join("d.bin");
+        fs::write(&part, b"new").unwrap();
+        fs::write(&dest, b"stale").unwrap();
+
+        let calls = Cell::new(0);
+        let err = install_part(&part, &dest, &sha256_hex(b"new"), |_, _| {
+            calls.set(calls.get() + 1);
+            Err(io::Error::other(format!("fail-{}", calls.get())))
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("fail-2"), "{err}");
+
+        // A valid dest placed by another process must survive.
+        fs::write(&dest, b"new").unwrap();
+        let ok = install_part(&part, &dest, &sha256_hex(b"new"), |_, _| {
+            Err(io::Error::other("busy"))
+        });
+        assert!(ok.is_ok());
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

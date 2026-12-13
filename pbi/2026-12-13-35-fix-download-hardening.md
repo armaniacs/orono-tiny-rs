@@ -36,11 +36,11 @@ Scenario: rename 競合で 2 回目の実エラーが保持される
 ```
 
 ## 受け入れ基準
-- [ ] ボディ読み取りに `take(expected_max)` 相当の上限を課す
-- [ ] リダイレクト先を `huggingface.co` 系等の許可ホストに限定する（または redirect 無効＋明示対応）
-- [ ] `__download_test_support` の filename を単一コンポーネントに検証する（または `pub(crate)` 化）
-- [ ] Windows fallback で他プロセスの有効ファイルを削除しない、`.part` を残す/消す方針とエラー保持を決定
-- [ ] `ureq` + `rustls` の純 Rust 構成を維持
+- [x] ボディ読み取りに `take(expected_max)` 相当の上限を課す
+- [x] リダイレクト先を `huggingface.co` 系等の許可ホストに限定する（または redirect 無効＋明示対応）
+- [x] `__download_test_support` の filename を単一コンポーネントに検証する（または `pub(crate)` 化）
+- [x] Windows fallback で他プロセスの有効ファイルを削除しない、`.part` を残す/消す方針とエラー保持を決定
+- [x] `ureq` + `rustls` の純 Rust 構成を維持
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -83,8 +83,8 @@ grep -n "__download_test_support\|rename\|Content-Length\|redirect" src/download
 - Content-Length は信頼せず、実読み取りバイト数で判定する
 
 ## Definition of Done
-- [ ] 全BDDシナリオが自動テストとしてパスする
-- [ ] E2E/統合/単体のテストが揃っている
+- [x] 全BDDシナリオが自動テストとしてパスする
+- [x] E2E/統合/単体のテストが揃っている
 - [ ] コードレビュー完了
 - [ ] リファクタリング完了
 - [ ] ドキュメント更新済み
