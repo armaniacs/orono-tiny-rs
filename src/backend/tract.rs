@@ -439,8 +439,28 @@ mod tests {
     use crate::backend::VOCAB_SIZE;
     use std::path::{Path, PathBuf};
 
+    // Contract tests for `Tensor::from_shape`, the one conversion both input
+    // builders (`run_detector` / `run_recognizer_with_plans`) use. They pin the
+    // assumptions the backend relies on so a tract upgrade that changes them
+    // (length validation, zero-sized shapes, datum type) fails here with a
+    // name that says what broke, instead of surfacing as a confusing
+    // inference error later.
+    //
+    // The `map_err` to `OronoError::Inference` at the call sites is not
+    // exercised here: both call sites validate the flat buffer length before
+    // converting, so `from_shape` cannot fail there without a loaded model to
+    // drive them. These conversion contracts are the closest testable seam.
+
+    /// Compares the direct slice conversion with the legacy `Array -> Tensor`
+    /// path for the f32 and bool shapes the backend actually builds.
+    ///
+    /// The legacy path also copies into aligned tensor storage
+    /// (`Tensor::from_datum`), just like `from_shape` (`from_shape_align` ->
+    /// `from_raw_dt_align`), so this is effectively a same-path comparison: it
+    /// pins shape and byte layout, not an independent implementation. It is
+    /// kept as a regression guard, not as proof that the two paths differ.
     #[test]
-    fn tensor_from_slice_matches_legacy_array_conversion() {
+    fn tensor_from_shape_matches_legacy_array_bytes() {
         let shape = [2usize, 3, 4, 5];
         let data: Vec<f32> = (0..shape.iter().product::<usize>())
             .map(|index| index as f32 * 0.25 - 3.0)
@@ -460,6 +480,61 @@ mod tests {
         let direct_mask = Tensor::from_shape(&mask_shape, &mask).unwrap();
         assert_eq!(direct_mask.shape(), legacy_mask.shape());
         assert_eq!(direct_mask.as_bytes(), legacy_mask.as_bytes());
+    }
+
+    /// A slice whose length differs from the shape product must be rejected,
+    /// never truncated or read past the end. This is the contract the input
+    /// builders depend on when they hand over flat buffers.
+    #[test]
+    fn tensor_from_shape_rejects_data_length_mismatch() {
+        let shape = [2usize, 3, 4, 5];
+        let expected = shape.iter().product::<usize>();
+        for len in [0, expected - 1, expected + 1] {
+            assert!(
+                Tensor::from_shape(&shape, &vec![0.5f32; len]).is_err(),
+                "shape {shape:?} must reject {len} f32 elements (expected {expected})"
+            );
+        }
+
+        // The detector mask is bool, so cover that element type too.
+        let mask_shape = [1usize, 8, 8];
+        let mask_expected = mask_shape.iter().product::<usize>();
+        for len in [mask_expected - 1, mask_expected + 1] {
+            assert!(
+                Tensor::from_shape(&mask_shape, &vec![true; len]).is_err(),
+                "mask shape {mask_shape:?} must reject {len} bool elements (expected {mask_expected})"
+            );
+        }
+    }
+
+    /// Shape entries may be zero as long as the data is empty: the conversion
+    /// succeeds and the plain view exposes an empty contiguous slice. This is
+    /// the premise the empty-tensor branch of `to_plain_array_view` relies on.
+    #[test]
+    fn tensor_from_shape_accepts_zero_element_shapes() {
+        let tensor = Tensor::from_shape(&[0usize, 3], &[] as &[f32]).unwrap();
+        assert_eq!(tensor.shape(), &[0, 3][..]);
+        assert!(tensor.as_bytes().is_empty());
+        let view = tensor.to_plain_array_view::<f32>().unwrap();
+        assert_eq!(view.shape(), &[0, 3][..]);
+        assert_eq!(view.as_slice(), Some(&[] as &[f32]));
+
+        // A zero dimension must not bypass the length check.
+        assert!(Tensor::from_shape(&[0usize, 3], &[1.0f32]).is_err());
+    }
+
+    /// The datum type comes from the element type, not from the shape: the
+    /// same shape converts as f32 or bool depending on the slice passed.
+    /// Callers must therefore pass the dtype the model expects; a "dtype
+    /// mismatch" cannot be an `Err` from `from_shape` alone.
+    #[test]
+    fn tensor_from_shape_dtype_follows_element_type() {
+        let floats = Tensor::from_shape(&[2usize], &[1.0f32, 2.0]).unwrap();
+        let masks = Tensor::from_shape(&[2usize], &[true, false]).unwrap();
+        assert_eq!(floats.datum_type(), f32::datum_type());
+        assert_eq!(masks.datum_type(), bool::datum_type());
+        assert_eq!(floats.as_bytes().len(), 2 * std::mem::size_of::<f32>());
+        assert_eq!(masks.as_bytes().len(), 2 * std::mem::size_of::<bool>());
     }
 
     #[test]
