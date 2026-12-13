@@ -113,5 +113,5 @@ grep -n "fn rectify_line\|fn greedy_decode\|fn run_recognizer" src/recognize/rec
 - [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 - [x] `cargo check --no-default-features` が通る（純Rust既定の維持）
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）

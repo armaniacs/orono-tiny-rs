@@ -108,5 +108,5 @@ grep -n "max_batch_size" src/config.rs
 - [x] 全BDDシナリオが自動テストとして実装されパスする
 - [x] テストカバレッジが基準を満たす（E2E/統合/単体すべて）
 - [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）

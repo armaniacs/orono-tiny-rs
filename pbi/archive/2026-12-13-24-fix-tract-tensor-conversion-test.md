@@ -124,6 +124,6 @@ grep -n "invalid koume input shape\|invalid recognizer input" -B 3 -A 2 src/back
 - [x] テストが「同経路比較」であることがコメントで明示されている
 - [x] テストカバレッジが基準を満たす（単体）
 - [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] リファクタリング完了（グリーン後）
 - [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）

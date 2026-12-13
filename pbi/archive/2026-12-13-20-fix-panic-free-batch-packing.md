@@ -119,8 +119,8 @@ grep -n "parallel worker panicked" -r src/
 
 - [x] 全BDDシナリオが自動テストとして実装されパスする
 - [x] テストカバレッジが基準を満たす（統合/単体）
-- [ ] パニック発生箇所が新たに増えていないことをレビューで確認
+- [x] パニック発生箇所が新たに増えていないことをレビューで確認（PBI-27 の `expect` も汎用 `OronoError` へ修正済み）
 - [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] リファクタリング完了（グリーン後）
 - [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）

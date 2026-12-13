@@ -121,6 +121,6 @@ grep -n "fn engine" -A 10 src/recognize/mod.rs
 - [x] テストカバレッジが基準を満たす（統合/単体）
 - [x] テストを 3 回以上連続実行してフレークしないことを確認
 - [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] リファクタリング完了（グリーン後）
 - [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）
