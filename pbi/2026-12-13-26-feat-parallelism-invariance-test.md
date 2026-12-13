@@ -35,12 +35,12 @@ Scenario: バケット幅はグループ分割に依存しない
 
 ## 受け入れ基準
 
-- [ ] 同一入力で `(parallelism=1,2,4) × (max_batch_size=1,32)` の組み合わせを比較するテストを追加する
-- [ ] テキストは完全一致、confidence は `f32` のビット一致（`to_bits()`）で表明する
-- [ ] 分割後のリクエストに含まれる `frames` が並列度に依存しないことを表明する
-- [ ] テストがスレッドスケジューリングに依存してフレークしない（呼び出し順ではなく集合として比較する）
-- [ ] 公開 API・出力仕様に変更なし
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] 同一入力で `(parallelism=1,2,4) × (max_batch_size=1,32)` の組み合わせを比較するテストを追加する
+- [x] テキストは完全一致、confidence は `f32` のビット一致（`to_bits()`）で表明する
+- [x] 分割後のリクエストに含まれる `frames` が並列度に依存しないことを表明する
+- [x] テストがスレッドスケジューリングに依存してフレークしない（呼び出し順ではなく集合として比較する）
+- [x] 公開 API・出力仕様に変更なし
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -104,12 +104,22 @@ grep -n "fn engine" -A 10 src/recognize/mod.rs
 - 比較対象に `polygon` / `quad` を含めると整流パイプラインの差で失敗し得る。比較はテキストと confidence に限定する。
 - `parallelism` は `recognizer_parallelism()` 経由であるため、`RecordingBackend::default()`（0）が `max(1)` で 1 になる点に注意。
 
+## 実装結果（2026-12-13）
+
+- 本番コード変更なし。`src/recognize/mod.rs` のテストのみ。
+- `ContentAddressedBackend` を追加。トークンをバッチ内スロットではなく各ラインの入力値の合計から決めるため、ゼロパディングを除いて内容が同じなら、バケット幅・バッチ構成が変わっても同じ出力になる。
+- `output_is_invariant_to_parallelism_and_max_batch_size` を追加。`(parallelism=1,2,4) × (max_batch_size=1,32)` の 6 構成で以下を比較:
+  - 行順・テキストの完全一致
+  - `recognition_confidence.to_bits()` のビット一致
+  - リクエストに現れる `frames` の集合（ソート＋重複除去）の一致
+- フレーク確認: 対象テストを 3 回連続実行して全てパス。全体は 116 passed / 7 ignored。
+
 ## Definition of Done
 
-- [ ] 全BDDシナリオが自動テストとして実装されパスする
-- [ ] テストカバレッジが基準を満たす（統合/単体）
-- [ ] テストを 3 回以上連続実行してフレークしないことを確認
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
+- [x] 全BDDシナリオが自動テストとして実装されパスする
+- [x] テストカバレッジが基準を満たす（統合/単体）
+- [x] テストを 3 回以上連続実行してフレークしないことを確認
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が警告ゼロで通る
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了（グリーン後）
-- [ ] ドキュメント更新済み（`pbi/README.md` ステータス更新）
+- [x] リファクタリング完了（グリーン後）
+- [x] ドキュメント更新済み（`pbi/README.md` ステータス更新）
