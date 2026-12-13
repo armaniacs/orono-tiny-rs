@@ -31,10 +31,10 @@ Scenario: 非有限 logits のエラーから行を特定できる
 ```
 
 ## 受け入れ基準
-- [ ] `projective_map` の特異行列（全ゼロ返却）と `NaN.max(2.0)` 通過を検出して Err
-- [ ] rectify.rs の `.is_some()` 固定テストを正しい期待（退化は None/Err）に更新
-- [ ] 非有限 logits エラーに line index・orientation（可能なら quad）を付与
-- [ ] テストは後続 step・非先頭 member・padding step を網羅
+- [x] `projective_map` の特異行列（全ゼロ返却）と `NaN.max(2.0)` 通過を検出して Err
+- [x] rectify.rs の `.is_some()` 固定テストを正しい期待（退化は None/Err）に更新
+- [x] 非有限 logits エラーに line index・orientation（可能なら quad）を付与
+- [x] テストは後続 step・非先頭 member・padding step を網羅
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -77,8 +77,8 @@ grep -n "non-finite\|NonFinite" src/recognize/ctc.rs src/recognize/mod.rs
 - 微小だが正当な quad を誤拒否しない閾値を実測で決める
 
 ## Definition of Done
-- [ ] 全BDDシナリオが自動テストとしてパスする
-- [ ] E2E/統合/単体のテストが揃っている
+- [x] 全BDDシナリオが自動テストとしてパスする
+- [x] E2E/統合/単体のテストが揃っている
 - [ ] コードレビュー完了
 - [ ] リファクタリング完了
 - [ ] ドキュメント更新済み

@@ -276,6 +276,14 @@ fn recognize_lines_with_budget(
     }
     let (width, height) = (image.width() as usize, image.height() as usize);
     if width != 0 && height != 0 {
+        for (index, line) in lines.iter().enumerate() {
+            if rectify::is_degenerate(&line.quad, line.orientation) {
+                return Err(OronoError::Inference(format!(
+                    "line {index} ({:?}) has a degenerate quad {:?}",
+                    line.orientation, line.quad
+                )));
+            }
+        }
         check_crops_budget(
             lines
                 .iter()
@@ -416,7 +424,16 @@ fn recognize_lines_with_budget(
                         actual: format!("{steps} steps"),
                     });
                 }
-                let decoded = ctc::greedy_decode(row, original_frames, VOCAB_SIZE, vocab)?;
+                // `index` is the position in the caller's `lines`, not in the bucketed batch.
+                let decoded = ctc::greedy_decode(row, original_frames, VOCAB_SIZE, vocab).map_err(
+                    |e| match e {
+                        OronoError::Inference(msg) => OronoError::Inference(format!(
+                            "line {index} ({:?}, quad {:?}): {msg}",
+                            lines[*index].orientation, lines[*index].quad
+                        )),
+                        other => other,
+                    },
+                )?;
                 Ok((*index, decoded))
             });
             for decoded_line in decoded {
@@ -457,6 +474,7 @@ mod tests {
         blank_only: bool,
         fail: bool,
         nonfinite: bool,
+        nan_at: Option<(usize, usize)>,
         parallelism: usize,
         mark_each_step: bool,
         steps_override: Option<usize>,
@@ -507,6 +525,11 @@ mod tests {
             }
             if self.nonfinite {
                 logits[3] = f32::NAN;
+            }
+            if let Some((slot, step)) = self.nan_at {
+                if slot < batch {
+                    logits[(slot * steps + step) * VOCAB_SIZE + 2] = f32::NAN;
+                }
             }
             if self.wrong_length {
                 logits.pop();
@@ -1272,6 +1295,67 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, OronoError::Inference(_)), "{err:?}");
         assert!(format!("{err}").contains("non-finite"), "{err}");
+    }
+
+    #[test]
+    fn nonfinite_error_names_the_original_line_index_and_orientation() {
+        // The vertical line sits first so the horizontal group's slot 1 is line 3, not 1.
+        let lines = [
+            horizontal(10.0),
+            vertical(200.0),
+            horizontal(60.0),
+            horizontal(110.0),
+        ];
+        for (slot, step, expected) in [(0usize, 0usize, 0usize), (1, 5, 2), (2, 11, 3)] {
+            let backend = RecordingBackend {
+                nan_at: Some((slot, step)),
+                ..RecordingBackend::default()
+            };
+            let mut ocr = engine(backend, 32);
+            let err = ocr.recognize_detected(&page(), &lines).unwrap_err();
+            let msg = format!("{err}");
+            assert!(matches!(err, OronoError::Inference(_)), "{err:?}");
+            assert!(
+                msg.contains(&format!("line {expected} (Horizontal")),
+                "{msg}"
+            );
+            assert!(msg.contains(&format!("step {step}, column 2")), "{msg}");
+            assert!(msg.contains("quad"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn nonfinite_in_a_padding_step_is_not_decoded() {
+        let backend = RecordingBackend {
+            nan_at: Some((0, 27)),
+            extra_steps: 4,
+            ..RecordingBackend::default()
+        };
+        let mut ocr = engine(backend, 32);
+        let out = ocr
+            .recognize_detected(&page(), &[horizontal(100.0)])
+            .unwrap();
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn degenerate_and_nan_quads_are_rejected_with_their_line_index() {
+        let mut nan = horizontal(60.0);
+        nan.quad[2][0] = f32::NAN;
+        let point = line([[50.0, 50.0]; 4], Orientation::Vertical);
+        for (bad, index) in [(point, 1usize), (nan, 1)] {
+            let backend = RecordingBackend {
+                fail: true,
+                ..RecordingBackend::default()
+            };
+            let mut ocr = engine(backend, 32);
+            let err = ocr
+                .recognize_detected(&page(), &[horizontal(10.0), bad])
+                .unwrap_err();
+            let msg = format!("{err}");
+            assert!(msg.contains(&format!("line {index} (")), "{msg}");
+            assert!(msg.contains("degenerate"), "{msg}");
+        }
     }
 
     #[test]
