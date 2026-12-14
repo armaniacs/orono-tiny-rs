@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster tract detector (same output)**: the Koume detector graph now replaces `ReduceMax` over a length-2 axis with an element-wise `Max` of two slices (tract evaluated the reduction with one kernel call per output element, about 100 ms per node, six nodes per page). The detector plan also runs on a private pool of up to 4 threads (`tract-linalg` `multithread-mm`, pure-Rust `rayon`). tract's process-wide default executor is not touched. Detector logits are bit-identical to the previous single-threaded plan (real-model `#[ignore]` test), and recognized text matched on every evaluated page. Measured with `scripts/bench_ab.py` (release, macOS arm64, 8 cores, interleaved A/B, medians of 3 rounds) on the 10-page synthetic set: page median 1362 ms -> 423 ms (-69%), detection 1293 ms -> 349 ms. Peak RSS of the benchmark process rose 692 MiB -> 735 MiB (+6%); the multi-threading-only candidate did not change RSS, so the increase is attributed to the slice intermediates (not separately measured). See `docs/adr/0004-detector-inference-tuning.md` and `docs/eval/2026-12-15-tuning-round.md`.
+
 ## [0.2.0] - 2026-12-14
 
 ### Breaking changes

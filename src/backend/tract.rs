@@ -363,8 +363,48 @@ fn orientation_index(vertical: bool) -> usize {
     usize::from(!vertical)
 }
 
+/// Upper bound on the detector's private matmul pool.
+///
+/// Each `OronoOcr` owns one pool, so callers that run several engines in
+/// parallel would oversubscribe cores without a cap.
+const DETECTOR_MAX_THREADS: usize = 4;
+
+fn detector_thread_count(available: usize) -> usize {
+    available.clamp(1, DETECTOR_MAX_THREADS)
+}
+
+/// Builds the detector executor, or `None` to stay single-threaded.
+///
+/// The pool is attached to the detector plan only (`RunOptions::executor`), so
+/// tract's process-wide default executor, which library users may rely on for
+/// their own models, is never changed.
+fn detector_executor(threads: usize) -> Option<tract_linalg::multithread::Executor> {
+    if threads <= 1 {
+        return None;
+    }
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|index| format!("orono-detector-{index}"))
+        .build()
+        .ok()
+        .map(|pool| tract_linalg::multithread::Executor::MultiThread(Arc::new(pool)))
+}
+
 /// Loads the Koume detector, keeping only the `text_logits` output outlet.
 fn load_detector(bytes: &[u8]) -> Result<SharedPlan, OronoError> {
+    let threads = detector_thread_count(
+        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+    );
+    load_detector_with(bytes, detector_executor(threads), true)
+}
+
+/// `rewrite_reduces` is only `false` in parity tests that compare against the
+/// graph exactly as tract optimizes it.
+fn load_detector_with(
+    bytes: &[u8],
+    executor: Option<tract_linalg::multithread::Executor>,
+    rewrite_reduces: bool,
+) -> Result<SharedPlan, OronoError> {
     let mut model = tract_onnx::onnx()
         .model_for_read(&mut &bytes[..])
         .map_err(|err| OronoError::BackendInit(format!("failed to parse koume model: {err:?}")))?;
@@ -395,11 +435,84 @@ fn load_detector(bytes: &[u8]) -> Result<SharedPlan, OronoError> {
     model.select_output_outlets(&[text_logits]).map_err(|err| {
         OronoError::BackendInit(format!("failed to prune koume outputs: {err:?}"))
     })?;
-    model
-        .into_optimized()
-        .map_err(|err| OronoError::BackendInit(format!("failed to optimize koume: {err:?}")))?
-        .into_runnable()
+    // Kernel selection reads the active executor's thread count (Apple matrix
+    // policy in tract-linalg), so optimization runs under the same executor
+    // the plan will execute with.
+    let optimize = || -> TractResult<TypedModel> {
+        let mut typed = model.into_typed()?.into_decluttered()?;
+        if rewrite_reduces {
+            rewrite_pairwise_max_reduces(&mut typed)?;
+        }
+        typed.into_optimized()
+    };
+    let optimized = match &executor {
+        Some(pool) => tract_linalg::multithread::multithread_tract_scope(pool.clone(), optimize),
+        None => optimize(),
+    }
+    .map_err(|err| OronoError::BackendInit(format!("failed to optimize koume: {err:?}")))?;
+    optimized
+        .into_runnable_with_options(&RunOptions {
+            executor,
+            ..RunOptions::default()
+        })
         .map_err(|err| OronoError::BackendInit(format!("failed to build koume plan: {err:?}")))
+}
+
+/// Replaces `ReduceMax` over a length-2 axis with an element-wise `Max` of the
+/// two slices, returning how many nodes were rewritten.
+///
+/// tract 0.23 evaluates `Reduce<Max>` by calling a reduction kernel once per
+/// output element; with a 2-element axis that per-call overhead dominates (about
+/// 100 ms per node on the 1M-output Koume activations, six such nodes per page).
+/// The element-wise form is exact: both pick the larger of two f32 values.
+fn rewrite_pairwise_max_reduces(model: &mut TypedModel) -> TractResult<usize> {
+    use tract_onnx::tract_core::ops::array::Slice;
+    use tract_onnx::tract_core::ops::nn::{Reduce, Reducer};
+
+    let mut rewritten = 0;
+    let candidates: Vec<usize> = model
+        .nodes()
+        .iter()
+        .filter(|node| {
+            node.op_as::<Reduce>().is_some_and(|reduce| {
+                reduce.reducer == Reducer::Max
+                    && reduce.axes.len() == 1
+                    && model.outlet_fact(node.inputs[0]).is_ok_and(|fact| {
+                        fact.datum_type == f32::datum_type()
+                            && fact.shape[reduce.axes[0]] == 2.to_dim()
+                    })
+            })
+        })
+        .map(|node| node.id)
+        .collect();
+    for id in candidates {
+        let node = &model.nodes()[id];
+        let axis = node
+            .op_as::<Reduce>()
+            .map(|reduce| reduce.axes[0])
+            .unwrap_or(0);
+        let mut patch = TypedModelPatch::default();
+        let input = patch.tap_model(model, node.inputs[0])?;
+        let low = patch.wire_node(
+            format!("{}.pair_lo", node.name),
+            Slice::new(axis, 0, 1),
+            &[input],
+        )?[0];
+        let high = patch.wire_node(
+            format!("{}.pair_hi", node.name),
+            Slice::new(axis, 1, 2),
+            &[input],
+        )?[0];
+        let max = patch.wire_node(
+            format!("{}.pair_max", node.name),
+            tract_onnx::tract_core::ops::math::max(),
+            &[low, high],
+        )?[0];
+        patch.shunt_outside(model, id.into(), max)?;
+        patch.apply(model)?;
+        rewritten += 1;
+    }
+    Ok(rewritten)
 }
 
 /// Loads one Kibinago recognizer, returning the decluttered base model plus a
@@ -1055,6 +1168,171 @@ mod tests {
             concretize(&base, 1, 1),
             Err(OronoError::Inference(_))
         ));
+    }
+
+    #[test]
+    fn detector_thread_count_is_clamped_to_one_and_the_cap() {
+        assert_eq!(detector_thread_count(0), 1);
+        assert_eq!(detector_thread_count(1), 1);
+        assert_eq!(detector_thread_count(3), 3);
+        assert_eq!(
+            detector_thread_count(DETECTOR_MAX_THREADS),
+            DETECTOR_MAX_THREADS
+        );
+        assert_eq!(detector_thread_count(64), DETECTOR_MAX_THREADS);
+    }
+
+    #[test]
+    fn single_thread_detector_has_no_private_pool() {
+        assert!(detector_executor(1).is_none());
+        assert!(detector_executor(2).is_some());
+    }
+
+    #[test]
+    fn pairwise_max_rewrite_matches_reduce_max() {
+        use tract_onnx::tract_core::ops::nn::{Reduce, Reducer};
+
+        let build = || -> TypedModel {
+            let mut model = TypedModel::default();
+            let source = model.add_source("x", f32::fact([3, 4, 2])).unwrap();
+            let reduced = model
+                .wire_node("reduce", Reduce::new(tvec!(2), Reducer::Max), &[source])
+                .unwrap();
+            model.select_output_outlets(&reduced).unwrap();
+            model
+        };
+        let input: Vec<f32> = vec![
+            1.0,
+            -2.0,
+            -3.0,
+            -1.0,
+            0.5,
+            0.25,
+            f32::MAX,
+            f32::MIN,
+            -0.0,
+            7.0,
+            3.0,
+            3.0, //
+            -5.0,
+            -4.0,
+            9.0,
+            1.0,
+            2.0,
+            2.5,
+            1e-30,
+            -1e-30,
+            4.0,
+            -4.0,
+            f32::MIN,
+            f32::MIN, //
+        ];
+        let run = |model: TypedModel| -> Vec<f32> {
+            let x = Tensor::from_shape(&[3, 4, 2], &input).unwrap();
+            let outputs = model
+                .into_optimized()
+                .unwrap()
+                .into_runnable()
+                .unwrap()
+                .run(tvec!(x.into()))
+                .unwrap();
+            assert_eq!(outputs[0].shape(), &[3, 4, 1]);
+            let view = outputs[0].to_plain_array_view::<f32>().unwrap();
+            plain_view_slice(&view).unwrap().to_vec()
+        };
+
+        let mut rewritten = build();
+        assert_eq!(rewrite_pairwise_max_reduces(&mut rewritten).unwrap(), 1);
+        assert!(rewritten
+            .nodes()
+            .iter()
+            .all(|node| node.op_as::<Reduce>().is_none()));
+        let expected = run(build());
+        let actual = run(rewritten);
+        let bits = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&actual), bits(&expected));
+    }
+
+    #[test]
+    fn pairwise_max_rewrite_skips_other_reductions() {
+        use tract_onnx::tract_core::ops::nn::{Reduce, Reducer};
+
+        let mut model = TypedModel::default();
+        let source = model.add_source("x", f32::fact([2, 3])).unwrap();
+        let wide = model
+            .wire_node("wide_max", Reduce::new(tvec!(1), Reducer::Max), &[source])
+            .unwrap();
+        let sum = model
+            .wire_node("pair_sum", Reduce::new(tvec!(0), Reducer::Sum), &[source])
+            .unwrap();
+        model.select_output_outlets(&[wide[0], sum[0]]).unwrap();
+        assert_eq!(rewrite_pairwise_max_reduces(&mut model).unwrap(), 0);
+    }
+
+    fn koume_random_inputs() -> (Vec<f32>, Vec<bool>) {
+        let size = KOUME_INPUT_SIZE;
+        let mut state = 0x2026_1215u64;
+        let x = (0..3 * size * size)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                ((state >> 40) as f32 / (1u64 << 24) as f32) * 4.0 - 2.0
+            })
+            .collect();
+        (x, vec![true; size * size])
+    }
+
+    fn koume_logits(plan: &SharedPlan, x: &[f32], valid: &[bool]) -> Vec<f32> {
+        let size = KOUME_INPUT_SIZE;
+        let x_tensor = Tensor::from_shape(&[1, 3, size, size], x).unwrap();
+        let valid_tensor = Tensor::from_shape(&[1, size, size], valid).unwrap();
+        let outputs = plan
+            .run(tvec!(x_tensor.into(), valid_tensor.into()))
+            .unwrap();
+        let view = outputs[0].to_plain_array_view::<f32>().unwrap();
+        plain_view_slice(&view).unwrap().to_vec()
+    }
+
+    fn assert_bit_identical(label: &str, a: &[f32], b: &[f32]) {
+        assert_eq!(a.len(), b.len());
+        let identical = a
+            .iter()
+            .zip(b)
+            .filter(|(p, q)| p.to_bits() == q.to_bits())
+            .count();
+        let max_diff = a
+            .iter()
+            .zip(b)
+            .map(|(p, q)| (p - q).abs())
+            .fold(0.0f32, f32::max);
+        eprintln!(
+            "{label}: {identical}/{} bit-identical, max |diff| = {max_diff:e}",
+            a.len()
+        );
+        assert_eq!(identical, a.len(), "{label}: max |diff| = {max_diff:e}");
+    }
+
+    /// The shipped detector (rewritten graph, private pool) must reproduce the
+    /// logits of the graph exactly as tract optimizes it, single-threaded.
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn real_detector_tuning_keeps_logits_bit_identical() {
+        let bundle = ModelBundle::from_dir(&models_dir(), true).expect("set ORONO_MODELS_DIR");
+        let (x, valid) = koume_random_inputs();
+        let reference = load_detector_with(&bundle.detector_onnx, None, false).unwrap();
+        let expected = koume_logits(&reference, &x, &valid);
+
+        let rewritten = load_detector_with(&bundle.detector_onnx, None, true).unwrap();
+        assert_bit_identical("rewrite", &koume_logits(&rewritten, &x, &valid), &expected);
+
+        let shipped =
+            load_detector_with(&bundle.detector_onnx, detector_executor(4), true).unwrap();
+        assert_bit_identical(
+            "rewrite + 4 threads",
+            &koume_logits(&shipped, &x, &valid),
+            &expected,
+        );
     }
 
     fn real_backend() -> Option<(TractBackend, crate::vocab::Vocab)> {
