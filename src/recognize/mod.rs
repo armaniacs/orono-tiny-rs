@@ -1839,7 +1839,9 @@ mod tests {
         }
 
         let bundle = ModelBundle::from_dir(&models, true).expect("model bundle must load");
-        let mut backend = TractBackend::from_bundle(&bundle).expect("tract backend must build");
+        let mut backend =
+            TractBackend::from_bundle(&bundle, crate::backend::MAX_PLAN_CACHE_ENTRIES)
+                .expect("tract backend must build");
         let image = image::open(&page).expect("fixture page must decode");
         let detected = crate::detect::detect_lines(&mut backend, &image, &OronoConfig::default())
             .expect("detection must succeed");

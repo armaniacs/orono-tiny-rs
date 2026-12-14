@@ -9,7 +9,8 @@
 //!   `(batch, frames)` shapes from a bounded concretized-plan cache built with
 //!   `TypedModel::set_symbols`, and fall back to a single native-symbolic plan for
 //!   uncached shapes (never call `set_input_fact` on the existing `batch`/`length`
-//!   symbols — that fails with `Impossible to unify Sym(batch)`).
+//!   symbols — that fails with `Impossible to unify Sym(batch)`). A cache capacity
+//!   of `0` skips concretization so every request runs on the symbolic plan.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
@@ -20,7 +21,7 @@ use tract_onnx::prelude::*;
 use crate::backend::{
     require_output_names, validate_kibinago_logits_shape, validate_koume_text_logits_shape,
     validate_recognizer_input, InferenceBackend, RecognizerBatch, KIBINAGO_FRAME_WIDTH,
-    KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE, MAX_PLAN_CACHE_ENTRIES,
+    KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE,
 };
 use crate::error::OronoError;
 use crate::loader::ModelBundle;
@@ -118,12 +119,14 @@ type SharedPlan = Arc<TypedRunnableModel>;
 pub(crate) struct TractBackend {
     detector: SharedPlan,
     recognizer_base: [TypedModel; 2],
-    /// Native-symbolic plans for shapes whose concretized plan cannot be built
-    /// or run. Built on first use: official models have never needed one
-    /// (PBI-61 probed 1000 shapes without a failure), and optimizing one costs
-    /// hundreds of milliseconds per orientation at load time.
+    /// Native-symbolic plans, used for every request when `plan_cache_capacity`
+    /// is `0` and otherwise only for shapes whose concretized plan cannot be
+    /// built or run (PBI-61 probed 1000 shapes without a failure). Built on
+    /// first use so loading does not pay for optimizing them.
     recognizer_fallback: [OnceLock<Result<SharedPlan, String>>; 2],
     plans: BoundedCache<PlanKey, SharedPlan>,
+    /// `0` disables concretized plans entirely (`OronoConfig::plan_cache_capacity`).
+    plan_cache_capacity: usize,
     /// Test seam: lets real-model tests vary the worker count, which otherwise
     /// follows the host CPU count and cannot be pinned.
     recognizer_workers: Option<usize>,
@@ -144,7 +147,13 @@ struct PlanCacheStats {
 
 impl TractBackend {
     /// Parses and optimizes all three models from an already verified bundle.
-    pub(crate) fn from_bundle(bundle: &ModelBundle) -> Result<Self, OronoError> {
+    ///
+    /// `plan_cache_capacity` bounds the concretized recognizer plans; `0` runs
+    /// every recognizer request on the native-symbolic plan instead.
+    pub(crate) fn from_bundle(
+        bundle: &ModelBundle,
+        plan_cache_capacity: usize,
+    ) -> Result<Self, OronoError> {
         let detector = load_detector(&bundle.detector_onnx)?;
         let base_v = load_recognizer(&bundle.recognizer_vertical_onnx, "kibinago_v")?;
         let base_h = load_recognizer(&bundle.recognizer_horizontal_onnx, "kibinago_h")?;
@@ -152,7 +161,8 @@ impl TractBackend {
             detector,
             recognizer_base: [base_v, base_h],
             recognizer_fallback: [OnceLock::new(), OnceLock::new()],
-            plans: BoundedCache::new(MAX_PLAN_CACHE_ENTRIES),
+            plans: BoundedCache::new(plan_cache_capacity),
+            plan_cache_capacity,
             recognizer_workers: None,
             #[cfg(test)]
             plan_stats: PlanCacheStats::default(),
@@ -205,6 +215,9 @@ impl TractBackend {
         batch: usize,
         frames: usize,
     ) -> Option<SharedPlan> {
+        if self.plan_cache_capacity == 0 {
+            return None;
+        }
         let key = PlanKey {
             vertical,
             batch,
@@ -651,7 +664,7 @@ fn select_output_by_label(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::VOCAB_SIZE;
+    use crate::backend::{MAX_PLAN_CACHE_ENTRIES, VOCAB_SIZE};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -997,7 +1010,8 @@ mod tests {
 
         let bundle =
             ModelBundle::from_dir(&dir, true).expect("verified bundle must load from models dir");
-        let mut backend = TractBackend::from_bundle(&bundle).expect("tract backend must build");
+        let mut backend = TractBackend::from_bundle(&bundle, MAX_PLAN_CACHE_ENTRIES)
+            .expect("tract backend must build");
 
         // Koume detector parity.
         let size = KOUME_INPUT_SIZE;
@@ -1464,7 +1478,7 @@ mod tests {
             return None;
         }
         let bundle = ModelBundle::from_dir(&dir, true).ok()?;
-        let backend = TractBackend::from_bundle(&bundle).ok()?;
+        let backend = TractBackend::from_bundle(&bundle, MAX_PLAN_CACHE_ENTRIES).ok()?;
         Some((backend, bundle.vocab))
     }
 
@@ -1536,6 +1550,97 @@ mod tests {
         let mut lines = synthetic_lines(31, Orientation::Horizontal);
         lines.extend(synthetic_lines(31, Orientation::Vertical));
         lines
+    }
+
+    /// `plan_cache_capacity = 0` must never concretize: a whole mixed page runs
+    /// on the two symbolic plans.
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn zero_plan_cache_capacity_runs_everything_on_symbolic_plans() {
+        let bundle = ModelBundle::from_dir(&models_dir(), true).expect("set ORONO_MODELS_DIR");
+        let vocab = bundle.vocab.clone();
+        let mut backend = TractBackend::from_bundle(&bundle, 0).unwrap();
+        recognize_synthetic_page(&mut backend, &vocab, &mixed_page());
+        assert_eq!(backend.plan_stats.misses + backend.plan_stats.hits, 0);
+        assert_eq!(backend.plans.len(), 0);
+        assert!(backend
+            .recognizer_fallback
+            .iter()
+            .all(|cell| matches!(cell.get(), Some(Ok(_)))));
+    }
+
+    /// Records how far symbolic and concretized plans drift apart on random
+    /// input. Logits may differ (observed for horizontal batches > 1), so only
+    /// the per-step argmax, which decides the CTC text, is asserted.
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn symbolic_and_concretized_plans_agree_on_argmax() {
+        let (backend, _) = real_backend().expect("set ORONO_MODELS_DIR");
+        for (orientation, vertical) in [
+            (Orientation::Vertical, true),
+            (Orientation::Horizontal, false),
+        ] {
+            let index = orientation_index(vertical);
+            let base = &backend.recognizer_base[index];
+            let symbolic = fallback_plan(base, &backend.recognizer_fallback[index]).unwrap();
+            for batch in [1usize, 3, 8] {
+                for frames in [8usize, 40, 136] {
+                    let len = batch * frames * KIBINAGO_FRAME_WIDTH * KIBINAGO_SHORT_SIDE;
+                    let mut state = (batch * 1000 + frames) as u64;
+                    let x: Vec<f32> = (0..len)
+                        .map(|_| {
+                            state = state
+                                .wrapping_mul(6364136223846793005)
+                                .wrapping_add(1442695040888963407);
+                            (state >> 40) as f32 / (1u64 << 24) as f32
+                        })
+                        .collect();
+                    let fixed = concretize(base, batch, frames).unwrap();
+                    let (_, a) = run_recognizer_with_plans(
+                        Some(fixed),
+                        || unreachable!(),
+                        orientation,
+                        batch,
+                        frames,
+                        &x,
+                    )
+                    .unwrap();
+                    let plan = symbolic.clone();
+                    let (_, b) = run_recognizer_with_plans(
+                        None,
+                        || Ok(plan),
+                        orientation,
+                        batch,
+                        frames,
+                        &x,
+                    )
+                    .unwrap();
+                    let argmax = |row: &[f32]| {
+                        row.iter()
+                            .enumerate()
+                            .max_by(|p, q| p.1.total_cmp(q.1))
+                            .map(|(i, _)| i)
+                    };
+                    let mismatches = a
+                        .chunks(VOCAB_SIZE)
+                        .zip(b.chunks(VOCAB_SIZE))
+                        .filter(|(p, q)| argmax(p) != argmax(q))
+                        .count();
+                    let max_diff = a
+                        .iter()
+                        .zip(&b)
+                        .map(|(p, q)| (p - q).abs())
+                        .fold(0.0f32, f32::max);
+                    eprintln!(
+                        "{orientation:?} batch {batch} frames {frames}: max |diff| {max_diff:e}, argmax mismatches {mismatches}"
+                    );
+                    assert_eq!(
+                        mismatches, 0,
+                        "{orientation:?} batch {batch} frames {frames}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

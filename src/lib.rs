@@ -262,7 +262,12 @@ impl OronoOcr {
         bundle: ModelBundle<'_>,
         config: OronoConfig,
     ) -> Result<Self, OronoError> {
-        let backend = create_backend(config.runtime, &bundle, config.intra_threads)?;
+        let backend = create_backend(
+            config.runtime,
+            &bundle,
+            config.intra_threads,
+            config.plan_cache_capacity,
+        )?;
         Ok(Self {
             backend,
             config,

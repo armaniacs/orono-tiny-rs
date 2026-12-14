@@ -42,6 +42,7 @@ struct CliArgs {
     output_md: Option<PathBuf>,
     runtime: RuntimeKind,
     intra_threads: Option<usize>,
+    plan_cache_capacity: Option<usize>,
     warmup: usize,
     runs: usize,
     redact_text: bool,
@@ -59,6 +60,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut output_md: Option<PathBuf> = None;
     let mut runtime = RuntimeKind::default();
     let mut intra_threads: Option<usize> = None;
+    let mut plan_cache_capacity: Option<usize> = None;
     let mut warmup = 1usize;
     let mut runs = 1usize;
     let mut redact_text = true;
@@ -90,6 +92,13 @@ fn parse_args() -> Result<CliArgs, String> {
                 intra_threads = Some(
                     v.parse::<usize>()
                         .map_err(|_| format!("invalid --threads `{v}`"))?,
+                );
+            }
+            "--plan-cache-capacity" => {
+                let v = next_val(&mut args, &arg)?;
+                plan_cache_capacity = Some(
+                    v.parse::<usize>()
+                        .map_err(|_| format!("invalid --plan-cache-capacity `{v}`"))?,
                 );
             }
             "--warmup" => {
@@ -127,6 +136,7 @@ fn parse_args() -> Result<CliArgs, String> {
         output_md,
         runtime,
         intra_threads,
+        plan_cache_capacity,
         warmup,
         runs,
         redact_text,
@@ -151,6 +161,7 @@ fn print_usage() {
            --baseline-json <FILE>    Baseline summary JSON (e.g. PP-OCRv6) for Pass/Fail table\n\
            --runtime tract|ort       Inference runtime (default: crate default)\n\
            --threads <N>             Intra-op thread count\n\
+           --plan-cache-capacity <N> tract fixed-shape plan cache size (0: shape-generic plan only)\n\
            --warmup <N>              Warmup runs (default: 1)\n\
            --runs <N>                Timed runs per page (median reported, default: 1)\n\
            --redact-text             Omit raw page text from reports (DEFAULT)\n\
@@ -360,7 +371,8 @@ fn main() {
 
         let cfg = OronoConfig::default()
             .with_runtime(cli.runtime)
-            .with_intra_threads(cli.intra_threads);
+            .with_intra_threads(cli.intra_threads)
+            .with_plan_cache_capacity(cli.plan_cache_capacity);
 
         let load_start = Instant::now();
         let mut engine = match OronoOcr::from_dir(&models_dir, cfg) {
