@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Recognized text matched on every evaluated page, but horizontal logits can differ between the two plan kinds, so identical output is not guaranteed.
   - Combining `Some(_)` with `RuntimeKind::Ort` is rejected as `InvalidConfig`.
   - See `docs/adr/0005-recognizer-plan-cache-option.md`.
-- `eval_bench` example: `--plan-cache-capacity <N>`.
+- `eval_bench` example: `--plan-cache-capacity <N>`, `--det-score-threshold <F>`, and `--det-min-area <N>`. Default detection thresholds are unchanged. Raising them removes ruby (furigana) lines on the synthetic set, but it also drops short body lines such as question and page numbers (see `docs/eval/2026-12-15-tuning-round.md` §7).
 
 ### Changed
 
