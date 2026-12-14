@@ -318,7 +318,8 @@ mod tests {
         let bundle =
             ModelBundle::from_dir(&dir, true).expect("verified bundle must load from models dir");
         let mut ort = OrtBackend::from_bundle(&bundle, Some(2)).expect("ORT backend must build");
-        let mut tract = TractBackend::from_bundle(&bundle).expect("tract backend must build");
+        let mut tract = TractBackend::from_bundle(&bundle, crate::backend::MAX_PLAN_CACHE_ENTRIES)
+            .expect("tract backend must build");
 
         // Koume detector agreement on identical input.
         let size = KOUME_INPUT_SIZE;

@@ -74,10 +74,11 @@ pub(crate) fn validate_kibinago_logits_shape(
     }
 }
 
-/// Maximum number of concretized recognizer plans kept per backend instance.
+/// Default number of concretized recognizer plans kept per backend instance.
 ///
 /// Bounds the `(orientation, batch, frames)` plan cache so long-running processes
 /// cannot grow memory without limit; the least-recently-used entry is evicted.
+/// `OronoConfig::plan_cache_capacity` overrides it.
 ///
 /// Memory cost is significant: 32 resident plans measured roughly 0.4-0.5 GiB RSS
 /// on a mixed synthetic page in a debug build (upper bound, including allocator
@@ -184,17 +185,21 @@ pub(crate) fn create_backend(
     runtime: RuntimeKind,
     bundle: &ModelBundle,
     intra_threads: Option<usize>,
+    plan_cache_capacity: Option<usize>,
 ) -> Result<Box<dyn InferenceBackend>, OronoError> {
     match runtime {
         RuntimeKind::Tract => {
             #[cfg(feature = "tract")]
             {
-                TractBackend::from_bundle(bundle)
-                    .map(|backend| Box::new(backend) as Box<dyn InferenceBackend>)
+                TractBackend::from_bundle(
+                    bundle,
+                    plan_cache_capacity.unwrap_or(MAX_PLAN_CACHE_ENTRIES),
+                )
+                .map(|backend| Box::new(backend) as Box<dyn InferenceBackend>)
             }
             #[cfg(not(feature = "tract"))]
             {
-                let _ = bundle;
+                let _ = (bundle, plan_cache_capacity);
                 Err(OronoError::UnsupportedRuntime(RuntimeKind::Tract))
             }
         }

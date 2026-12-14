@@ -21,6 +21,7 @@ fn bdd_public_api_types_are_accessible_in_default_pure_rust_build() {
     assert_eq!(config.max_batch_size, 32);
     assert!(config.verify_sha256);
     assert_eq!(config.intra_threads, None);
+    assert_eq!(config.plan_cache_capacity, None);
     assert!(config.validate().is_ok());
 
     let detected = DetectedLine {
@@ -168,6 +169,28 @@ fn bdd_tract_runtime_rejects_intra_threads() {
         OronoOcr::from_dir("/nonexistent", cfg),
         Err(OronoError::InvalidConfig(_))
     ));
+}
+
+#[cfg(feature = "ort")]
+#[test]
+fn bdd_ort_runtime_rejects_plan_cache_capacity() {
+    let cfg = OronoConfig::default()
+        .with_runtime(orono_tiny::RuntimeKind::Ort)
+        .with_plan_cache_capacity(Some(0));
+    assert!(matches!(
+        OronoOcr::from_dir("/nonexistent", cfg),
+        Err(OronoError::InvalidConfig(_))
+    ));
+}
+
+#[test]
+fn bdd_plan_cache_capacity_override_is_a_valid_tract_config() {
+    for capacity in [Some(0), Some(8), None] {
+        assert!(OronoConfig::default()
+            .with_plan_cache_capacity(capacity)
+            .validate()
+            .is_ok());
+    }
 }
 
 #[test]

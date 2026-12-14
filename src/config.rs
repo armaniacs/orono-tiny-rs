@@ -52,6 +52,30 @@ pub struct OronoConfig {
     /// [`RuntimeKind::Tract`] is rejected by [`OronoConfig::validate`] because
     /// the `tract` backend has no such setting and would silently ignore it.
     pub intra_threads: Option<usize>,
+    /// Override for the number of fixed-shape recognizer plans the `tract`
+    /// runtime caches (`None` keeps the built-in capacity of 32).
+    ///
+    /// With `Some(n)` and `n > 0`, each distinct `(orientation, batch, frames)`
+    /// shape gets its own optimized plan, kept in a least-recently-used cache of
+    /// `n` entries. With `Some(0)`, no fixed-shape plan is built and every
+    /// recognizer request runs on one shape-generic plan per orientation.
+    ///
+    /// This trades speed for memory. In the measurements recorded in
+    /// `docs/adr/0005-recognizer-plan-cache-option.md`, `Some(0)` cut the peak
+    /// RSS of a 10-page run from about 680-710 MiB to about 300 MiB, because each
+    /// cached plan held roughly 20 MiB. Recognition time changed with the
+    /// workload: about 37-39% slower on light pages once every shape had been
+    /// seen, about 22% faster on light pages processed once each (no plan had
+    /// to be built), and about 64% slower on 127-line pages processed once each.
+    ///
+    /// Output may depend on this value. The two plan kinds can produce slightly
+    /// different horizontal recognizer logits for batches of more than one line.
+    /// Recognized text matched on every evaluated page, but identical output is
+    /// not guaranteed.
+    ///
+    /// Only the `tract` runtime has such a cache. Combining `Some(_)` with
+    /// [`RuntimeKind::Ort`] is rejected by [`OronoConfig::validate`].
+    pub plan_cache_capacity: Option<usize>,
 }
 
 impl Default for OronoConfig {
@@ -63,6 +87,7 @@ impl Default for OronoConfig {
             max_batch_size: 32,
             verify_sha256: true,
             intra_threads: None,
+            plan_cache_capacity: None,
         }
     }
 }
@@ -110,6 +135,14 @@ impl OronoConfig {
         self
     }
 
+    /// Overrides how many fixed-shape recognizer plans the `tract` runtime caches
+    /// (`Some(0)` disables them in favor of one shape-generic plan).
+    #[must_use]
+    pub fn with_plan_cache_capacity(mut self, capacity: Option<usize>) -> Self {
+        self.plan_cache_capacity = capacity;
+        self
+    }
+
     /// Validates all configuration parameters.
     ///
     /// Returns [`OronoError::InvalidConfig`] if any parameter is out of its valid range.
@@ -142,6 +175,12 @@ impl OronoConfig {
                     .to_string(),
             ));
         }
+        if self.plan_cache_capacity.is_some() && self.runtime == RuntimeKind::Ort {
+            return Err(OronoError::InvalidConfig(
+                "plan_cache_capacity is only supported by the tract runtime; the ort runtime ignores it"
+                    .to_string(),
+            ));
+        }
         Ok(())
     }
 }
@@ -166,6 +205,32 @@ mod tests {
         assert!(!cfg.verify_sha256);
         assert_eq!(cfg.intra_threads, Some(2));
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn plan_cache_capacity_defaults_to_the_built_in_capacity() {
+        let cfg = OronoConfig::default();
+        assert_eq!(cfg.plan_cache_capacity, None);
+        for capacity in [0, 16] {
+            let cfg = OronoConfig::default().with_plan_cache_capacity(Some(capacity));
+            assert_eq!(cfg.plan_cache_capacity, Some(capacity));
+            assert!(cfg.validate().is_ok());
+        }
+    }
+
+    #[test]
+    fn ort_runtime_rejects_plan_cache_capacity() {
+        let cfg = OronoConfig::default()
+            .with_runtime(RuntimeKind::Ort)
+            .with_plan_cache_capacity(Some(0));
+        let err = cfg.validate().unwrap_err();
+        assert!(
+            matches!(err, OronoError::InvalidConfig(ref m) if m.contains("plan_cache_capacity"))
+        );
+        assert!(OronoConfig::default()
+            .with_runtime(RuntimeKind::Ort)
+            .validate()
+            .is_ok());
     }
 
     #[test]
