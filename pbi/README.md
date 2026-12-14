@@ -8,7 +8,6 @@
 
 | 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
 |---|---|---|---|---|---|---|---|
-| 64 | [2026-12-15-64-feat-detector-multithread-executor.md](2026-12-15-64-feat-detector-multithread-executor.md) | tract 検出器のマルチスレッド実行 | feat | 63 | High | 3 | 未着手 |
 | 65 | [2026-12-15-65-feat-lazy-recognizer-fallback-plan.md](2026-12-15-65-feat-lazy-recognizer-fallback-plan.md) | 認識器の単一パースと fallback plan の遅延構築 | feat | 63 | High | 3 | 未着手 |
 | 66 | [2026-12-15-66-feat-reduce-page-buffer-copies.md](2026-12-15-66-feat-reduce-page-buffer-copies.md) | ページ単位の大きなバッファコピー削減 | feat | 63 | Medium | 5 | 未着手 |
 | 67 | [2026-12-15-67-feat-parallel-plan-build-and-detect-postprocess.md](2026-12-15-67-feat-parallel-plan-build-and-detect-postprocess.md) | plan 構築の並列化と検出後処理のスレッド生成削減 | feat | 63, 65 | Medium | 3 | 未着手 |
@@ -101,6 +100,7 @@
 | 59 | [2026-12-14-59-fix-bounded-cache-insert-contract.md](archive/2026-12-14-59-fix-bounded-cache-insert-contract.md) | BoundedCache::insert 契約の明示 | fix | 45 | Low | 1 | #67, #69 | ARCHIVED |
 | 60 | [2026-12-14-60-backlog-investigate-huge-homography-inverse.md](archive/2026-12-14-60-backlog-investigate-huge-homography-inverse.md) | 極端に大きい逆ホモグラフィ成分の下流影響調査 | backlog | 56 | Low | 1 | #76 | ARCHIVED |
 | 63 | [2026-12-15-63-feat-tuning-benchmark-harness.md](archive/2026-12-15-63-feat-tuning-benchmark-harness.md) | チューニング前後の interleaved A/B 計測基盤 | feat | なし | High (基盤) | 3 | #79 | ARCHIVED |
+| 64 | [2026-12-15-64-feat-detector-inference-tuning.md](archive/2026-12-15-64-feat-detector-inference-tuning.md) | tract 検出器の推論高速化（専用スレッドプールと ReduceMax 書き換え） | feat | 63 | High | 3 | #80 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 
