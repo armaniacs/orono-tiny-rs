@@ -4,10 +4,15 @@
 
 ## アクティブバックログ
 
-完了済みの PBI は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。
+完了済みの PBI は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。2026-12-15 のチューニングラウンド（公開 API と純 Rust を維持したまま速度・メモリ・ロード時間・精度を改善）は PBI-63〜68 で、計測記録は [docs/eval/2026-12-15-tuning-round.md](../docs/eval/2026-12-15-tuning-round.md) にあります。
 
 | 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
 |---|---|---|---|---|---|---|---|
+| 64 | [2026-12-15-64-feat-detector-multithread-executor.md](2026-12-15-64-feat-detector-multithread-executor.md) | tract 検出器のマルチスレッド実行 | feat | 63 | High | 3 | 未着手 |
+| 65 | [2026-12-15-65-feat-lazy-recognizer-fallback-plan.md](2026-12-15-65-feat-lazy-recognizer-fallback-plan.md) | 認識器の単一パースと fallback plan の遅延構築 | feat | 63 | High | 3 | 未着手 |
+| 66 | [2026-12-15-66-feat-reduce-page-buffer-copies.md](2026-12-15-66-feat-reduce-page-buffer-copies.md) | ページ単位の大きなバッファコピー削減 | feat | 63 | Medium | 5 | 未着手 |
+| 67 | [2026-12-15-67-feat-parallel-plan-build-and-detect-postprocess.md](2026-12-15-67-feat-parallel-plan-build-and-detect-postprocess.md) | plan 構築の並列化と検出後処理のスレッド生成削減 | feat | 63, 65 | Medium | 3 | 未着手 |
+| 68 | [2026-12-15-68-backlog-accuracy-spike.md](2026-12-15-68-backlog-accuracy-spike.md) | 精度改善の調査（ルビ付き縦書き中心） | backlog | 63 | Medium | 3 | 未着手 |
 | 53 | [2026-12-13-53-backlog-relative-redirect-resolution.md](2026-12-13-53-backlog-relative-redirect-resolution.md) | redirect の相対 Location 解決 | backlog | 52 | Low | 3 | 未着手 |
 | 61 | [2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md](2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md) | plan concretize 失敗の再試行コスト抑制 | backlog | 45 | Low | 2 | 調査済み・前提不成立のため未実装（再開条件あり） |
 | 62 | [2026-12-14-62-backlog-map-ordered-work-queue.md](2026-12-14-62-backlog-map-ordered-work-queue.md) | map_ordered の待ち合わせ解消 | backlog | なし | Low | 2 | 計測済み・改善なしのため未実装（再開条件あり） |
@@ -95,6 +100,7 @@
 | 58 | [2026-12-14-58-fix-plan-cache-test-comment.md](archive/2026-12-14-58-fix-plan-cache-test-comment.md) | plan cache 容量テストのコメント更新 | fix | 42, 45 | Low | 1 | #66, #69 | ARCHIVED |
 | 59 | [2026-12-14-59-fix-bounded-cache-insert-contract.md](archive/2026-12-14-59-fix-bounded-cache-insert-contract.md) | BoundedCache::insert 契約の明示 | fix | 45 | Low | 1 | #67, #69 | ARCHIVED |
 | 60 | [2026-12-14-60-backlog-investigate-huge-homography-inverse.md](archive/2026-12-14-60-backlog-investigate-huge-homography-inverse.md) | 極端に大きい逆ホモグラフィ成分の下流影響調査 | backlog | 56 | Low | 1 | #76 | ARCHIVED |
+| 63 | [2026-12-15-63-feat-tuning-benchmark-harness.md](archive/2026-12-15-63-feat-tuning-benchmark-harness.md) | チューニング前後の interleaved A/B 計測基盤 | feat | なし | High (基盤) | 3 | #79 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 
