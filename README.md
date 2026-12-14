@@ -55,6 +55,8 @@ Apple M1 (`macos` / `aarch64`) における権利クリアな合成 10 頁（`12
 
 - `tract` と `ort` の CER 差分は全 10 頁で **0.00pt**（`horizontal` 0.00%、`vertical_two_col` 0.34%、`mixed` 0.41%、`vertical_single` 0.84%）。
 - ランタイム選定の経緯と INT8 ONNX 演算子検査結果は [ADR 0001](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/adr/0001-runtime-selection.md) を参照してください。
+- 上の表は 2026-12-12 時点の計測です。現行の `tract` の速度・メモリ・ロード時間は [チューニング計測記録](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-15-tuning-round.md) にあります。
+- `tract` の既定はメモリ優先で、認識器の固定形状 plan をキャッシュしません。同じレイアウトのページを大量に処理するなど速度を優先する場合は、`OronoConfig::default().with_plan_cache_capacity(Some(32))` を指定してください。メモリ消費は増えます。
 
 ## モデルの入手と検証
 

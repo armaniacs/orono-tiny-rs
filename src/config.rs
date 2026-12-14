@@ -53,20 +53,23 @@ pub struct OronoConfig {
     /// the `tract` backend has no such setting and would silently ignore it.
     pub intra_threads: Option<usize>,
     /// Override for the number of fixed-shape recognizer plans the `tract`
-    /// runtime caches (`None` keeps the built-in capacity of 32).
+    /// runtime caches. `None` uses the built-in default, which is `0`: no
+    /// fixed-shape plan is built, so memory stays low.
     ///
     /// With `Some(n)` and `n > 0`, each distinct `(orientation, batch, frames)`
     /// shape gets its own optimized plan, kept in a least-recently-used cache of
-    /// `n` entries. With `Some(0)`, no fixed-shape plan is built and every
-    /// recognizer request runs on one shape-generic plan per orientation.
+    /// `n` entries. With `0`, every recognizer request runs on one shape-generic
+    /// plan per orientation.
     ///
-    /// This trades speed for memory. In the measurements recorded in
-    /// `docs/adr/0005-recognizer-plan-cache-option.md`, `Some(0)` cut the peak
-    /// RSS of a 10-page run from about 680-710 MiB to about 300 MiB, because each
-    /// cached plan held roughly 20 MiB. Recognition time changed with the
-    /// workload: about 37-39% slower on light pages once every shape had been
-    /// seen, about 22% faster on light pages processed once each (no plan had
-    /// to be built), and about 64% slower on 127-line pages processed once each.
+    /// This trades speed for memory. Each cached plan holds roughly 20 MiB. In
+    /// the measurements recorded in
+    /// `docs/adr/0005-recognizer-plan-cache-option.md`, a cache of 32 raised the
+    /// peak RSS of a 10-page run from about 300 MiB to about 680-710 MiB.
+    /// Recognition time changed with the workload: about 27% faster on light
+    /// pages once every shape had been seen, about 28% slower on light pages
+    /// processed once each (plans had to be built), and about 39% faster on
+    /// 127-line pages processed once each. `Some(32)` is a reasonable choice
+    /// for throughput-oriented services that see many similar pages.
     ///
     /// Output may depend on this value. The two plan kinds can produce slightly
     /// different horizontal recognizer logits for batches of more than one line.
@@ -136,7 +139,8 @@ impl OronoConfig {
     }
 
     /// Overrides how many fixed-shape recognizer plans the `tract` runtime caches
-    /// (`Some(0)` disables them in favor of one shape-generic plan).
+    /// (`None` and `Some(0)` use only the shape-generic plans; `Some(32)` favors
+    /// speed over memory).
     #[must_use]
     pub fn with_plan_cache_capacity(mut self, capacity: Option<usize>) -> Self {
         self.plan_cache_capacity = capacity;
@@ -208,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_cache_capacity_defaults_to_the_built_in_capacity() {
+    fn plan_cache_capacity_defaults_to_none() {
         let cfg = OronoConfig::default();
         assert_eq!(cfg.plan_cache_capacity, None);
         for capacity in [0, 16] {

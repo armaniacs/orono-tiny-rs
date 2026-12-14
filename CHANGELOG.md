@@ -9,18 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`OronoConfig::plan_cache_capacity` / `with_plan_cache_capacity` (tract only)**: overrides how many fixed-shape recognizer plans are cached. The default (`None`) keeps the previous behavior, a 32-entry LRU cache. `Some(0)` builds no fixed-shape plan and runs every recognizer request on one shape-generic plan per orientation. That plan cache turned out to dominate peak memory: about 18-20 MiB per cached plan, and 31 plans after 10 synthetic pages. With `Some(0)` on the 10-page synthetic set (interleaved A/B, release, macOS arm64):
-  - Peak RSS fell from about 706 MiB to 300 MiB (-57%).
-  - Page median was +4% when every shape had already been seen, and -6.5% when each page was processed once.
-  - On 127-line pages, page median was +44% and peak RSS -11%.
-  - Recognized text matched on every evaluated page, but horizontal logits can differ between the two plan kinds, so identical output is not guaranteed.
-  - Combining `Some(_)` with `RuntimeKind::Ort` is rejected as `InvalidConfig`.
-  - See `docs/adr/0005-recognizer-plan-cache-option.md`.
+- **`OronoConfig::plan_cache_capacity` / `with_plan_cache_capacity` (tract only)**: sets how many fixed-shape recognizer plans are cached in a least-recently-used cache. `None` uses the built-in default, which is now `0` (see Changed). `Some(32)` restores the 0.2.0 behavior. Combining `Some(_)` with `RuntimeKind::Ort` is rejected as `InvalidConfig`. See `docs/adr/0005-recognizer-plan-cache-option.md`.
 - `eval_bench` example: `--plan-cache-capacity <N>`, `--det-score-threshold <F>`, and `--det-min-area <N>`. Default detection thresholds are unchanged. Raising them removes ruby (furigana) lines on the synthetic set, but it also drops short body lines such as question and page numbers (see `docs/eval/2026-12-15-tuning-round.md` §7).
 
 ### Changed
 
-- **Combined effect of the changes below** (0.2.0 vs this release, default config, warm, interleaved A/B on macOS arm64): page median -68% on the synthetic and 32-line sets and -45% on 127-line pages, load time about -40%, and peak RSS within ±4%. Recognized text was identical on every evaluated page. See `docs/eval/2026-12-15-tuning-round.md` §8.
+- **Combined effect of the changes below** (0.2.0 vs this release, default config, warm, interleaved A/B on macOS arm64):
+  - Page median: -67% on the synthetic set, -66% on 32-line pages, -25% on 127-line pages.
+  - Load time: about -37% to -41%.
+  - Peak RSS: -57% on the synthetic set, -11% on 32-line pages, -22% on 127-line pages.
+  - Recognized text was identical on every evaluated page.
+  - See `docs/eval/2026-12-15-tuning-round.md` §9.1.
+- **Memory-first recognizer default (tract)**: with `plan_cache_capacity: None`, no fixed-shape recognizer plan is cached any more. Every request runs on one shape-generic plan per orientation. 0.2.0 cached up to 32 fixed-shape plans of roughly 20 MiB each. Compared with a 32-plan cache in this release:
+  - Peak RSS: -60% on the synthetic set, -47% on 16 drill pages.
+  - Recognition is slower when the same shapes repeat (+38% on the synthetic set when every shape was already cached) and on dense pages (page median +39% on 127-line pages). It is faster when each page is processed once (synthetic page median -3.5%).
+  - Recognized text matched on all 56 evaluated pages. Horizontal logits can differ between the two plan kinds, so identical output is not guaranteed.
+  - Call `with_plan_cache_capacity(Some(32))` to restore the 0.2.0 behavior for throughput-oriented workloads.
+  - See `docs/adr/0005-recognizer-plan-cache-option.md` and `docs/eval/2026-12-15-tuning-round.md` §9.
 - **Faster tract detector (same output)**: the Koume detector graph now replaces `ReduceMax` over a length-2 axis with an element-wise `Max` of two slices (tract evaluated the reduction with one kernel call per output element, about 100 ms per node, six nodes per page). The detector plan also runs on a private pool of up to 4 threads (`tract-linalg` `multithread-mm`, pure-Rust `rayon`). tract's process-wide default executor is not touched. Detector logits are bit-identical to the previous single-threaded plan (real-model `#[ignore]` test), and recognized text matched on every evaluated page. Measured with `scripts/bench_ab.py` (release, macOS arm64, 8 cores, interleaved A/B, medians of 3 rounds) on the 10-page synthetic set: page median 1362 ms -> 423 ms (-69%), detection 1293 ms -> 349 ms. Peak RSS of the benchmark process rose 692 MiB -> 735 MiB (+6%); the multi-threading-only candidate did not change RSS, so the increase is attributed to the slice intermediates (not separately measured). See `docs/adr/0004-detector-inference-tuning.md` and `docs/eval/2026-12-15-tuning-round.md`.
 - **Faster tract model loading**: each recognizer ONNX file is parsed once (was twice), and the native-symbolic fallback plan, which official models have never needed, is built on first use instead of at load time. `OronoOcr::from_dir` on the synthetic benchmark went from 774 ms to 455 ms (-41%, same conditions as above); page timings and output are unchanged. A fallback plan that fails to build now surfaces as `OronoError::Inference` on the request that needs it, instead of `OronoError::BackendInit` at load.
 - **Parallel fixed-shape plan builds (tract)**: when a page needs two or more recognizer shapes that are not cached yet, their fixed-shape plans are built on the recognizer workers before inference, rather than one at a time on the calling thread. Each shape is built once, and no more plans are built than the cache can hold. On the synthetic set with each page processed once, recognition median went from 130 ms to 110 ms (-15%) and page median from 479 ms to 462 ms (-3.5%). With every shape already cached, all metrics stayed within noise. Recognized text was identical on every evaluated page.

@@ -102,6 +102,7 @@
 | 66 | [2026-12-15-66-feat-recognizer-plan-cache-option.md](archive/2026-12-15-66-feat-recognizer-plan-cache-option.md) | ピークメモリの主因（認識器 plan cache）の特定と、メモリ優先の設定 `plan_cache_capacity` の追加 | feat | 63, 65 | Medium | 5 | #82 | ARCHIVED |
 | 67 | [2026-12-15-67-feat-parallel-plan-build-and-detect-postprocess.md](archive/2026-12-15-67-feat-parallel-plan-build-and-detect-postprocess.md) | 未構築の固定形状 plan の並列構築（検出後処理の直列化は効果が計れず見送り） | feat | 63, 65 | Medium | 3 | #83 | ARCHIVED |
 | 68 | [2026-12-15-68-backlog-accuracy-spike.md](archive/2026-12-15-68-backlog-accuracy-spike.md) | 精度改善の調査（ルビの内訳特定、閾値スイープは不採用） | backlog | 63 | Medium | 3 | #84 | ARCHIVED |
+| 70 | [2026-12-15-70-feat-memory-first-default.md](archive/2026-12-15-70-feat-memory-first-default.md) | 認識器の既定をメモリ優先（plan cache 容量 0）にする | feat | 66 | High | 2 | #86 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 

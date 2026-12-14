@@ -74,16 +74,22 @@ pub(crate) fn validate_kibinago_logits_shape(
     }
 }
 
-/// Default number of concretized recognizer plans kept per backend instance.
+/// Number of concretized recognizer plans kept per backend instance when
+/// `OronoConfig::plan_cache_capacity` is `None`.
 ///
-/// Bounds the `(orientation, batch, frames)` plan cache so long-running processes
-/// cannot grow memory without limit; the least-recently-used entry is evicted.
-/// `OronoConfig::plan_cache_capacity` overrides it.
-///
-/// Memory cost is significant: 32 resident plans measured roughly 0.4-0.5 GiB RSS
-/// on a mixed synthetic page in a debug build (upper bound, including allocator
-/// retention). See `docs/adr/0002-plan-cache-capacity.md`.
+/// Zero because each concretized plan holds roughly 20 MiB; the shape-generic
+/// plans keep peak memory low at some cost in speed on repeated layouts. See
+/// `docs/adr/0005-recognizer-plan-cache-option.md`.
 #[cfg(feature = "tract")]
+pub(crate) const DEFAULT_PLAN_CACHE_CAPACITY: usize = 0;
+
+/// Plan cache capacity that the tests use to exercise the concretized path.
+///
+/// 32 entries cover every `(orientation, batch, frames)` shape of a mixed page,
+/// measured at roughly 0.4-0.5 GiB RSS on a mixed synthetic page in a debug
+/// build (upper bound, including allocator retention). See
+/// `docs/adr/0002-plan-cache-capacity.md`.
+#[cfg(all(feature = "tract", test))]
 pub(crate) const MAX_PLAN_CACHE_ENTRIES: usize = 32;
 /// Representative recognizer frame counts exercised by [`crate::OronoOcr::warmup`].
 pub(crate) const WARMUP_FRAMES: [usize; 2] = [8, 32];
@@ -193,7 +199,7 @@ pub(crate) fn create_backend(
             {
                 TractBackend::from_bundle(
                     bundle,
-                    plan_cache_capacity.unwrap_or(MAX_PLAN_CACHE_ENTRIES),
+                    plan_cache_capacity.unwrap_or(DEFAULT_PLAN_CACHE_CAPACITY),
                 )
                 .map(|backend| Box::new(backend) as Box<dyn InferenceBackend>)
             }
