@@ -75,6 +75,11 @@ impl<K: Eq + Hash + Copy, V> BoundedCache<K, V> {
         }
     }
 
+    /// Membership check that leaves recency untouched.
+    fn contains(&self, key: &K) -> bool {
+        self.map.contains_key(key)
+    }
+
     fn get(&mut self, key: &K) -> Option<&V> {
         if self.map.contains_key(key) {
             self.touch(key);
@@ -209,6 +214,62 @@ impl TractBackend {
         Ok(())
     }
 
+    /// Concretizes, on the worker threads, every plan that `batches` needs and
+    /// the cache lacks, returning the keys it inserted.
+    ///
+    /// Without this, each miss is optimized on the calling thread before any
+    /// inference starts, so a page with several new shapes pays for them one
+    /// after another. Keys beyond the cache capacity are left to the serial
+    /// path: building them here would evict plans this same call still needs.
+    fn prebuild_missing_plans(&mut self, batches: &[RecognizerBatch]) -> Vec<PlanKey> {
+        if self.plan_cache_capacity == 0 {
+            return Vec::new();
+        }
+        let mut missing: Vec<PlanKey> = Vec::new();
+        for request in batches {
+            if validate_recognizer_input(request.batch, request.frames, request.input.len())
+                .is_err()
+            {
+                continue;
+            }
+            let key = PlanKey {
+                vertical: request.orientation == Orientation::Vertical,
+                batch: request.batch,
+                frames: request.frames,
+            };
+            if !self.plans.contains(&key) && !missing.contains(&key) {
+                missing.push(key);
+            }
+        }
+        missing.truncate(self.plan_cache_capacity);
+        if missing.len() < 2 {
+            return Vec::new();
+        }
+        let bases = &self.recognizer_base;
+        let built = map_ordered(&missing, self.recognizer_parallelism(), |key| {
+            concretize(
+                &bases[orientation_index(key.vertical)],
+                key.batch,
+                key.frames,
+            )
+        });
+        let mut inserted = Vec::new();
+        for (key, plan) in missing.into_iter().zip(built) {
+            // A failed build is retried by the serial path, which then falls
+            // back to the symbolic plan exactly as before.
+            if let Ok(plan) = plan {
+                #[cfg(test)]
+                {
+                    self.plan_stats.misses += 1;
+                    self.plan_stats.miss_keys.push(key);
+                }
+                self.plans.insert_if_absent(key, plan);
+                inserted.push(key);
+            }
+        }
+        inserted
+    }
+
     fn cached_recognizer_plan(
         &mut self,
         vertical: bool,
@@ -296,17 +357,27 @@ impl InferenceBackend for TractBackend {
         &mut self,
         batches: Vec<RecognizerBatch>,
     ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
+        // The first lookup of a prebuilt key was already counted as its miss.
+        let mut prebuilt = self.prebuild_missing_plans(&batches);
         let prepared: Vec<Option<SharedPlan>> = batches
             .iter()
             .map(|request| {
                 let vertical = request.orientation == Orientation::Vertical;
                 if validate_recognizer_input(request.batch, request.frames, request.input.len())
-                    .is_ok()
+                    .is_err()
                 {
-                    self.cached_recognizer_plan(vertical, request.batch, request.frames)
-                } else {
-                    None
+                    return None;
                 }
+                let key = PlanKey {
+                    vertical,
+                    batch: request.batch,
+                    frames: request.frames,
+                };
+                if let Some(position) = prebuilt.iter().position(|built| *built == key) {
+                    prebuilt.swap_remove(position);
+                    return self.plans.get(&key).cloned();
+                }
+                self.cached_recognizer_plan(vertical, request.batch, request.frames)
             })
             .collect();
         let jobs: Vec<_> = batches.into_iter().zip(prepared).collect();
@@ -1550,6 +1621,57 @@ mod tests {
         let mut lines = synthetic_lines(31, Orientation::Horizontal);
         lines.extend(synthetic_lines(31, Orientation::Vertical));
         lines
+    }
+
+    fn zero_batch(orientation: Orientation, batch: usize, frames: usize) -> RecognizerBatch {
+        RecognizerBatch {
+            orientation,
+            batch,
+            frames,
+            input: vec![0.0; batch * frames * KIBINAGO_FRAME_WIDTH * KIBINAGO_SHORT_SIDE],
+        }
+    }
+
+    /// Missing plans are built once per distinct key, cached keys are skipped,
+    /// and the hit/miss record matches what the serial path would report.
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn prebuild_builds_each_missing_key_once() {
+        let (mut backend, _) = real_backend().expect("set ORONO_MODELS_DIR");
+        let batches = vec![
+            zero_batch(Orientation::Vertical, 1, 8),
+            zero_batch(Orientation::Vertical, 1, 8),
+            zero_batch(Orientation::Horizontal, 2, 16),
+            zero_batch(Orientation::Vertical, 3, 8),
+        ];
+        let results = backend.run_recognizer_batches(batches);
+        assert!(results.iter().all(Result::is_ok));
+        assert_eq!(backend.plan_stats.misses, 3);
+        assert_eq!(distinct(&backend.plan_stats.miss_keys), 3);
+        assert_eq!(backend.plan_stats.hits, 1);
+        assert_eq!(backend.plans.len(), 3);
+
+        let again = vec![
+            zero_batch(Orientation::Horizontal, 2, 16),
+            zero_batch(Orientation::Vertical, 3, 8),
+        ];
+        assert!(backend.prebuild_missing_plans(&again).is_empty());
+    }
+
+    /// Keys beyond the capacity are not prebuilt, so a call never evicts plans
+    /// it is about to use.
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn prebuild_stops_at_the_cache_capacity() {
+        let bundle = ModelBundle::from_dir(&models_dir(), true).expect("set ORONO_MODELS_DIR");
+        let mut backend = TractBackend::from_bundle(&bundle, 2).unwrap();
+        let batches = vec![
+            zero_batch(Orientation::Vertical, 1, 8),
+            zero_batch(Orientation::Vertical, 2, 8),
+            zero_batch(Orientation::Vertical, 3, 8),
+        ];
+        assert_eq!(backend.prebuild_missing_plans(&batches).len(), 2);
+        assert_eq!(backend.plans.len(), 2);
     }
 
     /// `plan_cache_capacity = 0` must never concretize: a whole mixed page runs
