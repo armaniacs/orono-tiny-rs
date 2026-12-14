@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f1e9">
+  <title>orono-tiny | 縦書きも、横書きも、読む。純 Rust の日本語 OCR</title>
+  <meta name="description" content="縦書きと横書きが混在する日本語文書を行単位で読み取る、純 Rust の軽量 OCR クレート。行検出の koume と、縦横別の行認識 kibinago で動く。詳細は docs.rs。">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@500;700&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header" id="top">
+    <a class="brand" href="#top">orono-tiny</a>
+    <nav aria-label="主要">
+      <a href="#pipeline">パイプライン</a>
+      <a href="#usage">使い方</a>
+      <a href="#bench">実測</a>
+      <a href="#limits">制限</a>
+      <a class="nav-docs" href="https://docs.rs/orono-tiny/0.2.0/orono_tiny/index.html">docs.rs</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-main">
+        <p class="lead">縦書きと横書きが同じ頁に混ざっていても、行ごとに見つけて、縦は縦、横は横のモデルで読む。日本語 OCR を純 Rust で完結させたクレートです。</p>
+        <div class="hero-actions">
+          <code class="cmd">cargo add orono-tiny</code>
+          <a class="button" href="https://docs.rs/orono-tiny/0.2.0/orono_tiny/index.html">docs.rs で API を読む</a>
+        </div>
+
+        <figure class="facsimile">
+          <div class="facsimile-bar">
+            <div class="segmented" role="group" aria-label="見本の頁の構成">
+              <button type="button" data-mode="vertical" aria-pressed="true">縦書き</button>
+              <button type="button" data-mode="mixed" aria-pressed="false">縦横混在</button>
+            </div>
+          </div>
+          <div class="facsimile-frame" id="facsimile-frame">
+            <div class="page" id="sample-page" data-mode="vertical">
+              <div class="vblock">
+                <p class="vcol">日本語の文書は、</p>
+                <p class="vcol">縦書きと横書きが</p>
+                <p class="vcol">同じ一頁に同居する。</p>
+                <p class="vcol">行を見つけて、</p>
+                <p class="vcol">一文字ずつ読む。</p>
+              </div>
+              <div class="hblock">
+                <p class="hline">表や数式は、まだ苦手。</p>
+                <p class="hline">読み順は呼び出し側へ。</p>
+              </div>
+              <span class="page-seal" aria-hidden="true">行</span>
+            </div>
+            <svg class="detect-overlay" id="detect-overlay" aria-hidden="true"></svg>
+          </div>
+          <figcaption>
+            <span class="legend"><span class="legend-line legend-v"></span>縦書き行</span>
+            <span class="legend"><span class="legend-line legend-h"></span>横書き行</span>
+            <span class="legend-note">検出結果の模式図。API は四角形・多角形・向き・スコアを返します。</span>
+          </figcaption>
+        </figure>
+      </div>
+
+      <div class="hero-title">
+        <h1 id="hero-title">縦書きも、<br>横書きも、<br>読む。<span class="seal" aria-hidden="true">行</span></h1>
+      </div>
+    </section>
+
+    <section class="section pipeline" id="pipeline" aria-labelledby="pipeline-title">
+      <div class="wrap">
+        <h2 id="pipeline-title">一頁を、二段階で。</h2>
+        <p class="lead">行検出の koume が頁から行の形を取り、縦書きは kibinago_v、横書きは kibinago_h が行を文字列にする。出力は読み順を整えない生の行です。</p>
+
+        <ol class="flow">
+          <li>
+            <h3><span class="flow-name">koume</span><span class="flow-role">行検出</span></h3>
+            <p class="meta">koume_int8_light.onnx・9.59 MB</p>
+            <p>頁全体を走査し、行の四角形と多角形、縦横の向き、検出スコアを取り出す。</p>
+          </li>
+          <li>
+            <h3><span class="flow-name">kibinago_v / kibinago_h</span><span class="flow-role">行認識</span></h3>
+            <p class="meta">kibinago_v_int8.onnx・6.16 MB / kibinago_h_int8.onnx・6.16 MB</p>
+            <p>縦書きの行は v、横書きの行は h が読み、CTC で一文字ずつ最も確からしい並びに戻す。</p>
+          </li>
+          <li>
+            <h3><span class="flow-name">vocab.json</span><span class="flow-role">文字列化</span></h3>
+            <p class="meta">8,707 文字 + CTC blank・51.8 KB</p>
+            <p>行ごとに文字列と認識信頼度を返す。読み順の整序は呼び出し側の仕事。</p>
+          </li>
+        </ol>
+
+        <div class="handoff">
+          <p class="meta">2 段階 API の受け渡し</p>
+          <p><code>detect</code> が返すのは <code>DetectedLine</code>（四角形・多角形・向き・検出スコア）。<code>recognize_detected</code> が <code>TextLine</code>（文字列・認識信頼度）に変えます。<code>recognize</code> は両方をまとめて呼ぶ近道です。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section usage" id="usage" aria-labelledby="usage-title">
+      <div class="wrap">
+        <h2 id="usage-title">まずは、動かす。</h2>
+        <p class="lead">モデル 4 ファイルをディレクトリに置いて、設定を渡すだけ。既定ではロード時に公式マニフェストの SHA-256 と照合します。</p>
+
+        <div class="usage-grid">
+          <div class="code-panel">
+<pre><code><span class="tok-k">use</span> orono_tiny::{OronoConfig, OronoOcr};
+
+<span class="tok-k">let</span> image = image::open(<span class="tok-s">"page.png"</span>)?;
+<span class="tok-k">let mut</span> ocr = OronoOcr::from_dir(
+    <span class="tok-s">"./orono-tiny-models"</span>,
+    OronoConfig::default(),
+)?;
+ocr.warmup()?;
+
+<span class="tok-k">for</span> line <span class="tok-k">in</span> ocr.recognize(&amp;image)? {
+    println!(
+        <span class="tok-s">"[{:?}] ({:.2}/{:.2}) {}"</span>,
+        line.orientation,
+        line.detection_score,
+        line.recognition_confidence,
+        line.text
+    );
+}</code></pre>
+          </div>
+
+          <div class="usage-aside">
+            <table class="feature-table">
+              <thead>
+                <tr><th scope="col">feature</th><th scope="col">既定</th><th scope="col">用途</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>tract</code></td><td>有効</td><td>純 Rust の ONNX 推論</td></tr>
+                <tr><td><code>ort</code></td><td>無効</td><td>ONNX Runtime で高速化</td></tr>
+                <tr><td><code>download</code></td><td>無効</td><td>Hugging Face から取得し検証</td></tr>
+              </tbody>
+            </table>
+
+            <div class="models">
+              <p class="meta">モデル・合計 約 21.96 MB</p>
+              <ul>
+                <li><code>koume_int8_light.onnx</code><span>9.59 MB</span></li>
+                <li><code>kibinago_v_int8.onnx</code><span>6.16 MB</span></li>
+                <li><code>kibinago_h_int8.onnx</code><span>6.16 MB</span></li>
+                <li><code>vocab.json</code><span>51.8 KB</span></li>
+              </ul>
+              <p class="models-note"><code>--features download</code> なら <a href="https://huggingface.co/Mori-kamiyama/orono-tiny">Hugging Face</a> の固定リビジョンから取得し、SHA-256 を検証してキャッシュします。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section bench" id="bench" aria-labelledby="bench-title">
+      <div class="wrap">
+        <h2 id="bench-title">数字で見る。</h2>
+        <p class="lead">Apple M1 で、権利クリアな合成 10 頁を release ビルドで処理した実測。既定の tract でも実用的で、ort を選べばさらに速い。</p>
+
+        <div class="bars" aria-hidden="true">
+          <div class="bar-row">
+            <span class="bar-name">tract</span>
+            <div class="bar-track"><div class="bar-fill" style="--w: 100%"></div></div>
+            <span class="bar-value">2356.2 ms</span>
+          </div>
+          <div class="bar-row">
+            <span class="bar-name">ort</span>
+            <div class="bar-track"><div class="bar-fill" style="--w: 28.7%"></div></div>
+            <span class="bar-value">675.6 ms</span>
+          </div>
+        </div>
+        <p class="bench-caption">1 頁あたりの処理時間（中央値）。ort は 4 スレッド。</p>
+
+        <div class="table-scroll">
+          <table class="bench-table">
+            <thead>
+              <tr>
+                <th scope="col">ランタイム</th>
+                <th scope="col">初回ロード</th>
+                <th scope="col">1 頁中央値</th>
+                <th scope="col">p95</th>
+                <th scope="col">非ルビ 8 頁 CER</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">tract（既定・純 Rust）</th><td>1169.5 ms</td><td>2356.2 ms</td><td>2449.0 ms</td><td>0.40%</td></tr>
+              <tr><th scope="row">ort（4 スレッド, ORT 1.25.1）</th><td>262.7 ms</td><td>675.6 ms</td><td>832.0 ms</td><td>0.40%</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="bench-note">Apple M1（macos / aarch64）、合成 10 頁（1200×1600）、ウォームアップ 1 回・2 回実行。CER は非ルビ 4 分類 8 頁の平均で、tract と ort の差は全 10 頁で 0.00pt。<a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-12-ppocrv6-comparison.md">カテゴリ別の数値と再現手順</a>。</p>
+      </div>
+    </section>
+
+    <section class="section limits" id="limits" aria-labelledby="limits-title">
+      <div class="wrap">
+        <h2 id="limits-title">向かないもの。</h2>
+        <p class="lead">活字の日本語文書に絞った、小さなクレートです。</p>
+
+        <ul class="limit-list">
+          <li>
+            <span class="limit-key">手書き・くずし字</span>
+            <p>対象は活字文書。手書きや崩し字、縁取りの装飾文字は読みません。</p>
+          </li>
+          <li>
+            <span class="limit-key">表と数式</span>
+            <p>表の構造復元や、数式を LaTeX にする仕事はしません。</p>
+          </li>
+          <li>
+            <span class="limit-key">読み順</span>
+            <p>XY-Cut や Koruri による整序は含みません。行をどう並べるかは呼び出し側が決めます。</p>
+          </li>
+          <li>
+            <span class="limit-key">ルビ</span>
+            <p>縦書きのルビは、本文とは別の細い行として検出されやすい。行幅で濾すかは呼び出し側の判断です。</p>
+          </li>
+          <li>
+            <span class="limit-key">図表の誤検出</span>
+            <p>図や表の領域を、行として拾ってしまうことがあります。</p>
+          </li>
+        </ul>
+        <p class="limits-more">できることの全部と API の詳細は <a href="https://docs.rs/orono-tiny/0.2.0/orono_tiny/index.html">docs.rs</a> に。</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-grid">
+      <div class="footer-brand">
+        <p class="footer-mark">orono-tiny</p>
+        <p class="footer-note">日本語の縦横混在を読む、純 Rust の OCR。</p>
+      </div>
+      <nav class="footer-links" aria-label="フッター">
+        <div>
+          <p class="footer-heading">クレート</p>
+          <a href="https://docs.rs/orono-tiny/0.2.0/orono_tiny/index.html">API ドキュメント</a>
+          <a href="https://github.com/armaniacs/orono-tiny-rs">GitHub</a>
+          <a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/CHANGELOG.md">変更履歴</a>
+        </div>
+        <div>
+          <p class="footer-heading">モデル</p>
+          <a href="https://huggingface.co/Mori-kamiyama/orono-tiny">orono-tiny（HF）</a>
+          <a href="https://github.com/Mori-kamiyama/orono-ocr">orono-ocr</a>
+        </div>
+        <div>
+          <p class="footer-heading">ドキュメント</p>
+          <a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md">設計書</a>
+          <a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-12-ppocrv6-comparison.md">評価レポート</a>
+          <a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/pbi/README.md">PBI 台帳</a>
+        </div>
+      </nav>
+    </div>
+    <div class="wrap footer-legal">
+      <p>コードは MIT OR Apache-2.0。モデル重みは Mori-kamiyama/orono-tiny（MIT）。</p>
+      <p>© 2026 orono-tiny-rs contributors</p>
+    </div>
+  </footer>
+
+  <script src="main.js" defer></script>
+</body>
+</html>
