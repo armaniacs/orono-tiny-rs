@@ -43,6 +43,8 @@ struct CliArgs {
     runtime: RuntimeKind,
     intra_threads: Option<usize>,
     plan_cache_capacity: Option<usize>,
+    det_score_threshold: Option<f32>,
+    det_min_area: Option<usize>,
     warmup: usize,
     runs: usize,
     redact_text: bool,
@@ -61,6 +63,8 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut runtime = RuntimeKind::default();
     let mut intra_threads: Option<usize> = None;
     let mut plan_cache_capacity: Option<usize> = None;
+    let mut det_score_threshold: Option<f32> = None;
+    let mut det_min_area: Option<usize> = None;
     let mut warmup = 1usize;
     let mut runs = 1usize;
     let mut redact_text = true;
@@ -101,6 +105,20 @@ fn parse_args() -> Result<CliArgs, String> {
                         .map_err(|_| format!("invalid --plan-cache-capacity `{v}`"))?,
                 );
             }
+            "--det-score-threshold" => {
+                let v = next_val(&mut args, &arg)?;
+                det_score_threshold = Some(
+                    v.parse::<f32>()
+                        .map_err(|_| format!("invalid --det-score-threshold `{v}`"))?,
+                );
+            }
+            "--det-min-area" => {
+                let v = next_val(&mut args, &arg)?;
+                det_min_area = Some(
+                    v.parse::<usize>()
+                        .map_err(|_| format!("invalid --det-min-area `{v}`"))?,
+                );
+            }
             "--warmup" => {
                 let v = next_val(&mut args, &arg)?;
                 warmup = v
@@ -137,6 +155,8 @@ fn parse_args() -> Result<CliArgs, String> {
         runtime,
         intra_threads,
         plan_cache_capacity,
+        det_score_threshold,
+        det_min_area,
         warmup,
         runs,
         redact_text,
@@ -162,6 +182,8 @@ fn print_usage() {
            --runtime tract|ort       Inference runtime (default: crate default)\n\
            --threads <N>             Intra-op thread count\n\
            --plan-cache-capacity <N> tract fixed-shape plan cache size (0: shape-generic plan only)\n\
+           --det-score-threshold <F> Detection score threshold (default: crate default)\n\
+           --det-min-area <N>        Minimum detected region area in pixels (default: crate default)\n\
            --warmup <N>              Warmup runs (default: 1)\n\
            --runs <N>                Timed runs per page (median reported, default: 1)\n\
            --redact-text             Omit raw page text from reports (DEFAULT)\n\
@@ -369,10 +391,16 @@ fn main() {
             }
         }
 
-        let cfg = OronoConfig::default()
+        let mut cfg = OronoConfig::default()
             .with_runtime(cli.runtime)
             .with_intra_threads(cli.intra_threads)
             .with_plan_cache_capacity(cli.plan_cache_capacity);
+        if let Some(t) = cli.det_score_threshold {
+            cfg = cfg.with_det_score_threshold(t);
+        }
+        if let Some(a) = cli.det_min_area {
+            cfg = cfg.with_det_min_area(a);
+        }
 
         let load_start = Instant::now();
         let mut engine = match OronoOcr::from_dir(&models_dir, cfg) {
