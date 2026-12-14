@@ -284,7 +284,9 @@ impl OronoOcr {
     ///
     /// Runs the detector once on a blank page and each recognizer orientation on
     /// small and large frame buckets so the first real [`OronoOcr::recognize`]
-    /// call does not pay model-optimization or plan-concretization latency.
+    /// call does not pay model-optimization latency. With the `tract` runtime
+    /// and a non-zero [`OronoConfig::plan_cache_capacity`], it also builds the
+    /// fixed-shape plans for those buckets.
     pub fn warmup(&mut self) -> Result<(), OronoError> {
         use crate::backend::{KIBINAGO_FRAME_WIDTH, KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE};
 
