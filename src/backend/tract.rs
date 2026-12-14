@@ -733,6 +733,9 @@ fn select_output_by_label(
 }
 
 #[cfg(test)]
+mod profile;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::backend::{MAX_PLAN_CACHE_ENTRIES, VOCAB_SIZE};

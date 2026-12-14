@@ -26,11 +26,11 @@ Scenario: 通常の CI には影響しない
 ```
 
 ## 受け入れ基準
-- [ ] `src/backend/tract.rs` のテストモジュールに、`SimpleState::run_plan_with_eval` で演算ごとの時間を集計する補助関数を置く
-- [ ] 検出器（採用済みの構成）と認識器（シンボリック、固定形状）のプロファイルを `#[ignore]` テストで出せる
-- [ ] スレッド数は環境変数で変えられる（検出器のみ）
-- [ ] 入力は決定的な疑似乱数で、実画像を必要としない
-- [ ] `cargo test`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` が通る
+- [x] `src/backend/tract/profile.rs`（テスト専用の子モジュール）に、`SimpleState::run_plan_with_eval` で演算ごとの時間を集計する補助関数を置く
+- [x] 検出器（採用済みの構成）と認識器（シンボリック、固定形状）のプロファイルを `#[ignore]` テストで出せる
+- [x] スレッド数は環境変数 `ORONO_PROFILE_THREADS` で変えられる（検出器のみ）
+- [x] 入力は決定的な疑似乱数で、実画像を必要としない
+- [x] `cargo test`、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` が通る
 
 ## テスト戦略（t_wadaスタイル）
 
