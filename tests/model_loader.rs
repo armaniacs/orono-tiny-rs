@@ -235,6 +235,9 @@ fn bdd_fifo_model_path_rejected_without_blocking() {
     );
 }
 
+// Without the tract feature `from_dir` fails with UnsupportedRuntime for the
+// default runtime, so a successful load cannot be checked.
+#[cfg(feature = "tract")]
 #[test]
 #[ignore = "requires local Orono Tiny official 4 files via ORONO_MODELS_DIR"]
 fn real_official_bundle_passes_sha256_and_vocab_validation() {
@@ -247,12 +250,9 @@ fn real_official_bundle_passes_sha256_and_vocab_validation() {
         dir.display()
     );
 
-    // With official 4 files, SHA-256 and vocab validation succeed and reach BackendInit (PBI-006).
-    let err = OronoOcr::from_dir(&dir, OronoConfig::default()).unwrap_err();
-    assert!(
-        matches!(err, OronoError::BackendInit(_)),
-        "expected official bundle to pass SHA-256 + vocab and reach BackendInit, got {err:?}"
-    );
+    if let Err(err) = OronoOcr::from_dir(&dir, OronoConfig::default()) {
+        panic!("expected official bundle to pass SHA-256 + vocab and load, got {err:?}");
+    }
 }
 
 #[test]
