@@ -13,6 +13,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
+use std::sync::OnceLock;
 
 use tract_onnx::prelude::*;
 
@@ -117,7 +118,11 @@ type SharedPlan = Arc<TypedRunnableModel>;
 pub(crate) struct TractBackend {
     detector: SharedPlan,
     recognizer_base: [TypedModel; 2],
-    recognizer_fallback: [SharedPlan; 2],
+    /// Native-symbolic plans for shapes whose concretized plan cannot be built
+    /// or run. Built on first use: official models have never needed one
+    /// (PBI-61 probed 1000 shapes without a failure), and optimizing one costs
+    /// hundreds of milliseconds per orientation at load time.
+    recognizer_fallback: [OnceLock<Result<SharedPlan, String>>; 2],
     plans: BoundedCache<PlanKey, SharedPlan>,
     /// Test seam: lets real-model tests vary the worker count, which otherwise
     /// follows the host CPU count and cannot be pinned.
@@ -141,13 +146,12 @@ impl TractBackend {
     /// Parses and optimizes all three models from an already verified bundle.
     pub(crate) fn from_bundle(bundle: &ModelBundle) -> Result<Self, OronoError> {
         let detector = load_detector(&bundle.detector_onnx)?;
-        let (base_v, fallback_v) = load_recognizer(&bundle.recognizer_vertical_onnx, "kibinago_v")?;
-        let (base_h, fallback_h) =
-            load_recognizer(&bundle.recognizer_horizontal_onnx, "kibinago_h")?;
+        let base_v = load_recognizer(&bundle.recognizer_vertical_onnx, "kibinago_v")?;
+        let base_h = load_recognizer(&bundle.recognizer_horizontal_onnx, "kibinago_h")?;
         Ok(Self {
             detector,
             recognizer_base: [base_v, base_h],
-            recognizer_fallback: [fallback_v, fallback_h],
+            recognizer_fallback: [OnceLock::new(), OnceLock::new()],
             plans: BoundedCache::new(MAX_PLAN_CACHE_ENTRIES),
             recognizer_workers: None,
             #[cfg(test)]
@@ -256,8 +260,19 @@ impl InferenceBackend for TractBackend {
         } else {
             None
         };
-        let fallback = self.recognizer_fallback[orientation_index(vertical)].clone();
-        run_recognizer_with_plans(plan, fallback, orientation, batch, frames, x)
+        let index = orientation_index(vertical);
+        let (base, cell) = (
+            &self.recognizer_base[index],
+            &self.recognizer_fallback[index],
+        );
+        run_recognizer_with_plans(
+            plan,
+            || fallback_plan(base, cell),
+            orientation,
+            batch,
+            frames,
+            x,
+        )
     }
 
     fn recognizer_parallelism(&self) -> usize {
@@ -268,34 +283,28 @@ impl InferenceBackend for TractBackend {
         &mut self,
         batches: Vec<RecognizerBatch>,
     ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
-        let prepared: Vec<(Option<SharedPlan>, SharedPlan)> = batches
+        let prepared: Vec<Option<SharedPlan>> = batches
             .iter()
             .map(|request| {
                 let vertical = request.orientation == Orientation::Vertical;
-                let plan = if validate_recognizer_input(
-                    request.batch,
-                    request.frames,
-                    request.input.len(),
-                )
-                .is_ok()
+                if validate_recognizer_input(request.batch, request.frames, request.input.len())
+                    .is_ok()
                 {
                     self.cached_recognizer_plan(vertical, request.batch, request.frames)
                 } else {
                     None
-                };
-                (
-                    plan,
-                    self.recognizer_fallback[orientation_index(vertical)].clone(),
-                )
+                }
             })
             .collect();
         let jobs: Vec<_> = batches.into_iter().zip(prepared).collect();
         let workers = self.recognizer_parallelism();
+        let (bases, cells) = (&self.recognizer_base, &self.recognizer_fallback);
 
-        map_ordered(&jobs, workers, |(request, (plan, fallback))| {
+        map_ordered(&jobs, workers, |(request, plan)| {
+            let index = orientation_index(request.orientation == Orientation::Vertical);
             run_recognizer_with_plans(
                 plan.clone(),
-                fallback.clone(),
+                || fallback_plan(&bases[index], &cells[index]),
                 request.orientation,
                 request.batch,
                 request.frames,
@@ -323,9 +332,30 @@ fn plain_view_slice<'a, T>(
     })
 }
 
+/// Returns the lazily built native-symbolic plan for one orientation.
+///
+/// Concurrent first callers block on the same `OnceLock`, so the plan is
+/// optimized once. A build failure is kept and reported on every later call
+/// rather than retried, matching the previous load-time behavior where it
+/// failed once.
+fn fallback_plan(
+    base: &TypedModel,
+    cell: &OnceLock<Result<SharedPlan, String>>,
+) -> Result<SharedPlan, OronoError> {
+    cell.get_or_init(|| {
+        base.clone()
+            .into_optimized()
+            .map_err(|err| format!("failed to optimize fallback plan: {err:?}"))?
+            .into_runnable()
+            .map_err(|err| format!("failed to build fallback plan: {err:?}"))
+    })
+    .clone()
+    .map_err(OronoError::Inference)
+}
+
 fn run_recognizer_with_plans(
     plan: Option<SharedPlan>,
-    fallback: SharedPlan,
+    fallback: impl FnOnce() -> Result<SharedPlan, OronoError>,
     orientation: Orientation,
     batch: usize,
     frames: usize,
@@ -353,7 +383,7 @@ fn run_recognizer_with_plans(
         }
     }
     let tensor = build_tensor()?;
-    let outputs = fallback
+    let outputs = fallback()?
         .run(tvec!(tensor.into()))
         .map_err(|err| OronoError::Inference(format!("kibinago inference failed: {err:?}")))?;
     decode_logits(&outputs, batch, length)
@@ -515,31 +545,22 @@ fn rewrite_pairwise_max_reduces(model: &mut TypedModel) -> TractResult<usize> {
     Ok(rewritten)
 }
 
-/// Loads one Kibinago recognizer, returning the decluttered base model plus a
-/// native-symbolic fallback plan for uncached shapes.
-fn load_recognizer(bytes: &[u8], tag: &str) -> Result<(TypedModel, SharedPlan), OronoError> {
+/// Loads one Kibinago recognizer as a decluttered, still-symbolic model.
+///
+/// Fixed-shape plans are concretized from it on demand, and the symbolic
+/// fallback plan is optimized from a clone of it on first use
+/// (`fallback_plan`), so the ONNX bytes are parsed exactly once.
+fn load_recognizer(bytes: &[u8], tag: &str) -> Result<TypedModel, OronoError> {
     let fail = |what: &str, err: String| OronoError::BackendInit(format!("{tag}: {what}: {err}"));
-    let parse = || {
-        let mut model = tract_onnx::onnx()
-            .model_for_read(&mut &bytes[..])
-            .map_err(|err| fail("failed to parse model", format!("{err:?}")))?;
-        select_output_by_label(&mut model, tag, RECOGNIZER_OUTPUT)?;
-        Ok::<_, OronoError>(model)
-    };
-    let model = parse()?;
-    let base = model
+    let mut model = tract_onnx::onnx()
+        .model_for_read(&mut &bytes[..])
+        .map_err(|err| fail("failed to parse model", format!("{err:?}")))?;
+    select_output_by_label(&mut model, tag, RECOGNIZER_OUTPUT)?;
+    model
         .into_typed()
         .map_err(|err| fail("failed to type model", format!("{err:?}")))?
         .into_decluttered()
-        .map_err(|err| fail("failed to declutter model", format!("{err:?}")))?;
-    // The fallback plan is built from a fresh parse so the decluttered base
-    // stays untouched for `set_symbols` concretization.
-    let fallback = parse()?
-        .into_optimized()
-        .map_err(|err| fail("failed to optimize fallback plan", format!("{err:?}")))?
-        .into_runnable()
-        .map_err(|err| fail("failed to build fallback plan", format!("{err:?}")))?;
-    Ok((base, fallback))
+        .map_err(|err| fail("failed to declutter model", format!("{err:?}")))
 }
 
 /// Builds a concretized plan for one `(batch, frames)` bucket.
@@ -1333,6 +1354,108 @@ mod tests {
             &koume_logits(&shipped, &x, &valid),
             &expected,
         );
+    }
+
+    #[test]
+    fn fallback_plan_is_built_once_and_shared() {
+        let mut model = TypedModel::default();
+        let source = model.add_source("x", f32::fact([2])).unwrap();
+        model.select_output_outlets(&[source]).unwrap();
+        let cell = OnceLock::new();
+        assert!(cell.get().is_none());
+
+        let first = fallback_plan(&model, &cell).unwrap();
+        let second = fallback_plan(&model, &cell).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn fallback_is_only_invoked_without_a_working_plan() {
+        let mut model = TypedModel::default();
+        let source = model.add_source("x", f32::fact([1])).unwrap();
+        model.select_output_outlets(&[source]).unwrap();
+        let unused_plan = model.into_runnable().unwrap();
+        let x = vec![0.0f32; KIBINAGO_FRAME_WIDTH * KIBINAGO_SHORT_SIDE];
+
+        // An identity plan returns the input, which fails the logits-shape
+        // check, so the fallback must be consulted exactly once.
+        let mut calls = 0;
+        let result = run_recognizer_with_plans(
+            Some(unused_plan),
+            || {
+                calls += 1;
+                Err(OronoError::Inference("fallback unavailable".to_string()))
+            },
+            Orientation::Horizontal,
+            1,
+            1,
+            &x,
+        );
+        assert!(
+            matches!(result, Err(OronoError::Inference(message)) if message == "fallback unavailable")
+        );
+        assert_eq!(calls, 1);
+    }
+
+    /// Loading must not build the symbolic fallback plans, and the lazily
+    /// built fallback must decode like the concretized plan for the same shape.
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn real_fallback_is_lazy_and_matches_concretized_plan() {
+        let (backend, _) = real_backend().expect("set ORONO_MODELS_DIR");
+        assert!(backend
+            .recognizer_fallback
+            .iter()
+            .all(|cell| cell.get().is_none()));
+
+        for (orientation, vertical) in [
+            (Orientation::Vertical, true),
+            (Orientation::Horizontal, false),
+        ] {
+            let index = orientation_index(vertical);
+            let (batch, frames) = (2, 8);
+            let len = batch * frames * KIBINAGO_FRAME_WIDTH * KIBINAGO_SHORT_SIDE;
+            let x: Vec<f32> = (0..len)
+                .map(|i| ((i * 7919) % 255) as f32 / 255.0)
+                .collect();
+            let fixed = concretize(&backend.recognizer_base[index], batch, frames).unwrap();
+            let expected = run_recognizer_with_plans(
+                Some(fixed),
+                || unreachable!(),
+                orientation,
+                batch,
+                frames,
+                &x,
+            )
+            .unwrap();
+            let lazy = run_recognizer_with_plans(
+                None,
+                || {
+                    fallback_plan(
+                        &backend.recognizer_base[index],
+                        &backend.recognizer_fallback[index],
+                    )
+                },
+                orientation,
+                batch,
+                frames,
+                &x,
+            )
+            .unwrap();
+            assert!(backend.recognizer_fallback[index].get().is_some());
+            assert_eq!(lazy.0, expected.0);
+            let max_diff = lazy
+                .1
+                .iter()
+                .zip(&expected.1)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            eprintln!("{orientation:?}: fallback vs concretized max |diff| = {max_diff:e}");
+            assert!(
+                max_diff <= 1e-4,
+                "{orientation:?}: max |diff| = {max_diff:e}"
+            );
+        }
     }
 
     fn real_backend() -> Option<(TractBackend, crate::vocab::Vocab)> {
