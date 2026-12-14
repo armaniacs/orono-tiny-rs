@@ -8,7 +8,6 @@
 
 | 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
 |---|---|---|---|---|---|---|---|
-| 67 | [2026-12-15-67-feat-parallel-plan-build-and-detect-postprocess.md](2026-12-15-67-feat-parallel-plan-build-and-detect-postprocess.md) | plan 構築の並列化と検出後処理のスレッド生成削減 | feat | 63, 65 | Medium | 3 | 未着手 |
 | 68 | [2026-12-15-68-backlog-accuracy-spike.md](2026-12-15-68-backlog-accuracy-spike.md) | 精度改善の調査（ルビ付き縦書き中心） | backlog | 63 | Medium | 3 | 未着手 |
 | 53 | [2026-12-13-53-backlog-relative-redirect-resolution.md](2026-12-13-53-backlog-relative-redirect-resolution.md) | redirect の相対 Location 解決 | backlog | 52 | Low | 3 | 未着手 |
 | 61 | [2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md](2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md) | plan concretize 失敗の再試行コスト抑制 | backlog | 45 | Low | 2 | 調査済み・前提不成立のため未実装（再開条件あり） |
@@ -101,6 +100,7 @@
 | 64 | [2026-12-15-64-feat-detector-inference-tuning.md](archive/2026-12-15-64-feat-detector-inference-tuning.md) | tract 検出器の推論高速化（専用スレッドプールと ReduceMax 書き換え） | feat | 63 | High | 3 | #80 | ARCHIVED |
 | 65 | [2026-12-15-65-feat-lazy-recognizer-fallback-plan.md](archive/2026-12-15-65-feat-lazy-recognizer-fallback-plan.md) | 認識器の単一パースと fallback plan の遅延構築 | feat | 63 | High | 3 | #81 | ARCHIVED |
 | 66 | [2026-12-15-66-feat-recognizer-plan-cache-option.md](archive/2026-12-15-66-feat-recognizer-plan-cache-option.md) | ピークメモリの主因（認識器 plan cache）の特定と、メモリ優先の設定 `plan_cache_capacity` の追加 | feat | 63, 65 | Medium | 5 | #82 | ARCHIVED |
+| 67 | [2026-12-15-67-feat-parallel-plan-build-and-detect-postprocess.md](archive/2026-12-15-67-feat-parallel-plan-build-and-detect-postprocess.md) | 未構築の固定形状 plan の並列構築（検出後処理の直列化は効果が計れず見送り） | feat | 63, 65 | Medium | 3 | #83 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 
