@@ -28,6 +28,8 @@ use crate::loader::ModelBundle;
 use crate::parallel::{default_worker_count, map_ordered};
 use crate::types::Orientation;
 
+mod rewrite;
+
 /// Koume detector output kept for the OCR pipeline.
 const DETECTOR_OUTPUT: &str = "text_logits";
 /// Canonical Koume outputs; all four must exist so swapped model bytes fail fast.
@@ -555,6 +557,7 @@ fn load_detector_with(
     let optimize = || -> TractResult<TypedModel> {
         let mut typed = model.into_typed()?.into_decluttered()?;
         if rewrite_reduces {
+            rewrite::split_dyrelu_matmuls(&mut typed)?;
             rewrite_pairwise_max_reduces(&mut typed)?;
         }
         typed.into_optimized()
@@ -1442,6 +1445,27 @@ mod tests {
             &koume_logits(&shipped, &x, &valid),
             &expected,
         );
+    }
+
+    /// Koume has three blocks with two DyReLU activations each; a tract upgrade
+    /// that changes the declutter shape must fail here rather than silently
+    /// lose the speedup.
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn real_detector_has_six_splittable_dyrelu_activations() {
+        let bundle = ModelBundle::from_dir(&models_dir(), true).expect("set ORONO_MODELS_DIR");
+        let mut model = tract_onnx::onnx()
+            .model_for_read(&mut &bundle.detector_onnx[..])
+            .unwrap();
+        let size = KOUME_INPUT_SIZE;
+        model
+            .set_input_fact(0, f32::fact([1, 3, size, size]).into())
+            .unwrap();
+        model
+            .set_input_fact(1, bool::fact([1, size, size]).into())
+            .unwrap();
+        let mut typed = model.into_typed().unwrap().into_decluttered().unwrap();
+        assert_eq!(rewrite::split_dyrelu_matmuls(&mut typed).unwrap(), 6);
     }
 
     #[test]
