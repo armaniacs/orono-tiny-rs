@@ -4,10 +4,19 @@
 
 ## アクティブバックログ
 
-完了済みの PBI は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。2026-12-15 のチューニングラウンド（公開 API と純 Rust を維持したまま速度・メモリ・ロード時間・精度を改善）は PBI-63〜68 で（PBI-69 はその調査から生まれた後続バックログ）、計測記録は [docs/eval/2026-12-15-tuning-round.md](../docs/eval/2026-12-15-tuning-round.md) にあります。
+完了済みの PBI は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。2026-12-15 のチューニングラウンド（公開 API と純 Rust を維持したまま速度・メモリ・ロード時間・精度を改善）は PBI-63〜68 で（PBI-69 はその調査から生まれた後続バックログ）、計測記録は [docs/eval/2026-12-15-tuning-round.md](../docs/eval/2026-12-15-tuning-round.md) にあります。同日の第 2 チューニングラウンド（0.2.1 からさらに高速化する仮説の検証）から生まれた PBI は PBI-71〜79 で、仮説検証の記録は [docs/eval/2026-12-15-perf-round2-spike.md](../docs/eval/2026-12-15-perf-round2-spike.md) にあります。表の順序は推奨する着手順です。
 
 | 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
 |---|---|---|---|---|---|---|---|
+| 71 | [2026-12-15-71-feat-op-profiler-harness.md](2026-12-15-71-feat-op-profiler-harness.md) | tract の演算別プロファイラを ignored テストとして残す | feat | なし | High (基盤) | 2 | 未着手 |
+| 72 | [2026-12-15-72-feat-detector-dyrelu-matmul-split.md](2026-12-15-72-feat-detector-dyrelu-matmul-split.md) | 検出器の DyReLU 型活性化の行列積分割（検出 -27%、ビット一致） | feat | 71 | High | 3 | 未着手 |
+| 73 | [2026-12-15-73-feat-symbolic-recognizer-relu-unary.md](2026-12-15-73-feat-symbolic-recognizer-relu-unary.md) | 認識器の Relu を単項演算化しシンボリック plan を高速化（認識 -21%、ビット一致） | feat | 71 | High | 3 | 未着手 |
+| 74 | [2026-12-15-74-feat-parallel-model-load.md](2026-12-15-74-feat-parallel-model-load.md) | 3 モデルの並列ロードとシンボリック plan の事前構築（ロード -28%） | feat | なし | Medium | 2 | 未着手 |
+| 77 | [2026-12-15-77-docs-build-profile-guidance.md](2026-12-15-77-docs-build-profile-guidance.md) | README に推奨ビルド設定（LTO、dev での依存最適化）を書く | docs | なし | Medium | 1 | 未着手 |
+| 75 | [2026-12-15-75-feat-detector-threads-config.md](2026-12-15-75-feat-detector-threads-config.md) | 検出器のスレッド数を設定できるようにする（追加 API） | feat | なし | Medium | 2 | 未着手 |
+| 76 | [2026-12-15-76-feat-pipelined-multi-page-api.md](2026-12-15-76-feat-pipelined-multi-page-api.md) | 複数ページを検出と認識で重ねて処理する API（追加 API、+12〜28%） | feat | 72, 73, 74 | Medium | 5 | 未着手 |
+| 78 | [2026-12-15-78-backlog-optional-exact-frame-width.md](2026-12-15-78-backlog-optional-exact-frame-width.md) | 認識器のパディング幅を任意で狭くする設定（精度評価が先） | backlog | なし | Low | 3 | 検証済み・テキストが変わるため未実装（再開条件あり） |
+| 79 | [2026-12-15-79-backlog-remaining-op-hotspots.md](2026-12-15-79-backlog-remaining-op-hotspots.md) | 第 2 ラウンドで残った演算のホットスポットの調査 | backlog | 71, 72, 73 | Low | 2 | 未着手（再開条件あり） |
 | 69 | [2026-12-15-69-backlog-optional-ruby-filter.md](2026-12-15-69-backlog-optional-ruby-filter.md) | ルビ行を任意で除外する後処理（既定は無効） | backlog | 68 | Low | 5 | 未着手 |
 | 53 | [2026-12-13-53-backlog-relative-redirect-resolution.md](2026-12-13-53-backlog-relative-redirect-resolution.md) | redirect の相対 Location 解決 | backlog | 52 | Low | 3 | 未着手 |
 | 61 | [2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md](2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md) | plan concretize 失敗の再試行コスト抑制 | backlog | 45 | Low | 2 | 調査済み・前提不成立のため未実装（再開条件あり） |
