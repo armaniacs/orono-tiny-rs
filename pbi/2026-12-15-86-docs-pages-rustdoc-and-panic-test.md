@@ -22,11 +22,11 @@ Scenario: ページ処理中の panic がエラーになる
 ```
 
 ## 受け入れ基準
-- [ ] `recognize_pages_with` の rustdoc に、`sink` が呼び出しスレッドで完了順に呼ばれることを追記する
-- [ ] `recognize_pages` / `PagesOptions::concurrency` の rustdoc に、事前に全画像を保持したコレクション（例: `Vec<DynamicImage>`）を渡した場合は concurrency がその保持量を減らさず、上限はこの呼び出しが同時に抱えるページ画像に適用されることを追記する
-- [ ] README の該当箇所も必要に応じて同期する
-- [ ] `src/pages.rs` の worker 側 `catch_unwind` を直接通す単体テストを追加する（例: `Borrow<DynamicImage>` が panic するページ型を含む入力で、そのページが `OronoError::Inference` になり他ページは成功する）
-- [ ] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る
+- [x] `recognize_pages_with` の rustdoc に、`sink` が呼び出しスレッドで完了順に呼ばれることを追記する
+- [x] `recognize_pages` / `PagesOptions::concurrency` の rustdoc に、事前に全画像を保持したコレクション（例: `Vec<DynamicImage>`）を渡した場合は concurrency がその保持量を減らさず、上限はこの呼び出しが同時に抱えるページ画像に適用されることを追記する
+- [x] README の該当箇所も必要に応じて同期する
+- [x] `src/pages.rs` の worker 側 `catch_unwind` を直接通す単体テストを追加する（例: `Borrow<DynamicImage>` が panic するページ型を含む入力で、そのページが `OronoError::Inference` になり他ページは成功する）
+- [x] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -69,6 +69,6 @@ sed -n '130,145p' src/pages.rs
 - panic したページの index がどの結果に入るかをテストで固定する。
 
 ## Definition of Done
-- [ ] panic 経路のテストと既存テストが通り、必須チェックが通る
-- [ ] rustdoc と README の記述が実装と一致している
+- [x] panic 経路のテストと既存テストが通り、必須チェックが通る
+- [x] rustdoc と README の記述が実装と一致している
 - [ ] CI が通り main にマージされる

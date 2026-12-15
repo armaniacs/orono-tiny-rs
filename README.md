@@ -72,7 +72,7 @@ let results: Vec<_> = std::thread::scope(|scope| {
 });
 ```
 
-- 複数ページを同時に処理するための便利 API（`recognize_pages` / `recognize_pages_with`）もあります。`std::thread::scope` で実装しているので `'static` な入力を要求せず、結果は入力順に返ります。既定の同時数は 2 です（`PagesOptions::default().with_concurrency(n)` で変更、`0` は `1` 扱いで、ホストの利用可能並列度を上限として clamp されます）。1 ページの失敗（サイズ超過やバックエンドの panic）はそのページの `Err` になり、他のページは続行します。`recognize_pages_with` のコールバックが `ControlFlow::Break` を返すと新しいページの着手を止め、処理中のページの完了を待って戻ります。
+- 複数ページを同時に処理するための便利 API（`recognize_pages` / `recognize_pages_with`）もあります。`std::thread::scope` で実装しているので `'static` な入力を要求せず、結果は入力順に返ります。既定の同時数は 2 です（`PagesOptions::default().with_concurrency(n)` で変更、`0` は `1` 扱いで、ホストの利用可能並列度を上限として clamp されます）。`Vec<DynamicImage>` のように事前に全画像を読み込んだコレクションを渡した場合、その画像は concurrency に関係なく既にメモリ上にあります。1 ページの失敗（サイズ超過やバックエンドの panic）はそのページの `Err` になり、他のページは続行します。`recognize_pages_with` のコールバックは呼び出しスレッドで完了順に呼ばれ、`ControlFlow::Break` を返すと新しいページの着手を止め、処理中のページの完了を待って戻ります。
 
 ```rust
 use orono_tiny::{OronoConfig, OronoOcr, PagesOptions};

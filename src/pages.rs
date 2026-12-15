@@ -103,6 +103,10 @@ pub struct PagesOptions {
     /// workers, so keep this close to the host's core count divided by the
     /// recognizer worker count. Builds with the `ort` feature process pages one
     /// at a time regardless of this value.
+    ///
+    /// The limit applies to page images held in flight by the call itself. An
+    /// eagerly materialized collection (for example `Vec<DynamicImage>`) already
+    /// holds all of its images in memory regardless of this value.
     pub concurrency: usize,
 }
 
@@ -138,6 +142,11 @@ impl OronoOcr {
     /// one page (including `InputTooLarge` or a backend panic) is returned in
     /// that page's slot and does not stop the other pages. An empty input
     /// returns an empty vector.
+    ///
+    /// The concurrency bound applies to page images held in flight by this
+    /// call. An eagerly materialized collection (for example
+    /// `Vec<DynamicImage>`) already holds all of its images in memory
+    /// regardless of [`PagesOptions::concurrency`].
     pub fn recognize_pages<P, I>(
         &self,
         pages: I,
@@ -159,10 +168,11 @@ impl OronoOcr {
 
     /// Recognizes pages concurrently and passes each finished page to `sink`.
     ///
-    /// `sink` receives `(index, result)` where `index` is the page's position
-    /// in the input iterator. Returning [`ControlFlow::Break`] stops new pages
-    /// from starting; pages already in flight finish before this call returns
-    /// and their results are not passed to the sink. At most
+    /// `sink` runs on the calling thread in completion order and receives
+    /// `(index, result)` where `index` is the page's position in the input
+    /// iterator. Returning [`ControlFlow::Break`] stops new pages from
+    /// starting; pages already in flight finish before this call returns and
+    /// their results are not passed to the sink. At most
     /// [`PagesOptions::concurrency`] page images are held at once, and the
     /// call does not require `'static` inputs.
     ///
@@ -322,6 +332,53 @@ mod tests {
         let results = engine.recognize_pages(pages, &options);
         assert_eq!(results.len(), 4);
         assert!(results.iter().all(Result::is_ok));
+    }
+
+    struct PanickingBorrowPage {
+        panic: bool,
+        image: DynamicImage,
+    }
+
+    impl Borrow<DynamicImage> for PanickingBorrowPage {
+        fn borrow(&self) -> &DynamicImage {
+            assert!(!self.panic, "simulated borrow panic");
+            &self.image
+        }
+    }
+
+    #[test]
+    fn panicking_borrow_becomes_page_error_without_stopping_others() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = engine(&calls);
+        let pages = vec![
+            PanickingBorrowPage {
+                panic: false,
+                image: page(),
+            },
+            PanickingBorrowPage {
+                panic: true,
+                image: page(),
+            },
+            PanickingBorrowPage {
+                panic: false,
+                image: page(),
+            },
+        ];
+        let results = engine.recognize_pages(pages, &PagesOptions::default().with_concurrency(2));
+        assert_eq!(results.len(), 3);
+        assert!(results[0].is_ok(), "page 0 must succeed");
+        match &results[1] {
+            Err(OronoError::Inference(message)) => {
+                assert!(message.contains("simulated borrow panic"), "{message}");
+                assert!(
+                    message.contains(crate::parallel::WORKER_PANIC_PREFIX),
+                    "{message}"
+                );
+            }
+            other => panic!("expected a worker panic error, got {other:?}"),
+        }
+        assert!(results[2].is_ok(), "page 2 must succeed");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
