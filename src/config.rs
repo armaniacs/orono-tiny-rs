@@ -26,8 +26,9 @@ pub struct OronoConfig {
     pub det_min_area: usize,
     /// Maximum number of line crops sharing one padded bucket shape per recognizer batch (`>= 1`).
     ///
-    /// Lines are grouped by `(orientation, 8-frame bucket)`, so their original
-    /// lengths may differ as long as they share the padded shape. Larger batches
+    /// Lines are grouped by `(orientation, frame bucket)` (8-frame buckets by
+    /// default; see [`OronoConfig::exact_frame_width`] for exact widths), so
+    /// their original lengths may differ as long as they share the padded shape. Larger batches
     /// reduce the number of inference calls but raise peak memory. The recognizer
     /// retains every batch's logits (`batch * steps * 8708 * 4` bytes) until the
     /// whole page is decoded, and up to the internal worker count (currently at
@@ -115,6 +116,33 @@ pub struct OronoConfig {
     /// than ruby is) may lose lines. The option applies to the detected line
     /// list and to `recognize_detected` input; `recognize_pages` inherits it.
     pub exclude_ruby_lines: bool,
+    /// Whether to run the recognizer at each line's exact frame width instead
+    /// of the default 8-frame bucket.
+    ///
+    /// The default is `false`, which keeps the 8-frame padding bucket and the
+    /// existing output. `true` removes the padding beyond each rectified line's
+    /// own 16-pixel-aligned frame count, trading batching for less computation
+    /// and memory. On an Apple M1, the synthetic evaluation set improved
+    /// recognition median by about 18%, page median by about 3%, and peak RSS
+    /// by about 3%; on 127-line pages, recognition improved by about 42%,
+    /// page median by about 32%, and peak RSS by about 27%. Measurements are
+    /// recorded in
+    /// [the evaluation report](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-15-pbi78-exact-frame-width.md).
+    ///
+    /// Output may differ from the default: exact width changes the model's
+    /// effective boundary context, so short lines can lose trailing
+    /// characters (for example `(5` instead of `(5)`). On the four local
+    /// datasets, the reliable ground-truth sets (synthetic and long_lines)
+    /// produced identical text and CER with this option, while the drill set
+    /// (whose ground truth is provisional) changed on 10 of 16 pages. Real
+    /// pages with confirmed transcripts were not available, so accuracy is
+    /// not guaranteed.
+    ///
+    /// Combining `true` with `plan_cache_capacity = Some(n)` for `n > 0` is
+    /// rejected by [`OronoConfig::validate`]: exact widths multiply the fixed
+    /// shape keys and would build roughly 20 MiB plans per line shape. The
+    /// default cache capacity (`None`/`Some(0)`) is compatible.
+    pub exact_frame_width: bool,
 }
 
 impl Default for OronoConfig {
@@ -129,6 +157,7 @@ impl Default for OronoConfig {
             plan_cache_capacity: None,
             detector_threads: None,
             exclude_ruby_lines: false,
+            exact_frame_width: false,
         }
     }
 }
@@ -199,6 +228,13 @@ impl OronoConfig {
         self
     }
 
+    /// Enables or disables exact per-line recognizer frame widths (default `false`).
+    #[must_use]
+    pub fn with_exact_frame_width(mut self, exact: bool) -> Self {
+        self.exact_frame_width = exact;
+        self
+    }
+
     /// Validates all configuration parameters.
     ///
     /// Returns [`OronoError::InvalidConfig`] if any parameter is out of its valid range.
@@ -248,6 +284,14 @@ impl OronoConfig {
                     .to_string(),
             ));
         }
+        if self.exact_frame_width
+            && matches!(self.plan_cache_capacity, Some(capacity) if capacity > 0)
+        {
+            return Err(OronoError::InvalidConfig(
+                "exact_frame_width cannot be combined with a non-zero plan_cache_capacity; exact widths multiply fixed-shape plans"
+                    .to_string(),
+            ));
+        }
         Ok(())
     }
 }
@@ -272,6 +316,38 @@ mod tests {
         assert!(!cfg.verify_sha256);
         assert_eq!(cfg.intra_threads, Some(2));
         assert!(cfg.validate().is_ok());
+        assert!(!cfg.exclude_ruby_lines);
+        assert!(!cfg.exact_frame_width);
+    }
+
+    #[test]
+    fn exact_frame_width_defaults_to_false_and_rejects_plan_cache() {
+        let cfg = OronoConfig::default();
+        assert!(!cfg.exact_frame_width);
+        assert!(cfg.validate().is_ok());
+        assert!(OronoConfig::default()
+            .with_exact_frame_width(true)
+            .validate()
+            .is_ok());
+        assert!(OronoConfig::default()
+            .with_exact_frame_width(true)
+            .with_plan_cache_capacity(Some(0))
+            .validate()
+            .is_ok());
+        let err = OronoConfig::default()
+            .with_exact_frame_width(true)
+            .with_plan_cache_capacity(Some(4))
+            .validate()
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            OronoError::InvalidConfig(ref message)
+                if message.contains("exact_frame_width") && message.contains("plan_cache_capacity")
+        ));
+        assert!(OronoConfig::default()
+            .with_plan_cache_capacity(Some(4))
+            .validate()
+            .is_ok());
     }
 
     #[test]
@@ -377,6 +453,7 @@ mod tests {
         assert_eq!(cfg.intra_threads, None);
         assert_eq!(cfg.detector_threads, None);
         assert!(!cfg.exclude_ruby_lines);
+        assert!(!cfg.exact_frame_width);
         assert!(cfg.validate().is_ok());
     }
 

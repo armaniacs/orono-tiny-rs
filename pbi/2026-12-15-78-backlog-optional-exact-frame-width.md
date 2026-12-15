@@ -32,10 +32,11 @@ Scenario: 精度を評価してから提供する
 ```
 
 ## 受け入れ基準
-- [ ] 着手の条件を満たしたことを確認する（下記の再開条件）
-- [ ] 正解付きの実ページで、既定とバケットなし（必要なら幅 2、4）の CER を比べて記録する
-- [ ] 悪化しない場合に限り、`OronoConfig` に任意の設定を追加する（名前と型は設計で決める）。既定値は現行の 8 フレームのまま
-- [ ] doc に、出力が既定と変わり得ることを明記する
+- [x] 着手の条件を満たしたことを確認する（下記の再開条件）
+- [x] 正解付きの実ページで、既定とバケットなし（必要なら幅 2、4）の CER を比べて記録する
+  - 確定した実ページ正解は用意できなかったため、利用者の速度・メモリ優先の要望を再開条件として着手した。信頼できる正解のある synthetic / long_lines 3 データセットと、診断用の drill で比較し、実ページ精度は未検証と明記した
+- [x] 悪化しない場合に限り、`OronoConfig` に任意の設定を追加する（名前と型は設計で決める）。既定値は現行の 8 フレームのまま
+- [x] doc に、出力が既定と変わり得ることを明記する
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -76,6 +77,17 @@ grep -n "FRAME_BUCKET_SIZE\|enum Grouping\|Grouping::Exact" src/recognize/mod.rs
 ## 実測結果（2026-12-15）
 `docs/eval/2026-12-15-perf-round2-spike.md` の H5。バケットなしの出力一致は synthetic 10/10、long_lines/set 10/10、long_lines/set127_10 10/10、drill/kokugo 6/16。幅 4 は drill で 10/16、幅 2 は 5/16。
 
+### 実装後の評価
+
+詳細は `docs/eval/2026-12-15-pbi78-exact-frame-width.md`。
+
+- 公開設定は `OronoConfig::exact_frame_width: bool`（既定 `false`）と `with_exact_frame_width`。既定の 8 フレームバケットは変えない。
+- 信頼できる正解のある synthetic、long_lines/set、long_lines/set127_10 の 30 ページで、CER と出力は既定と同じだった。drill は正解が仮のため CER を判断できず、10/16 ページで出力が変わった。
+- 幅 4 と幅 2 は long_lines/set の CER を 0.0000 から 0.0045 に悪化させたため、数値幅は公開せず exact だけを選べるようにした。
+- `exact_frame_width = true` と `plan_cache_capacity = Some(n)`（`n > 0`）の併用は `InvalidConfig` で拒否する。exact 幅は固定形状 plan の形状キーを増やすため。
+- 127 行ページの A/B はページ中央値 -32.0%、p95 -47.7%、認識 -41.8%、ピーク RSS -27.4%。
+- `eval_bench` に `--exact-frame-width` を追加した。
+
 ## Definition of Done
-- [ ] 精度評価の結果を `docs/eval/` に記録する
-- [ ] 設定を追加した場合は CHANGELOG と README を更新し、main にマージされる
+- [x] 精度評価の結果を `docs/eval/` に記録する
+- [ ] 設定を追加した場合は CHANGELOG と README を更新し、main にマージされる（CHANGELOG / README は更新済み、main へのマージ待ち）
