@@ -73,4 +73,4 @@ grep -n "concurrency\|for (worker" src/pages.rs
 ## Definition of Done
 - [x] 境界値テストと既存テストが通り、必須チェックが通る
 - [x] `PagesOptions` の rustdoc と README に上限の説明がある
-- [ ] CI が通り main にマージされる
+- [x] CI が通り main にマージされる

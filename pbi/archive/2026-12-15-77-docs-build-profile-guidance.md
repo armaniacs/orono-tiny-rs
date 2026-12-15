@@ -58,4 +58,4 @@ grep -n -i "opt-level\|profile\|lto" README.md Cargo.toml
 `docs/eval/2026-12-15-perf-round2-spike.md` の H8: LTO でページ中央値 451.8 → 427.9 ms（-5.3%）、ロード -6.7%、出力一致 10/10。dev ビルドの 1 ページは 9023 ms から、依存クレートを最適化すると 1137 ms になった。
 
 ## Definition of Done
-- [ ] README を更新し、main にマージされる
+- [x] README を更新し、main にマージされる

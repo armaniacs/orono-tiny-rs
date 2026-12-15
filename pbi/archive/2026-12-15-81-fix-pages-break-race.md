@@ -72,4 +72,4 @@ grep -n "go_txs.clear\|iter.next()\|stopped\|recv()" src/pages.rs
 ## Definition of Done
 - [x] 追加した自動テストと既存テストが通り、必須チェックが通る
 - [x] README の `Break` の説明と実装が一致している
-- [ ] CI が通り main にマージされる
+- [x] CI が通り main にマージされる

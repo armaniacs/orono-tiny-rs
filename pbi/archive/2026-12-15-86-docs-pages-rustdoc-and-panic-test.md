@@ -71,4 +71,4 @@ sed -n '130,145p' src/pages.rs
 ## Definition of Done
 - [x] panic 経路のテストと既存テストが通り、必須チェックが通る
 - [x] rustdoc と README の記述が実装と一致している
-- [ ] CI が通り main にマージされる
+- [x] CI が通り main にマージされる

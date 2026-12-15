@@ -49,4 +49,4 @@ Scenario: ルビのないページは影響を受けない
 - 縦横の幾何条件は `src/ruby.rs` の単体テストで固定し、横書きのルビ（本文行の上側）も同じ規則で除けることを確認した
 
 ## Definition of Done
-- [ ] 評価記録と CHANGELOG に反映し、CI が通り main にマージされる
+- [x] 評価記録と CHANGELOG に反映し、CI が通り main にマージされる

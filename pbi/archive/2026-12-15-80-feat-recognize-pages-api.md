@@ -72,4 +72,4 @@ Scenario: 同時保持ページ数の上限
 
 ## Definition of Done
 - [x] README の使い方に追記し、CHANGELOG を更新する
-- [ ] CI が通り main にマージされる
+- [x] CI が通り main にマージされる

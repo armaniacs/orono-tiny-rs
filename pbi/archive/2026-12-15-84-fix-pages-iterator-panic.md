@@ -72,4 +72,4 @@ sed -n '120,150p' src/pages.rs
 ## Definition of Done
 - [x] panic するイテレータのテストと既存テストが通り、必須チェックが通る
 - [x] rustdoc に panic 時の index と供給停止の契約が書かれている
-- [ ] CI が通り main にマージされる
+- [x] CI が通り main にマージされる

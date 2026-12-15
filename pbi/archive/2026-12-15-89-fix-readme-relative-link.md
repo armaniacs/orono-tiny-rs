@@ -67,4 +67,4 @@ git show docs/pbi-77-build-profile-guidance:README.md | grep -n "perf-round2-spi
 ## Definition of Done
 - [x] README の相対リンクが絶対 URL に修正されている
 - [x] PBI-77 の取り込み時にリンクが解決できる
-- [ ] CI が通り main にマージされる（PBI-77 と一緒でもよい）
+- [x] CI が通り main にマージされる（PBI-77 と一緒でもよい）

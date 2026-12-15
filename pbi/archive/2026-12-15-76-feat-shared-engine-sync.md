@@ -96,4 +96,4 @@ grep -n "trait InferenceBackend" -A30 src/backend/mod.rs
 
 ## Definition of Done
 - [x] README の使い方に追記し、CHANGELOG を更新する
-- [ ] CI が通り main にマージされる
+- [x] CI が通り main にマージされる

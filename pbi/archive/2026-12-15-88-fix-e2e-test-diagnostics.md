@@ -68,4 +68,4 @@ grep -n "pages\[index\].width()\|paths.len() >= 46" tests/e2e_real_models.rs
 ## Definition of Done
 - [x] 診断メッセージと前提チェックが修正され、必須チェックが通る
 - [x] 実モデル ignored テストが同じ手順で通る
-- [ ] CI が通り main にマージされる
+- [x] CI が通り main にマージされる

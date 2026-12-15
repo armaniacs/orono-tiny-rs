@@ -71,4 +71,4 @@ grep -n "run_plan_with_eval\|pub fn eval" ~/.cargo/registry/src/*/tract-core-0.2
 `docs/eval/2026-12-15-perf-round2-spike.md` の H1、H3 はこの方法で計測した。
 
 ## Definition of Done
-- [ ] CI が通り main にマージされる
+- [x] CI が通り main にマージされる

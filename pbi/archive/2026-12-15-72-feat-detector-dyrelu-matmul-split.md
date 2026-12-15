@@ -77,4 +77,4 @@ grep -n "fn load_detector_with\|fn rewrite_pairwise_max_reduces" src/backend/tra
 
 ## Definition of Done
 - [x] A/B 結果を `docs/eval/` に記録し、CHANGELOG を更新する
-- [ ] CI が通り main にマージされる
+- [x] CI が通り main にマージされる
