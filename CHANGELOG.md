@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **tract/ort 間のモデル入出力契約を 1 箇所に集約**: モデルの入出力テンソル名・検出器入力長検証・認識器 `shape4` 選択・検出器/認識器ロジットの形状検証とフラット化を `src/backend/mod.rs` の共有定数・関数にまとめました。エラー種別・文言、正常時の出力、公開 API は変更していません（PBI-91）。
 - **worker の panic→エラー変換を共通ヘルパへ集約**: 並列 worker・検出器・モデルロード・ページ処理の panic 変換と、`InferenceBackend` / `ExclusiveInferenceBackend` の既定 `run_recognizer_batches` の重複本体を共通ヘルパと共有関数にまとめました。既存のエラー種別・接頭辞・メッセージと公開 API は変更していません（PBI-96）。
 - **`recognize_pages` の並列判定を実行時バックエンド能力へ変更**: `ort` feature を有効にしたビルドでも、実行時に `RuntimeKind::Tract` を選択していれば `PagesOptions::concurrency` に従って複数ページを並列処理するようになりました。これまでは `cfg!(feature = "ort")` により tract でも常に 1 ページずつ直列処理されていました。`ort` バックエンドは従来どおり直列化されます（PBI-93）。
 - **`OronoOcr::from_pretrained` のフォールバックを再取得可能な失敗だけに限定**: キャッシュ読み込みの失敗が `MissingModelFile` / `ChecksumMismatch` / `ModelFormat` のときだけダウンロードと再ロードを試み、`Io` や `InvalidVocab` は元のエラーをそのまま返すようにしました（PBI-94）。

@@ -12,23 +12,14 @@ use ort::session::{HasSelectedOutputs, OutputSelector, RunOptions, Session};
 use ort::value::Tensor;
 
 use crate::backend::{
-    require_output_names, validate_kibinago_logits_shape, validate_koume_text_logits_shape,
-    validate_recognizer_input, ExclusiveInferenceBackend, KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE,
+    extract_detector_logits, extract_recognizer_logits, recognizer_shape4, require_output_names,
+    validate_detector_inputs, validate_recognizer_input, ExclusiveInferenceBackend,
+    DETECTOR_INPUT_VALID, DETECTOR_INPUT_X, DETECTOR_OUTPUT, DETECTOR_OUTPUTS, KOUME_INPUT_SIZE,
+    RECOGNIZER_INPUT, RECOGNIZER_OUTPUT,
 };
 use crate::error::OronoError;
 use crate::loader::ModelBundle;
 use crate::types::Orientation;
-
-/// Koume detector input tensor names.
-const DETECTOR_INPUT_X: &str = "x";
-const DETECTOR_INPUT_VALID: &str = "valid";
-/// Koume detector output kept for the OCR pipeline.
-const DETECTOR_OUTPUT: &str = "text_logits";
-/// Canonical Koume outputs; all four must exist so swapped model bytes fail fast.
-const DETECTOR_OUTPUTS: [&str; 4] = ["lem", "page_tokens", "text_logits", "image_logits"];
-/// Kibinago recognizer input/output tensor names.
-const RECOGNIZER_INPUT: &str = "x";
-const RECOGNIZER_OUTPUT: &str = "logits";
 
 /// Native ONNX Runtime inference backend selected with `RuntimeKind::Ort`.
 pub(crate) struct OrtBackend {
@@ -124,20 +115,7 @@ impl OrtBackend {
 impl ExclusiveInferenceBackend for OrtBackend {
     fn run_detector(&mut self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError> {
         let size = KOUME_INPUT_SIZE;
-        if x.len() != 3 * size * size {
-            return Err(OronoError::Inference(format!(
-                "unexpected koume input length: expected {}, got {}",
-                3 * size * size,
-                x.len()
-            )));
-        }
-        if valid.len() != size * size {
-            return Err(OronoError::Inference(format!(
-                "unexpected koume valid-mask length: expected {}, got {}",
-                size * size,
-                valid.len()
-            )));
-        }
+        validate_detector_inputs(x.len(), valid.len())?;
         let x_value = Tensor::from_array(([1usize, 3, size, size], x.to_vec()))
             .map_err(|err| OronoError::Inference(format!("invalid koume input: {err:?}")))?;
         let valid_value = Tensor::from_array(([1usize, size, size], valid.to_vec()))
@@ -153,8 +131,7 @@ impl ExclusiveInferenceBackend for OrtBackend {
             .try_extract_tensor::<f32>()
             .map_err(|err| OronoError::Inference(format!("invalid koume output: {err:?}")))?;
         let shape: Vec<usize> = shape.iter().map(|&dimension| dimension as usize).collect();
-        validate_koume_text_logits_shape(&shape)?;
-        Ok(data.to_vec())
+        extract_detector_logits(&shape, data)
     }
 
     fn run_recognizer(
@@ -166,12 +143,9 @@ impl ExclusiveInferenceBackend for OrtBackend {
     ) -> Result<(usize, Vec<f32>), OronoError> {
         let vertical = orientation == Orientation::Vertical;
         let length = validate_recognizer_input(batch, frames, x.len())?;
-        let x_value = if vertical {
-            Tensor::from_array(([batch, 1, length, KIBINAGO_SHORT_SIDE], x.to_vec()))
-        } else {
-            Tensor::from_array(([batch, 1, KIBINAGO_SHORT_SIDE, length], x.to_vec()))
-        }
-        .map_err(|err| OronoError::Inference(format!("invalid recognizer input: {err:?}")))?;
+        let shape4 = recognizer_shape4(orientation, batch, length);
+        let x_value = Tensor::from_array((shape4, x.to_vec()))
+            .map_err(|err| OronoError::Inference(format!("invalid recognizer input: {err:?}")))?;
         let session = if vertical {
             &mut self.recognizer_vertical
         } else {
@@ -184,8 +158,7 @@ impl ExclusiveInferenceBackend for OrtBackend {
             .try_extract_tensor::<f32>()
             .map_err(|err| OronoError::Inference(format!("invalid recognizer output: {err:?}")))?;
         let shape: Vec<usize> = shape.iter().map(|&dimension| dimension as usize).collect();
-        let steps = validate_kibinago_logits_shape(&shape, batch, length)?;
-        Ok((steps, data.to_vec()))
+        extract_recognizer_logits(&shape, data, batch, length)
     }
 }
 
@@ -285,7 +258,7 @@ fn session_output_names(session: &Session) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::VOCAB_SIZE;
+    use crate::backend::{KIBINAGO_SHORT_SIDE, VOCAB_SIZE};
     use crate::vocab::Vocab;
 
     fn fixture_vocab() -> Vocab {

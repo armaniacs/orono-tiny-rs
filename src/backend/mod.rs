@@ -12,6 +12,24 @@ pub(crate) use ort::OrtBackend;
 #[cfg(feature = "tract")]
 pub(crate) use tract::TractBackend;
 
+/// Koume detector input tensor names (`ort` backend).
+#[cfg(feature = "ort")]
+pub(crate) const DETECTOR_INPUT_X: &str = "x";
+#[cfg(feature = "ort")]
+pub(crate) const DETECTOR_INPUT_VALID: &str = "valid";
+/// Koume detector output kept for the OCR pipeline.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) const DETECTOR_OUTPUT: &str = "text_logits";
+/// Canonical Koume outputs; all four must exist so swapped model bytes fail fast.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) const DETECTOR_OUTPUTS: [&str; 4] =
+    ["lem", "page_tokens", "text_logits", "image_logits"];
+/// Kibinago recognizer input/output tensor names.
+#[cfg(feature = "ort")]
+pub(crate) const RECOGNIZER_INPUT: &str = "x";
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) const RECOGNIZER_OUTPUT: &str = "logits";
+
 /// Fixed square input resolution for `koume_int8_light.onnx`.
 #[allow(dead_code)]
 pub(crate) const KOUME_INPUT_SIZE: usize = 1024;
@@ -139,6 +157,84 @@ pub(crate) fn validate_recognizer_input(
         )));
     }
     Ok(length)
+}
+
+/// Single source of truth for the Koume detector input tensor lengths.
+///
+/// Requires `x_len == 3 * KOUME_INPUT_SIZE * KOUME_INPUT_SIZE` and
+/// `valid_len == KOUME_INPUT_SIZE * KOUME_INPUT_SIZE`.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) fn validate_detector_inputs(x_len: usize, valid_len: usize) -> Result<(), OronoError> {
+    let expected_x = 3 * KOUME_INPUT_SIZE * KOUME_INPUT_SIZE;
+    if x_len != expected_x {
+        return Err(OronoError::Inference(format!(
+            "unexpected koume input length: expected {expected_x}, got {x_len}"
+        )));
+    }
+    let expected_valid = KOUME_INPUT_SIZE * KOUME_INPUT_SIZE;
+    if valid_len != expected_valid {
+        return Err(OronoError::Inference(format!(
+            "unexpected koume valid-mask length: expected {expected_valid}, got {valid_len}"
+        )));
+    }
+    Ok(())
+}
+
+/// Single source of truth for the recognizer `shape4` layout selection.
+///
+/// Vertical lines use `[batch, 1, length, 64]`; horizontal lines use
+/// `[batch, 1, 64, length]`.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) fn recognizer_shape4(
+    orientation: Orientation,
+    batch: usize,
+    length: usize,
+) -> [usize; 4] {
+    if orientation == Orientation::Vertical {
+        [batch, 1, length, KIBINAGO_SHORT_SIDE]
+    } else {
+        [batch, 1, KIBINAGO_SHORT_SIDE, length]
+    }
+}
+
+/// Validates the Koume `text_logits` shape and data length, flattening row-major.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) fn extract_detector_logits(
+    shape: &[usize],
+    data: &[f32],
+) -> Result<Vec<f32>, OronoError> {
+    validate_koume_text_logits_shape(shape)?;
+    let expected = 2 * KOUME_INPUT_SIZE * KOUME_INPUT_SIZE;
+    if data.len() != expected {
+        return Err(OronoError::Inference(format!(
+            "unexpected koume text_logits data length: expected {expected}, got {}",
+            data.len()
+        )));
+    }
+    Ok(data.to_vec())
+}
+
+/// Validates the Kibinago `logits` shape and data length, flattening row-major
+/// `(batch, steps, 8708)` and returning `(steps, logits)`.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) fn extract_recognizer_logits(
+    shape: &[usize],
+    data: &[f32],
+    batch: usize,
+    length: usize,
+) -> Result<(usize, Vec<f32>), OronoError> {
+    let steps = validate_kibinago_logits_shape(shape, batch, length)?;
+    let expected = batch
+        .checked_mul(steps)
+        .and_then(|value| value.checked_mul(VOCAB_SIZE));
+    if expected != Some(data.len()) {
+        return Err(OronoError::Inference(format!(
+            "unexpected kibinago logits data length: expected {}, got {}",
+            expected.map_or_else(|| "overflow".to_string(), |value| value.to_string()),
+            data.len()
+        )));
+    }
+    Ok((steps, data.to_vec()))
 }
 
 /// Runs the detector, converting a backend panic into [`OronoError::Inference`]
@@ -574,6 +670,181 @@ mod tests {
                 if message == "parallel worker panicked: simulated batch panic"
         ));
         assert_eq!(results[2].as_ref().unwrap(), &(3, vec![3.0]));
+    }
+
+    #[cfg(any(feature = "tract", feature = "ort"))]
+    #[test]
+    fn model_io_contract_names_are_single_source() {
+        assert_eq!(DETECTOR_OUTPUT, "text_logits");
+        assert_eq!(
+            DETECTOR_OUTPUTS,
+            ["lem", "page_tokens", "text_logits", "image_logits"]
+        );
+        assert_eq!(RECOGNIZER_OUTPUT, "logits");
+        #[cfg(feature = "ort")]
+        {
+            assert_eq!(DETECTOR_INPUT_X, "x");
+            assert_eq!(DETECTOR_INPUT_VALID, "valid");
+            assert_eq!(RECOGNIZER_INPUT, "x");
+        }
+    }
+
+    #[cfg(any(feature = "tract", feature = "ort"))]
+    #[test]
+    fn validate_detector_inputs_enforces_boundaries_and_messages() {
+        let expected_x = 3 * KOUME_INPUT_SIZE * KOUME_INPUT_SIZE;
+        let expected_valid = KOUME_INPUT_SIZE * KOUME_INPUT_SIZE;
+        assert!(validate_detector_inputs(expected_x, expected_valid).is_ok());
+
+        for (x_len, valid_len, expected_message) in [
+            (
+                expected_x - 1,
+                expected_valid,
+                format!(
+                    "unexpected koume input length: expected {expected_x}, got {}",
+                    expected_x - 1
+                ),
+            ),
+            (
+                expected_x + 1,
+                expected_valid,
+                format!(
+                    "unexpected koume input length: expected {expected_x}, got {}",
+                    expected_x + 1
+                ),
+            ),
+            (
+                usize::MAX,
+                expected_valid,
+                format!(
+                    "unexpected koume input length: expected {expected_x}, got {}",
+                    usize::MAX
+                ),
+            ),
+            (
+                expected_x,
+                expected_valid - 1,
+                format!(
+                    "unexpected koume valid-mask length: expected {expected_valid}, got {}",
+                    expected_valid - 1
+                ),
+            ),
+            (
+                expected_x,
+                expected_valid + 1,
+                format!(
+                    "unexpected koume valid-mask length: expected {expected_valid}, got {}",
+                    expected_valid + 1
+                ),
+            ),
+            (
+                expected_x,
+                usize::MAX,
+                format!(
+                    "unexpected koume valid-mask length: expected {expected_valid}, got {}",
+                    usize::MAX
+                ),
+            ),
+        ] {
+            match validate_detector_inputs(x_len, valid_len) {
+                Err(OronoError::Inference(message)) => {
+                    assert_eq!(message, expected_message);
+                }
+                other => panic!("expected Inference error, got {other:?}"),
+            }
+        }
+    }
+
+    #[cfg(any(feature = "tract", feature = "ort"))]
+    #[test]
+    fn recognizer_shape4_selects_vertical_and_horizontal_layouts() {
+        assert_eq!(
+            recognizer_shape4(Orientation::Vertical, 2, 96),
+            [2, 1, 96, KIBINAGO_SHORT_SIDE]
+        );
+        assert_eq!(
+            recognizer_shape4(Orientation::Horizontal, 2, 96),
+            [2, 1, KIBINAGO_SHORT_SIDE, 96]
+        );
+    }
+
+    #[cfg(any(feature = "tract", feature = "ort"))]
+    #[test]
+    fn extract_detector_logits_validates_shape_and_data_length() {
+        let len = 2 * KOUME_INPUT_SIZE * KOUME_INPUT_SIZE;
+        let mut data = vec![0.25f32; len];
+        data[0] = 1.25;
+        data[len - 1] = -2.5;
+        let shape = [1, 2, KOUME_INPUT_SIZE, KOUME_INPUT_SIZE];
+        assert_eq!(extract_detector_logits(&shape, &data).unwrap(), data);
+
+        let err = extract_detector_logits(&[1, 1, KOUME_INPUT_SIZE, KOUME_INPUT_SIZE], &data)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            OronoError::Inference(ref message)
+                if message
+                    == "unexpected koume text_logits shape: expected [1, 2, 1024, 1024], got [1, 1, 1024, 1024]"
+        ));
+
+        for (wrong_len, actual) in [(len - 1, len - 1), (len + 1, len + 1)] {
+            let wrong_data = vec![0.25f32; wrong_len];
+            let err = extract_detector_logits(&shape, &wrong_data).unwrap_err();
+            assert!(matches!(
+                err,
+                OronoError::Inference(ref message)
+                    if message
+                        == &format!(
+                            "unexpected koume text_logits data length: expected {len}, got {actual}"
+                        )
+            ));
+        }
+    }
+
+    #[cfg(any(feature = "tract", feature = "ort"))]
+    #[test]
+    fn extract_recognizer_logits_validates_shape_and_data_length() {
+        let batch = 2;
+        let length = 128;
+        let steps = 8;
+        let len = batch * steps * VOCAB_SIZE;
+        let mut data: Vec<f32> = (0..len).map(|index| (index % 11) as f32 * 0.5).collect();
+        data[len - 1] = -3.0;
+        let shape = [batch, steps, VOCAB_SIZE];
+        let (extracted_steps, extracted) =
+            extract_recognizer_logits(&shape, &data, batch, length).unwrap();
+        assert_eq!(extracted_steps, steps);
+        assert_eq!(extracted, data);
+
+        for bad_shape in [
+            vec![batch, steps, VOCAB_SIZE - 1],
+            vec![batch, steps - 1, VOCAB_SIZE],
+            vec![1, steps, VOCAB_SIZE],
+            vec![batch, steps],
+        ] {
+            let err = extract_recognizer_logits(&bad_shape, &data, batch, length).unwrap_err();
+            assert!(matches!(
+                err,
+                OronoError::Inference(ref message)
+                    if message
+                        == &format!(
+                            "unexpected kibinago logits shape: expected [2, 8, 8708], got {bad_shape:?}"
+                        )
+            ));
+        }
+
+        for wrong_len in [len - 1, len + 1] {
+            let wrong_data = vec![0.25f32; wrong_len];
+            let err = extract_recognizer_logits(&shape, &wrong_data, batch, length).unwrap_err();
+            assert!(matches!(
+                err,
+                OronoError::Inference(ref message)
+                    if message
+                        == &format!(
+                            "unexpected kibinago logits data length: expected {len}, got {wrong_len}"
+                        )
+            ));
+        }
     }
 
     #[cfg(any(feature = "tract", feature = "ort"))]

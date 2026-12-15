@@ -28,12 +28,12 @@ Scenario: 正常なモデル実行の入出力処理が共通関数を通る
 ```
 
 ## 受け入れ基準
-- [ ] `DETECTOR_INPUT_X` / `DETECTOR_INPUT_VALID` / `DETECTOR_OUTPUT` / `DETECTOR_OUTPUTS` / `RECOGNIZER_INPUT` / `RECOGNIZER_OUTPUT` を `src/backend/mod.rs`（または新しい契約モジュール）に一度だけ定義する
-- [ ] 検出器入力長検証、検出器ロジットの形状検証・フラット化、認識器 `shape4` の決定、認識器ロジットの形状検証・フラット化を共有関数化し、`tract.rs` / `ort.rs` の重複定義・重複メッセージを削除する
-- [ ] tract 固有の `to_plain_array_view` と C-order 契約チェック（`plain_view_slice`）は tract 側に残し、共通の抽出関数は形状・スライスを受け取る形にする
-- [ ] ort の次元変換（`i64` → `usize`）は ort 側で行い、共有検証関数は `&[usize]` を受ける
-- [ ] エラー種別・文言、正常時の出力、公開 API は従来と変わらない
-- [ ] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --features ort` / `cargo check --no-default-features` が通る
+- [x] `DETECTOR_INPUT_X` / `DETECTOR_INPUT_VALID` / `DETECTOR_OUTPUT` / `DETECTOR_OUTPUTS` / `RECOGNIZER_INPUT` / `RECOGNIZER_OUTPUT` を `src/backend/mod.rs`（または新しい契約モジュール）に一度だけ定義する
+- [x] 検出器入力長検証、検出器ロジットの形状検証・フラット化、認識器 `shape4` の決定、認識器ロジットの形状検証・フラット化を共有関数化し、`tract.rs` / `ort.rs` の重複定義・重複メッセージを削除する
+- [x] tract 固有の `to_plain_array_view` と C-order 契約チェック（`plain_view_slice`）は tract 側に残し、共通の抽出関数は形状・スライスを受け取る形にする
+- [x] ort の次元変換（`i64` → `usize`）は ort 側で行い、共有検証関数は `&[usize]` を受ける
+- [x] エラー種別・文言、正常時の出力、公開 API は従来と変わらない
+- [x] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --features ort` / `cargo check --no-default-features` が通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -90,8 +90,8 @@ grep -n "unexpected koume input length\|unexpected recognizer input\|validate_ko
 - `plain_view_slice` は tract 専用の C-order 契約チェック。共通化して ort の `try_extract_tensor` と混ぜない。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テスト・既存テストで固定されパスする
-- [ ] 重複していた定数・検証・形状選択が共有実装に統合されている
-- [ ] 必須チェックと `cargo check --features ort` が通る
-- [ ] コードレビュー完了
-- [ ] ドキュメント（rustdoc・CHANGELOG の必要な記載）更新済み
+- [x] 全 BDD シナリオが自動テスト・既存テストで固定されパスする
+- [x] 重複していた定数・検証・形状選択が共有実装に統合されている
+- [x] 必須チェックと `cargo check --features ort` が通る
+- [x] コードレビュー完了
+- [x] ドキュメント（rustdoc・CHANGELOG の必要な記載）更新済み
