@@ -34,12 +34,12 @@ Scenario: ルビ除外が検出と認識の両経路で同じ結果になる
 ```
 
 ## 受け入れ基準
-- [ ] バッチ計画（行のグループ化、チャンクサイズ、バケット幅 `frames`、単一行チャンクのバケット幅維持、mixed グループの非分割条件、inflight 窓計算）を、`DynamicImage` や `InferenceBackend` に依存しない純粋な型・関数へ切り出す
-- [ ] 計画結果は「元の行 index のまとまり・orientation・バケット frames」を持ち、クロップの元フレーム数はデコード時の CTC prefix に引き続き使う
-- [ ] `recognize_lines_with_budget` は「検証 → クロップ → 計画 → パック・推論 → デコード → 組立」のオーケストレーションに縮小し、`#[allow(clippy::too_many_arguments)]` なしで読める構造にする（テスト用に予算注入する関数は維持してよい）
-- [ ] ルビ除外の行フィルタ適用を `crate::ruby` の共有ヘルパに集約し、`src/detect/mod.rs` と `src/recognize/mod.rs` の両方から同じ関数を使う（幾何判定の `keep_flags` は変更しない）
-- [ ] 既存の出力不変性・バケット・予算・入力順テストがすべてそのままパスする
-- [ ] 公開 API は変更しない
+- [x] バッチ計画（行のグループ化、チャンクサイズ、バケット幅 `frames`、単一行チャンクのバケット幅維持、mixed グループの非分割条件、inflight 窓計算）を、`DynamicImage` や `InferenceBackend` に依存しない純粋な型・関数へ切り出す
+- [x] 計画結果は「元の行 index のまとまり・orientation・バケット frames」を持ち、クロップの元フレーム数はデコード時の CTC prefix に引き続き使う
+- [x] `recognize_lines_with_budget` は「検証 → クロップ → 計画 → パック・推論 → デコード → 組立」のオーケストレーションに縮小し、`#[allow(clippy::too_many_arguments)]` なしで読める構造にする（テスト用に予算注入する関数は維持してよい）
+- [x] ルビ除外の行フィルタ適用を `crate::ruby` の共有ヘルパに集約し、`src/detect/mod.rs` と `src/recognize/mod.rs` の両方から同じ関数を使う（幾何判定の `keep_flags` は変更しない）
+- [x] 既存の出力不変性・バケット・予算・入力順テストがすべてそのままパスする
+- [x] 公開 API は変更しない
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -93,9 +93,9 @@ grep -n "keep_flags" src/detect/mod.rs src/recognize/mod.rs src/ruby.rs
 - テストの `RecordingBackend` はバッチ内スロット番号に依存するトークンを返すため、計画の members 順を変えるとテスト結果が変わる。行順・チャンク順を維持する。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとしてパスする
-- [ ] 計画ロジックがバックエンド・画像なしでテストされている
-- [ ] ルビ除外の適用が 1 実装に集約されている
-- [ ] 既存の出力不変性テスト・必須チェックが通る
+- [x] 全 BDD シナリオが自動テストとしてパスする
+- [x] 計画ロジックがバックエンド・画像なしでテストされている
+- [x] ルビ除外の適用が 1 実装に集約されている
+- [x] 既存の出力不変性テスト・必須チェックが通る
 - [ ] コードレビュー完了
-- [ ] リファクタリング完了
+- [x] リファクタリング完了

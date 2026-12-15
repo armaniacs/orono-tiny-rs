@@ -145,6 +145,127 @@ impl Grouping {
     }
 }
 
+/// Memory budgets injected into recognizer planning and orchestration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MemoryBudget {
+    /// Approximate transient-memory budget for concurrent requests.
+    pub(crate) inflight: usize,
+    /// Budget for one request's retained input and logits.
+    pub(crate) retained: usize,
+}
+
+impl MemoryBudget {
+    /// Production budgets used by [`recognize_lines`] and [`recognize_lines_with`].
+    const PRODUCTION: Self = Self {
+        inflight: RECOGNIZER_INFLIGHT_BUDGET_BYTES,
+        retained: RECOGNIZER_RETAINED_BUDGET_BYTES,
+    };
+}
+
+/// Internal execution options for the recognizer.
+#[derive(Debug, Clone, Copy)]
+struct RecognizeOptions {
+    grouping: Grouping,
+    budget: MemoryBudget,
+}
+
+/// One backend request planned from line indices.
+///
+/// `members` are indices into the input line slice, in input order. They are
+/// separate from the original crop frame count, which CTC decoding keeps using.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlannedBatch {
+    pub(crate) orientation: Orientation,
+    /// Bucket width in frames shared by every member of this batch.
+    pub(crate) frames: usize,
+    pub(crate) members: Vec<usize>,
+}
+
+/// Pure output of batch planning: ordered requests plus the concurrency window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BatchPlan {
+    pub(crate) batches: Vec<PlannedBatch>,
+    pub(crate) inflight: usize,
+}
+
+/// Groups rectified lines into recognizer batches and computes the inflight window.
+///
+/// `crop_frames[index]` is the rectified frame count for line `index`, or `None`
+/// when the line could not be rectified and should not be batched. This function
+/// depends only on line metadata, crop frame counts, config, parallelism and
+/// budgets; it performs no image access or backend calls.
+pub(crate) fn plan_batches(
+    lines: &[DetectedLine],
+    crop_frames: &[Option<usize>],
+    config: &OronoConfig,
+    grouping: Grouping,
+    parallelism: usize,
+    budget: MemoryBudget,
+) -> Result<BatchPlan, OronoError> {
+    // Groups keep first-seen order so backend calls are deterministic. The
+    // boolean records whether the bucket contains more than one original frame
+    // length; only those groups need to stay together to realize batching.
+    let mut groups: Vec<((Orientation, usize), Vec<usize>, bool)> = Vec::new();
+    for (index, (line, frames)) in lines.iter().zip(crop_frames).enumerate() {
+        if let Some(frames) = *frames {
+            let key = (line.orientation, grouping.frames(frames));
+            match groups.iter_mut().find(|(k, _, _)| *k == key) {
+                Some((_, members, mixed_frames)) => {
+                    if let Some(&first) = members.first() {
+                        let first_frames = crop_frames.get(first).copied().flatten();
+                        if first_frames != Some(frames) {
+                            *mixed_frames = true;
+                        }
+                    }
+                    members.push(index);
+                }
+                None => groups.push((key, vec![index], false)),
+            }
+        }
+    }
+    let mut batches = Vec::new();
+    for ((orientation, frames), members, mixed_frames) in &groups {
+        // Keep small mixed-length groups in one batch: splitting them into
+        // single-line calls would discard the bucketing benefit. Same-length
+        // groups retain PBI-16's parallel splitting behavior.
+        let parallel_chunk_size = if *mixed_frames && members.len() <= parallelism {
+            members.len()
+        } else {
+            members.len().div_ceil(parallelism).max(1)
+        };
+        let chunk_size = config
+            .max_batch_size
+            .min(parallel_chunk_size)
+            .min(max_items_within_budget(*frames, budget.retained))
+            .max(1);
+        for chunk in members.chunks(chunk_size) {
+            // Every chunk uses the group width, even a single line: measured on real
+            // models, a short line run at its own exact width loses trailing
+            // characters (`(5` vs `(5)`), so the text would depend on how the
+            // line happened to be chunked.
+            if !request_retained_bytes(chunk.len(), *frames).is_some_and(|b| b <= budget.retained) {
+                return Err(OronoError::BudgetExceeded(format!(
+                    "a recognizer request of {} line(s) x {frames} frames exceeds the {}-byte budget",
+                    chunk.len(),
+                    budget.retained
+                )));
+            }
+            batches.push(PlannedBatch {
+                orientation: *orientation,
+                frames: *frames,
+                members: chunk.to_vec(),
+            });
+        }
+    }
+    let max_request_bytes = batches
+        .iter()
+        .map(|batch| estimated_request_bytes(batch.members.len(), batch.frames))
+        .max()
+        .unwrap_or(0);
+    let inflight = inflight_window(parallelism, max_request_bytes, budget.inflight);
+    Ok(BatchPlan { batches, inflight })
+}
+
 /// Validates the flat buffer length a rectified crop must have.
 ///
 /// `rectify_line` always produces `frames * 16 * 64` values, but this function
@@ -239,27 +360,150 @@ pub(crate) fn recognize_lines_with(
         image,
         lines,
         config,
-        grouping,
-        RECOGNIZER_INFLIGHT_BUDGET_BYTES,
-        RECOGNIZER_RETAINED_BUDGET_BYTES,
+        RecognizeOptions {
+            grouping,
+            budget: MemoryBudget::PRODUCTION,
+        },
     )
 }
 
-/// Implementation of [`recognize_lines_with`] with an explicit memory budget.
+/// Validates line geometry and the crop budget before any crop is allocated.
+fn validate_lines(
+    width: usize,
+    height: usize,
+    lines: &[DetectedLine],
+    retained_budget: usize,
+) -> Result<(), OronoError> {
+    if width == 0 || height == 0 {
+        return Ok(());
+    }
+    for (index, line) in lines.iter().enumerate() {
+        if rectify::is_degenerate(&line.quad, line.orientation) {
+            return Err(OronoError::Inference(format!(
+                "line {index} ({:?}) has a degenerate quad {:?}",
+                line.orientation, line.quad
+            )));
+        }
+    }
+    check_crops_budget(
+        lines
+            .iter()
+            .filter_map(|line| rectify::crop_frames(&line.quad, line.orientation)),
+        retained_budget,
+    )
+}
+
+/// Packs crops into backend requests for one inflight window of planned batches.
+fn pack_requests(
+    batches: &[PlannedBatch],
+    crops: &[Option<rectify::RectifiedLine>],
+) -> Result<Vec<RecognizerBatch>, OronoError> {
+    batches
+        .iter()
+        .map(|batch| {
+            let per_item =
+                batch.frames * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE;
+            let mut packed = Vec::with_capacity(batch.members.len() * per_item);
+            for &index in &batch.members {
+                if let Some(crop) = &crops[index] {
+                    append_padded_crop(&mut packed, crop, batch.orientation, batch.frames)?;
+                }
+            }
+            Ok(RecognizerBatch {
+                orientation: batch.orientation,
+                batch: batch.members.len(),
+                frames: batch.frames,
+                input: packed,
+            })
+        })
+        .collect()
+}
+
+/// Validates one backend output for `batch` and decodes it into per-line results.
+fn decode_batch_output(
+    output: Result<(usize, Vec<f32>), OronoError>,
+    batch: &PlannedBatch,
+    lines: &[DetectedLine],
+    crops: &[Option<rectify::RectifiedLine>],
+    vocab: &Vocab,
+    parallelism: usize,
+    results: &mut [(String, f32)],
+) -> Result<(), OronoError> {
+    let members = &batch.members;
+    let (steps, logits) = output?;
+    // The request as a whole produced no time steps, so no line can be
+    // named; per-line context starts below, where slots map to `lines`.
+    if steps == 0 {
+        return Err(OronoError::UnexpectedOutputShape {
+            expected: "at least one output time step".to_string(),
+            actual: "0 steps".to_string(),
+        });
+    }
+    let expected = members
+        .len()
+        .checked_mul(steps)
+        .and_then(|value| value.checked_mul(VOCAB_SIZE))
+        .ok_or_else(|| OronoError::UnexpectedOutputShape {
+            expected: format!("[{}][{steps}][{VOCAB_SIZE}] (overflow)", members.len()),
+            actual: format!("{} values", logits.len()),
+        })?;
+    if logits.len() != expected {
+        return Err(OronoError::UnexpectedOutputShape {
+            expected: format!(
+                "[{}, {steps}, {VOCAB_SIZE}] ({expected} values)",
+                members.len()
+            ),
+            actual: format!("{} values", logits.len()),
+        });
+    }
+    let decode_jobs: Vec<(usize, usize)> = members
+        .iter()
+        .enumerate()
+        .map(|(slot, &index)| (slot, index))
+        .collect();
+    let decoded = map_ordered(&decode_jobs, parallelism, |(slot, index)| {
+        let row = &logits[slot * steps * VOCAB_SIZE..(slot + 1) * steps * VOCAB_SIZE];
+        let original_frames = crops[*index].as_ref().map(|crop| crop.frames).unwrap_or(0);
+        // Bucket padding makes `steps` larger than `original_frames`; fewer
+        // steps than the line has frames would silently drop its tail.
+        if steps < original_frames {
+            return Err(OronoError::UnexpectedOutputShape {
+                expected: format!(
+                    "line {index} ({:?}, quad {:?}): at least {original_frames} steps",
+                    lines[*index].orientation, lines[*index].quad
+                ),
+                actual: format!("{steps} steps"),
+            });
+        }
+        // `index` is the position in the caller's `lines`, not in the bucketed batch.
+        let decoded =
+            ctc::greedy_decode(row, original_frames, VOCAB_SIZE, vocab).map_err(|e| match e {
+                OronoError::Inference(msg) => OronoError::Inference(format!(
+                    "line {index} ({:?}, quad {:?}): {msg}",
+                    lines[*index].orientation, lines[*index].quad
+                )),
+                other => other,
+            })?;
+        Ok((*index, decoded))
+    });
+    for decoded_line in decoded {
+        let (index, decoded_line) = decoded_line?;
+        results[index] = decoded_line;
+    }
+    Ok(())
+}
+
+/// Implementation of [`recognize_lines_with`] with injectable options.
 ///
 /// Tests use a tiny budget to force a serial window and compare outputs with the
-/// unbounded run; production always passes [`RECOGNIZER_INFLIGHT_BUDGET_BYTES`].
-// Two independent budgets are injected so tests can shrink each one separately.
-#[allow(clippy::too_many_arguments)]
+/// unbounded run; production passes [`MemoryBudget::PRODUCTION`].
 fn recognize_lines_with_budget(
     backend: &dyn InferenceBackend,
     vocab: &Vocab,
     image: &DynamicImage,
     lines: &[DetectedLine],
     config: &OronoConfig,
-    grouping: Grouping,
-    inflight_budget: usize,
-    retained_budget: usize,
+    options: RecognizeOptions,
 ) -> Result<Vec<TextLine>, OronoError> {
     if lines.is_empty() {
         return Ok(Vec::new());
@@ -268,30 +512,11 @@ fn recognize_lines_with_budget(
     // This also precedes the line/crop budget, so InputTooLarge wins over BudgetExceeded.
     crate::detect::check_input_size(image.width(), image.height())?;
     let (width, height) = (image.width() as usize, image.height() as usize);
-    if width != 0 && height != 0 {
-        for (index, line) in lines.iter().enumerate() {
-            if rectify::is_degenerate(&line.quad, line.orientation) {
-                return Err(OronoError::Inference(format!(
-                    "line {index} ({:?}) has a degenerate quad {:?}",
-                    line.orientation, line.quad
-                )));
-            }
-        }
-        check_crops_budget(
-            lines
-                .iter()
-                .filter_map(|line| rectify::crop_frames(&line.quad, line.orientation)),
-            retained_budget,
-        )?;
-    }
+    validate_lines(width, height, lines, options.budget.retained)?;
+
     let filtered_lines;
     let lines = if config.exclude_ruby_lines {
-        let keep = crate::ruby::keep_flags(lines);
-        filtered_lines = lines
-            .iter()
-            .zip(keep)
-            .filter_map(|(line, keep)| if keep { Some(line.clone()) } else { None })
-            .collect::<Vec<_>>();
+        filtered_lines = crate::ruby::retain_non_ruby(lines);
         &filtered_lines[..]
     } else {
         lines
@@ -312,154 +537,40 @@ fn recognize_lines_with_budget(
     })
     .into_iter()
     .collect::<Result<_, _>>()?;
-    // Groups keep first-seen order so backend calls are deterministic. The
-    // boolean records whether the bucket contains more than one original frame
-    // length; only those groups need to stay together to realize batching.
-    let mut groups: Vec<((Orientation, usize), Vec<usize>, bool)> = Vec::new();
-    for (index, (line, crop)) in lines.iter().zip(&crops).enumerate() {
-        if let Some(c) = crop {
-            let key = (line.orientation, grouping.frames(c.frames));
-            match groups.iter_mut().find(|(k, _, _)| *k == key) {
-                Some((_, members, mixed_frames)) => {
-                    if let Some(&first) = members.first() {
-                        let first_frames = crops[first].as_ref().map(|crop| crop.frames);
-                        if first_frames != Some(c.frames) {
-                            *mixed_frames = true;
-                        }
-                    }
-                    members.push(index);
-                }
-                None => groups.push((key, vec![index], false)),
-            }
-        }
-    }
-    let mut batch_jobs = Vec::new();
-    for ((orientation, frames), members, mixed_frames) in &groups {
-        // Keep small mixed-length groups in one batch: splitting them into
-        // single-line calls would discard the bucketing benefit. Same-length
-        // groups retain PBI-16's parallel splitting behavior.
-        let parallel_chunk_size = if *mixed_frames && members.len() <= parallelism {
-            members.len()
-        } else {
-            members.len().div_ceil(parallelism).max(1)
-        };
-        let chunk_size = config
-            .max_batch_size
-            .min(parallel_chunk_size)
-            .min(max_items_within_budget(*frames, retained_budget))
-            .max(1);
-        for chunk in members.chunks(chunk_size) {
-            // Every chunk uses the group width, even a single line: measured on real
-            // models, a short line run at its own exact width loses trailing
-            // characters (`(5` vs `(5)`), so the text would depend on how the
-            // line happened to be chunked.
-            if !request_retained_bytes(chunk.len(), *frames).is_some_and(|b| b <= retained_budget) {
-                return Err(OronoError::BudgetExceeded(format!(
-                    "a recognizer request of {} line(s) x {frames} frames exceeds the {retained_budget}-byte budget",
-                    chunk.len()
-                )));
-            }
-            batch_jobs.push((*orientation, *frames, chunk.to_vec()));
-        }
-    }
-
-    let max_request_bytes = batch_jobs
+    let crop_frames: Vec<Option<usize>> = crops
         .iter()
-        .map(|(_, frames, members)| estimated_request_bytes(members.len(), *frames))
-        .max()
-        .unwrap_or(0);
-    let inflight = inflight_window(parallelism, max_request_bytes, inflight_budget);
+        .map(|crop| crop.as_ref().map(|crop| crop.frames))
+        .collect();
+    let plan = plan_batches(
+        lines,
+        &crop_frames,
+        config,
+        options.grouping,
+        parallelism,
+        options.budget,
+    )?;
 
-    for jobs in batch_jobs.chunks(inflight) {
-        let requests: Vec<RecognizerBatch> = jobs
-            .iter()
-            .map(|(orientation, frames, members)| {
-                let per_item = frames * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE;
-                let mut packed = Vec::with_capacity(members.len() * per_item);
-                for &index in members {
-                    if let Some(crop) = &crops[index] {
-                        append_padded_crop(&mut packed, crop, *orientation, *frames)?;
-                    }
-                }
-                Ok(RecognizerBatch {
-                    orientation: *orientation,
-                    batch: members.len(),
-                    frames: *frames,
-                    input: packed,
-                })
-            })
-            .collect::<Result<_, OronoError>>()?;
+    for batches in plan.batches.chunks(plan.inflight) {
+        let requests = pack_requests(batches, &crops)?;
         let outputs = backend.run_recognizer_batches(requests);
-        if outputs.len() != jobs.len() {
+        if outputs.len() != batches.len() {
             return Err(OronoError::Inference(format!(
                 "recognizer backend returned {} results for {} batch requests",
                 outputs.len(),
-                jobs.len()
+                batches.len()
             )));
         }
 
-        for (output, (_, _frames, members)) in outputs.into_iter().zip(jobs) {
-            let (steps, logits) = output?;
-            // The request as a whole produced no time steps, so no line can be
-            // named; per-line context starts below, where slots map to `lines`.
-            if steps == 0 {
-                return Err(OronoError::UnexpectedOutputShape {
-                    expected: "at least one output time step".to_string(),
-                    actual: "0 steps".to_string(),
-                });
-            }
-            let expected = members
-                .len()
-                .checked_mul(steps)
-                .and_then(|value| value.checked_mul(VOCAB_SIZE))
-                .ok_or_else(|| OronoError::UnexpectedOutputShape {
-                    expected: format!("[{}][{steps}][{VOCAB_SIZE}] (overflow)", members.len()),
-                    actual: format!("{} values", logits.len()),
-                })?;
-            if logits.len() != expected {
-                return Err(OronoError::UnexpectedOutputShape {
-                    expected: format!(
-                        "[{}, {steps}, {VOCAB_SIZE}] ({expected} values)",
-                        members.len()
-                    ),
-                    actual: format!("{} values", logits.len()),
-                });
-            }
-            let decode_jobs: Vec<(usize, usize)> = members
-                .iter()
-                .enumerate()
-                .map(|(slot, &index)| (slot, index))
-                .collect();
-            let decoded = map_ordered(&decode_jobs, parallelism, |(slot, index)| {
-                let row = &logits[slot * steps * VOCAB_SIZE..(slot + 1) * steps * VOCAB_SIZE];
-                let original_frames = crops[*index].as_ref().map(|crop| crop.frames).unwrap_or(0);
-                // Bucket padding makes `steps` larger than `original_frames`; fewer
-                // steps than the line has frames would silently drop its tail.
-                if steps < original_frames {
-                    return Err(OronoError::UnexpectedOutputShape {
-                        expected: format!(
-                            "line {index} ({:?}, quad {:?}): at least {original_frames} steps",
-                            lines[*index].orientation, lines[*index].quad
-                        ),
-                        actual: format!("{steps} steps"),
-                    });
-                }
-                // `index` is the position in the caller's `lines`, not in the bucketed batch.
-                let decoded = ctc::greedy_decode(row, original_frames, VOCAB_SIZE, vocab).map_err(
-                    |e| match e {
-                        OronoError::Inference(msg) => OronoError::Inference(format!(
-                            "line {index} ({:?}, quad {:?}): {msg}",
-                            lines[*index].orientation, lines[*index].quad
-                        )),
-                        other => other,
-                    },
-                )?;
-                Ok((*index, decoded))
-            });
-            for decoded_line in decoded {
-                let (index, decoded_line) = decoded_line?;
-                results[index] = decoded_line;
-            }
+        for (output, batch) in outputs.into_iter().zip(batches) {
+            decode_batch_output(
+                output,
+                batch,
+                lines,
+                &crops,
+                vocab,
+                parallelism,
+                &mut results,
+            )?;
         }
     }
 
@@ -1128,6 +1239,20 @@ mod tests {
         );
     }
 
+    fn budget_options(
+        grouping: Grouping,
+        inflight_budget: usize,
+        retained_budget: usize,
+    ) -> RecognizeOptions {
+        RecognizeOptions {
+            grouping,
+            budget: MemoryBudget {
+                inflight: inflight_budget,
+                retained: retained_budget,
+            },
+        }
+    }
+
     #[test]
     fn request_budget_shrinks_batches_without_changing_output_or_rejects_single_lines() {
         let vocab = test_vocab();
@@ -1149,9 +1274,7 @@ mod tests {
                 &image,
                 &lines,
                 &config,
-                Grouping::Bucket,
-                usize::MAX,
-                budget,
+                budget_options(Grouping::Bucket, usize::MAX, budget),
             );
             let sizes: Vec<usize> = calls.lock().unwrap().iter().map(|c| c.1).collect();
             (out, sizes)
@@ -1222,9 +1345,7 @@ mod tests {
                 &image,
                 &lines,
                 &config,
-                Grouping::Bucket,
-                budget,
-                usize::MAX,
+                budget_options(Grouping::Bucket, budget, usize::MAX),
             )
             .unwrap();
             let calls = sizes.lock().unwrap().clone();
@@ -1977,6 +2098,334 @@ mod tests {
                 println!("{diff}");
             }
         }
+    }
+
+    fn plan_for(
+        lines: &[DetectedLine],
+        crop_frames: &[Option<usize>],
+        grouping: Grouping,
+        max_batch_size: usize,
+        parallelism: usize,
+        budget: MemoryBudget,
+    ) -> Result<BatchPlan, OronoError> {
+        let config = OronoConfig {
+            max_batch_size,
+            ..OronoConfig::default()
+        };
+        plan_batches(lines, crop_frames, &config, grouping, parallelism, budget)
+    }
+
+    fn planned_shapes(plan: &BatchPlan) -> Vec<(Orientation, usize, Vec<usize>)> {
+        plan.batches
+            .iter()
+            .map(|batch| (batch.orientation, batch.frames, batch.members.clone()))
+            .collect()
+    }
+
+    const HUGE_BUDGET: MemoryBudget = MemoryBudget {
+        inflight: usize::MAX,
+        retained: usize::MAX,
+    };
+
+    #[test]
+    fn plan_batches_groups_by_orientation_and_frame_bucket() {
+        let lines = [
+            horizontal(10.0),
+            vertical(20.0),
+            horizontal(30.0),
+            vertical(40.0),
+        ];
+        let mixed_orientations = [Some(25), Some(24), Some(26), Some(24)];
+
+        // First-seen group order (Horizontal then Vertical). Mixed lengths stay
+        // together when the group is no larger than parallelism.
+        let plan = plan_for(
+            &lines,
+            &mixed_orientations,
+            Grouping::Bucket,
+            32,
+            2,
+            HUGE_BUDGET,
+        )
+        .unwrap();
+        assert_eq!(
+            planned_shapes(&plan),
+            vec![
+                (Orientation::Horizontal, 32, vec![0, 2]),
+                (Orientation::Vertical, 24, vec![1]),
+                (Orientation::Vertical, 24, vec![3]),
+            ]
+        );
+
+        let plan = plan_for(
+            &lines,
+            &mixed_orientations,
+            Grouping::Bucket,
+            32,
+            1,
+            HUGE_BUDGET,
+        )
+        .unwrap();
+        assert_eq!(
+            planned_shapes(&plan),
+            vec![
+                (Orientation::Horizontal, 32, vec![0, 2]),
+                (Orientation::Vertical, 24, vec![1, 3]),
+            ]
+        );
+
+        let plan = plan_for(
+            &lines,
+            &[Some(25), None, Some(26), Some(24)],
+            Grouping::Bucket,
+            32,
+            1,
+            HUGE_BUDGET,
+        )
+        .unwrap();
+        assert_eq!(
+            planned_shapes(&plan),
+            vec![
+                (Orientation::Horizontal, 32, vec![0, 2]),
+                (Orientation::Vertical, 24, vec![3]),
+            ],
+            "lines without a crop must not appear in any batch"
+        );
+    }
+
+    #[test]
+    fn plan_batches_splits_same_length_and_mixed_length_groups_by_parallelism_and_max_batch() {
+        let parallel_lines = vec![horizontal(10.0); 4];
+        let same_length = [Some(25), Some(25), Some(25), Some(25)];
+
+        let plan = plan_for(
+            &parallel_lines,
+            &same_length,
+            Grouping::Bucket,
+            32,
+            2,
+            HUGE_BUDGET,
+        )
+        .unwrap();
+        assert_eq!(
+            planned_shapes(&plan),
+            vec![
+                (Orientation::Horizontal, 32, vec![0, 1]),
+                (Orientation::Horizontal, 32, vec![2, 3]),
+            ]
+        );
+
+        let plan = plan_for(
+            &parallel_lines,
+            &same_length,
+            Grouping::Bucket,
+            3,
+            1,
+            HUGE_BUDGET,
+        )
+        .unwrap();
+        assert_eq!(
+            planned_shapes(&plan),
+            vec![
+                (Orientation::Horizontal, 32, vec![0, 1, 2]),
+                (Orientation::Horizontal, 32, vec![3]),
+            ]
+        );
+
+        let mixed_lines = vec![horizontal(10.0); 5];
+        let mixed_frames = [Some(25), Some(26), Some(27), Some(28), Some(29)];
+
+        let plan = plan_for(
+            &mixed_lines,
+            &mixed_frames[..4],
+            Grouping::Bucket,
+            32,
+            4,
+            HUGE_BUDGET,
+        )
+        .unwrap();
+        assert_eq!(
+            planned_shapes(&plan),
+            vec![(Orientation::Horizontal, 32, vec![0, 1, 2, 3])],
+            "a small mixed-length group must not be split"
+        );
+
+        let plan = plan_for(
+            &mixed_lines,
+            &mixed_frames,
+            Grouping::Bucket,
+            32,
+            2,
+            HUGE_BUDGET,
+        )
+        .unwrap();
+        assert_eq!(
+            planned_shapes(&plan),
+            vec![
+                (Orientation::Horizontal, 32, vec![0, 1, 2]),
+                (Orientation::Horizontal, 32, vec![3, 4]),
+            ]
+        );
+    }
+
+    #[test]
+    fn plan_batches_keeps_group_bucket_width_for_every_chunk_including_single_lines() {
+        let lines = vec![horizontal(10.0); 5];
+        let frames = [Some(25), Some(26), Some(27), Some(28), Some(29)];
+        let plan = plan_for(&lines, &frames, Grouping::Bucket, 32, 4, HUGE_BUDGET).unwrap();
+        assert_eq!(
+            planned_shapes(&plan),
+            vec![
+                (Orientation::Horizontal, 32, vec![0, 1]),
+                (Orientation::Horizontal, 32, vec![2, 3]),
+                (Orientation::Horizontal, 32, vec![4]),
+            ]
+        );
+    }
+
+    #[test]
+    fn plan_batches_exact_grouping_uses_true_frame_widths() {
+        let lines = vec![horizontal(10.0); 3];
+        let plan = plan_for(
+            &lines,
+            &[Some(25), Some(26), Some(27)],
+            Grouping::Exact,
+            32,
+            4,
+            HUGE_BUDGET,
+        )
+        .unwrap();
+        assert_eq!(
+            planned_shapes(&plan),
+            vec![
+                (Orientation::Horizontal, 25, vec![0]),
+                (Orientation::Horizontal, 26, vec![1]),
+                (Orientation::Horizontal, 27, vec![2]),
+            ]
+        );
+
+        let plan = plan_for(
+            &lines,
+            &[Some(25), Some(25), Some(25)],
+            Grouping::Exact,
+            32,
+            2,
+            HUGE_BUDGET,
+        )
+        .unwrap();
+        assert_eq!(
+            planned_shapes(&plan),
+            vec![
+                (Orientation::Horizontal, 25, vec![0, 1]),
+                (Orientation::Horizontal, 25, vec![2]),
+            ]
+        );
+    }
+
+    #[test]
+    fn plan_batches_enforces_retained_budget_boundaries() {
+        let lines = vec![horizontal(10.0); 4];
+        let frames = [Some(24), Some(24), Some(24), Some(24)];
+        let per_item = request_retained_bytes(1, 24).unwrap();
+
+        let plan = plan_for(
+            &lines,
+            &frames,
+            Grouping::Bucket,
+            32,
+            1,
+            MemoryBudget {
+                inflight: usize::MAX,
+                retained: per_item,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            planned_shapes(&plan),
+            vec![
+                (Orientation::Horizontal, 24, vec![0]),
+                (Orientation::Horizontal, 24, vec![1]),
+                (Orientation::Horizontal, 24, vec![2]),
+                (Orientation::Horizontal, 24, vec![3]),
+            ]
+        );
+
+        let err = plan_for(
+            &lines,
+            &frames,
+            Grouping::Bucket,
+            32,
+            1,
+            MemoryBudget {
+                inflight: usize::MAX,
+                retained: per_item - 1,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, OronoError::BudgetExceeded(_)), "{err:?}");
+
+        let two_items = request_retained_bytes(2, 24).unwrap();
+        let plan = plan_for(
+            &lines[..2],
+            &frames[..2],
+            Grouping::Bucket,
+            32,
+            1,
+            MemoryBudget {
+                inflight: usize::MAX,
+                retained: two_items,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            planned_shapes(&plan),
+            vec![(Orientation::Horizontal, 24, vec![0, 1])]
+        );
+
+        let err = plan_for(
+            &[horizontal(10.0)],
+            &[Some(usize::MAX)],
+            Grouping::Exact,
+            32,
+            1,
+            HUGE_BUDGET,
+        )
+        .unwrap_err();
+        assert!(matches!(err, OronoError::BudgetExceeded(_)), "{err:?}");
+    }
+
+    #[test]
+    fn plan_batches_computes_inflight_window_from_the_largest_request() {
+        let lines = [horizontal(10.0), vertical(20.0)];
+        let frames = [Some(24), Some(24)];
+        let budget = MemoryBudget {
+            inflight: RECOGNIZER_INFLIGHT_BUDGET_BYTES,
+            retained: usize::MAX,
+        };
+        let plan = plan_for(&lines, &frames, Grouping::Bucket, 32, 4, budget).unwrap();
+        let max_request = estimated_request_bytes(1, 24);
+        assert_eq!(
+            plan.inflight,
+            inflight_window(4, max_request, budget.inflight)
+        );
+
+        let serial = plan_for(
+            &lines,
+            &frames,
+            Grouping::Bucket,
+            32,
+            4,
+            MemoryBudget {
+                inflight: 1,
+                retained: usize::MAX,
+            },
+        )
+        .unwrap();
+        assert_eq!(serial.inflight, 1);
+
+        let empty = plan_for(&lines, &[None, None], Grouping::Bucket, 32, 4, HUGE_BUDGET).unwrap();
+        assert!(empty.batches.is_empty());
+        assert_eq!(empty.inflight, 4);
     }
 
     /// Real-model bucket/exact parity check (ignored by default).
