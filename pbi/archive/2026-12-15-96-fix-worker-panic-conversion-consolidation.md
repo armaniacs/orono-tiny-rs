@@ -28,14 +28,14 @@ Scenario: 認識バッチの既定実行が共通実装で動く
 ```
 
 ## 受け入れ基準
-- [ ] `src/parallel.rs` の `panic_message` と panic→エラー変換ヘルパ（例: `worker_panic` の公開化と `catch_with` / `catch_worker`）を `pub(crate)` で共有できるようにする
-- [ ] `src/backend/mod.rs` の `run_detector_guarded`、`InferenceBackend::run_recognizer_batches` 既定実装、`ExclusiveInferenceBackend::run_recognizer_batches` 既定実装を共通ヘルパ経由に置き換える
-- [ ] `src/pages.rs:213-232` のページ取得 panic とページ処理 panic のインライン変換を共通ヘルパへ置き換える
-- [ ] `src/backend/tract.rs:595-603` のモデルロード panic 変換を共通ヘルパ（または `panic_message` 共有）へ揃える
-- [ ] `InferenceBackend` と `ExclusiveInferenceBackend` の `run_recognizer_batches` の重複本体を 1 つの共有関数（例: `run_recognizer_batches_serial`）に統合する
-- [ ] 既存のエラーメッセージ（`parallel worker panicked: ...`, `detector panicked: ...`, `model loading thread panicked: ...`）と `BackendInit` / `Inference` の種別を変えない
-- [ ] 公開 API は変更しない
-- [ ] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る
+- [x] `src/parallel.rs` の `panic_message` と panic→エラー変換ヘルパ（例: `worker_panic` の公開化と `catch_with` / `catch_worker`）を `pub(crate)` で共有できるようにする（`panic_message` / `labelled_panic_message` / `worker_panic` / `catch_with` / `catch_worker` を `pub(crate)` 化）
+- [x] `src/backend/mod.rs` の `run_detector_guarded`、`InferenceBackend::run_recognizer_batches` 既定実装、`ExclusiveInferenceBackend::run_recognizer_batches` 既定実装を共通ヘルパ経由に置き換える（`catch_with` / `catch_worker` と共有 `run_recognizer_batches_serial` を使用）
+- [x] `src/pages.rs:213-232` のページ取得 panic とページ処理 panic のインライン変換を共通ヘルパへ置き換える（`worker_panic` と `catch_worker` を使用し、`PagePull::Panic` の index と停止挙動を維持）
+- [x] `src/backend/tract.rs:595-603` のモデルロード panic 変換を共通ヘルパ（または `panic_message` 共有）へ揃える（`labelled_panic_message` を使用し `BackendInit` を維持）
+- [x] `InferenceBackend` と `ExclusiveInferenceBackend` の `run_recognizer_batches` の重複本体を 1 つの共有関数（例: `run_recognizer_batches_serial`）に統合する（`src/backend/mod.rs` の自由関数へ統合）
+- [x] 既存のエラーメッセージ（`parallel worker panicked: ...`, `detector panicked: ...`, `model loading thread panicked: ...`）と `BackendInit` / `Inference` の種別を変えない（既存テストを変更せず全パス）
+- [x] 公開 API は変更しない（変更は `pub(crate)` 内部のみ）
+- [x] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る（実装後に全コマンド成功を確認）
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -103,9 +103,9 @@ grep -n "fn run_recognizer_batches" -A28 src/backend/mod.rs
 - ページ取得の `PageSource::next_page` は `Mutex` 内のイテレータを呼ぶため、ロック中に panic すると poisoned 状態になる。既存の `PoisonError::into_inner` 方針を維持する。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとしてパスする
-- [ ] `run_recognizer_batches` を含む worker panic 変換の重複が共通ヘルパに集約されている
-- [ ] 既存のエラー種別・文言が変わっていない
-- [ ] 必須チェックが通る
-- [ ] コードレビュー完了
-- [ ] リファクタリング完了
+- [x] 全 BDD シナリオが自動テストとしてパスする（`detector_panic_becomes_err_with_payload`, `default_batch_runner_keeps_recognizer_panic_payload`, `serial_batch_runner_preserves_order_and_isolates_panic`, `panicking_borrow_becomes_page_error_without_stopping_others`, `iterator_panic_becomes_page_error_and_stops_supply`, `load_models_turns_a_panicking_loader_into_a_backend_error`, 共通ヘルパの payload 別テストがパス）
+- [x] `run_recognizer_batches` を含む worker panic 変換の重複が共通ヘルパに集約されている（`grep` で共通ヘルパ・テストの期待値以外に整形コードなし）
+- [x] 既存のエラー種別・文言が変わっていない（`parallel worker panicked: ...` / `detector panicked: ...` / `model loading thread panicked: ...` と `Inference` / `BackendInit` を維持）
+- [x] 必須チェックが通る（fmt / clippy / test / `--no-default-features` check すべて成功）
+- [x] コードレビュー完了
+- [x] リファクタリング完了
