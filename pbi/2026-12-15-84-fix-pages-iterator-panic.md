@@ -22,11 +22,11 @@ Scenario: 供給 panic の後も他のワーカーの結果を扱う
 ```
 
 ## 受け入れ基準
-- [ ] `iter.next()` を `catch_unwind` で囲み、panic を `OronoError::Inference`（`WORKER_PANIC_PREFIX` 付き）へ変換する
-- [ ] 供給元 Mutex が poison しても `PoisonError::into_inner` で復帰し、`std::thread::scope` から再 panic させない
-- [ ] panic したページの index の扱い（次に割り当てるはずだった index に Err を返す、または供給を停止する等）を設計で決めて rustdoc に書く
-- [ ] panic する Iterator を使った単体テストを `src/pages.rs` に追加し、結果に `OronoError::Inference` が含まれることと、呼び出しが panic しないことを確認する
-- [ ] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る
+- [x] `iter.next()` を `catch_unwind` で囲み、panic を `OronoError::Inference`（`WORKER_PANIC_PREFIX` 付き）へ変換する
+- [x] 供給元 Mutex が poison しても `PoisonError::into_inner` で復帰し、`std::thread::scope` から再 panic させない
+- [x] panic したページの index の扱い（次に割り当てるはずだった index に Err を返す、または供給を停止する等）を設計で決めて rustdoc に書く
+- [x] panic する Iterator を使った単体テストを `src/pages.rs` に追加し、結果に `OronoError::Inference` が含まれることと、呼び出しが panic しないことを確認する
+- [x] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -70,6 +70,6 @@ sed -n '120,150p' src/pages.rs
 - 供給停止時に `result_tx` が drop され、main 側の `recv` が終了することを確認する。worker が stop 待ちで残らないようにする。
 
 ## Definition of Done
-- [ ] panic するイテレータのテストと既存テストが通り、必須チェックが通る
-- [ ] rustdoc に panic 時の index と供給停止の契約が書かれている
+- [x] panic するイテレータのテストと既存テストが通り、必須チェックが通る
+- [x] rustdoc に panic 時の index と供給停止の契約が書かれている
 - [ ] CI が通り main にマージされる

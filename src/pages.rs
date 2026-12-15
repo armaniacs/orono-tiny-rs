@@ -21,25 +21,50 @@ use crate::OronoOcr;
 /// first page yet.
 struct PageSource<I> {
     iter: I,
+    next_index: usize,
     stopped: bool,
+}
+
+/// Result of polling the shared page supply.
+enum PagePull<T> {
+    Page(usize, T),
+    Stopped,
+    Panic(usize, Box<dyn std::any::Any + Send>),
 }
 
 impl<I: Iterator> PageSource<I> {
     fn new(iter: I) -> Self {
         Self {
             iter,
+            next_index: 0,
             stopped: false,
         }
     }
 
-    fn next_page(source: &Mutex<Self>) -> Option<I::Item> {
+    fn next_page(source: &Mutex<Self>) -> PagePull<I::Item> {
         let mut source = source
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if source.stopped {
-            return None;
+            return PagePull::Stopped;
         }
-        source.iter.next()
+        let index = source.next_index;
+        // AssertUnwindSafe: a panicking iterator stops the supply, and the
+        // iterator is never polled again after the panic.
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.iter.next())) {
+            Ok(Some(item)) => {
+                source.next_index += 1;
+                PagePull::Page(index, item)
+            }
+            Ok(None) => {
+                source.stopped = true;
+                PagePull::Stopped
+            }
+            Err(payload) => {
+                source.stopped = true;
+                PagePull::Panic(index, payload)
+            }
+        }
     }
 
     fn stop(source: &Mutex<Self>) {
@@ -141,6 +166,10 @@ impl OronoOcr {
     /// [`PagesOptions::concurrency`] page images are held at once, and the
     /// call does not require `'static` inputs.
     ///
+    /// A panic from the page iterator is reported as
+    /// [`OronoError::Inference`] for the index that was being fetched, and no
+    /// further pages are pulled from the iterator.
+    ///
     /// Builds with the `ort` feature process one page at a time and ignore
     /// `options.concurrency`.
     pub fn recognize_pages_with<P, I, F>(&self, pages: I, options: &PagesOptions, mut sink: F)
@@ -157,7 +186,7 @@ impl OronoOcr {
                 std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
             effective_page_concurrency(options.concurrency, available)
         };
-        let source = Mutex::new(PageSource::new(pages.into_iter().enumerate()));
+        let source = Mutex::new(PageSource::new(pages.into_iter()));
         let (result_tx, result_rx) =
             mpsc::channel::<(usize, usize, Result<Vec<TextLine>, OronoError>)>();
         let (go_txs, go_rxs): (Vec<_>, Vec<_>) =
@@ -168,8 +197,18 @@ impl OronoOcr {
                 let result_tx = result_tx.clone();
                 let source = &source;
                 scope.spawn(move || loop {
-                    let Some((index, page)) = PageSource::next_page(source) else {
-                        break;
+                    let (index, page) = match PageSource::next_page(source) {
+                        PagePull::Page(index, page) => (index, page),
+                        PagePull::Stopped => break,
+                        PagePull::Panic(index, payload) => {
+                            let result = Err(OronoError::Inference(format!(
+                                "{}: {}",
+                                crate::parallel::WORKER_PANIC_PREFIX,
+                                crate::parallel::panic_message(payload.as_ref())
+                            )));
+                            let _ = result_tx.send((worker, index, result));
+                            break;
+                        }
                     };
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         self.recognize_shared(page.borrow())
@@ -288,10 +327,13 @@ mod tests {
     #[test]
     fn stopped_source_yields_no_more_pages() {
         let source = Mutex::new(PageSource::new(0..3));
-        assert_eq!(PageSource::next_page(&source), Some(0));
+        assert!(matches!(
+            PageSource::next_page(&source),
+            PagePull::Page(0, 0)
+        ));
         PageSource::stop(&source);
-        assert_eq!(PageSource::next_page(&source), None);
-        assert_eq!(PageSource::next_page(&source), None);
+        assert!(matches!(PageSource::next_page(&source), PagePull::Stopped));
+        assert!(matches!(PageSource::next_page(&source), PagePull::Stopped));
     }
 
     #[test]
@@ -304,7 +346,46 @@ mod tests {
                 .join()
                 .expect("worker must not panic")
         });
-        assert_eq!(taken, None);
+        assert!(matches!(taken, PagePull::Stopped));
+    }
+
+    struct PanickingIter {
+        nexts: usize,
+    }
+
+    impl Iterator for PanickingIter {
+        type Item = DynamicImage;
+
+        fn next(&mut self) -> Option<DynamicImage> {
+            self.nexts += 1;
+            assert!(self.nexts != 2, "iterator boom");
+            Some(page())
+        }
+    }
+
+    #[test]
+    fn iterator_panic_becomes_page_error_and_stops_supply() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = engine(&calls);
+        let pages = PanickingIter { nexts: 0 };
+        let results = engine.recognize_pages(pages, &PagesOptions::default().with_concurrency(2));
+        assert_eq!(results.len(), 2);
+        assert!(results[0].is_ok(), "page 0 must still succeed");
+        match &results[1] {
+            Err(OronoError::Inference(message)) => {
+                assert!(message.contains("iterator boom"), "{message}");
+                assert!(
+                    message.contains(crate::parallel::WORKER_PANIC_PREFIX),
+                    "{message}"
+                );
+            }
+            other => panic!("expected an iterator panic error, got {other:?}"),
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "no page pulled after panic"
+        );
     }
 
     #[test]
