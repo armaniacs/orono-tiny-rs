@@ -22,12 +22,12 @@ Scenario: 0 を指定する
 ```
 
 ## 受け入れ基準
-- [ ] `PagesOptions::concurrency` の上限を決め、doc に書く（既存のスレッド予算と整合させる。固定上限または `available_parallelism` 基準のどちらにするかを設計で確定する）
-- [ ] 上限を超える値は clamp するか `with_concurrency` で正規化し、`recognize_pages` / `recognize_pages_with` が panic しない
-- [ ] 過大値・0 を渡す単体テストを `src/pages.rs` に追加し、結果順と件数を確認する
-- [ ] `PagesOptions` の rustdoc と README の説明を更新する
-- [ ] 公開 API の名前と型は変えない。`0` を `1` 扱いする既存仕様は維持する
-- [ ] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る
+- [x] `PagesOptions::concurrency` の上限を決め、doc に書く（既存のスレッド予算と整合させる。固定上限または `available_parallelism` 基準のどちらにするかを設計で確定する）
+- [x] 上限を超える値は clamp するか `with_concurrency` で正規化し、`recognize_pages` / `recognize_pages_with` が panic しない
+- [x] 過大値・0 を渡す単体テストを `src/pages.rs` に追加し、結果順と件数を確認する
+- [x] `PagesOptions` の rustdoc と README の説明を更新する
+- [x] 公開 API の名前と型は変えない。`0` を `1` 扱いする既存仕様は維持する
+- [x] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -71,6 +71,6 @@ grep -n "concurrency\|for (worker" src/pages.rs
 - `0` が `1` 扱いになる現行仕様を変えない。
 
 ## Definition of Done
-- [ ] 境界値テストと既存テストが通り、必須チェックが通る
-- [ ] `PagesOptions` の rustdoc と README に上限の説明がある
+- [x] 境界値テストと既存テストが通り、必須チェックが通る
+- [x] `PagesOptions` の rustdoc と README に上限の説明がある
 - [ ] CI が通り main にマージされる

@@ -57,17 +57,27 @@ impl<I: Iterator> PageSource<I> {
 /// the measured sweet spot on an 8-core host.
 pub(crate) const DEFAULT_PAGE_CONCURRENCY: usize = 2;
 
+/// Clamps a requested page concurrency to `1..=available`.
+///
+/// `0` means `1`, and the host's available parallelism is the upper bound so
+/// an accidental huge value cannot try to spawn an unbounded thread count.
+fn effective_page_concurrency(requested: usize, available: usize) -> usize {
+    requested.max(1).min(available.max(1))
+}
+
 /// Options for [`OronoOcr::recognize_pages`] and [`OronoOcr::recognize_pages_with`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PagesOptions {
     /// Maximum number of page images held in flight at once.
     ///
-    /// Defaults to `2`. A value of `0` is treated as `1`. Pages share the
-    /// detector's thread pool while each in-flight page can use up to four
-    /// recognizer workers, so keep this close to the host's core count divided
-    /// by the recognizer worker count. Builds with the `ort` feature process
-    /// pages one at a time regardless of this value.
+    /// Defaults to `2`. A value of `0` is treated as `1`, and the effective
+    /// value is clamped to the host's available parallelism so a large value
+    /// cannot spawn an unbounded number of threads. Pages share the detector's
+    /// thread pool while each in-flight page can use up to four recognizer
+    /// workers, so keep this close to the host's core count divided by the
+    /// recognizer worker count. Builds with the `ort` feature process pages one
+    /// at a time regardless of this value.
     pub concurrency: usize,
 }
 
@@ -86,7 +96,8 @@ impl PagesOptions {
         Self::default()
     }
 
-    /// Sets the maximum number of pages held in flight (`0` is treated as `1`).
+    /// Sets the maximum number of pages held in flight (`0` is treated as `1`,
+    /// and the effective value is clamped to the host's available parallelism).
     #[must_use]
     pub fn with_concurrency(mut self, concurrency: usize) -> Self {
         self.concurrency = concurrency;
@@ -142,7 +153,9 @@ impl OronoOcr {
         let concurrency = if cfg!(feature = "ort") {
             1
         } else {
-            options.concurrency.max(1)
+            let available =
+                std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+            effective_page_concurrency(options.concurrency, available)
         };
         let source = Mutex::new(PageSource::new(pages.into_iter().enumerate()));
         let (result_tx, result_rx) =
@@ -239,6 +252,37 @@ mod tests {
 
     fn page() -> DynamicImage {
         DynamicImage::new_rgb8(64, 64)
+    }
+
+    #[test]
+    fn effective_concurrency_is_clamped_to_one_and_available_parallelism() {
+        for (requested, available, expected) in [
+            (0usize, 8usize, 1usize),
+            (1, 8, 1),
+            (2, 8, 2),
+            (4, 4, 4),
+            (8, 4, 4),
+            (usize::MAX, 8, 8),
+            (usize::MAX, 1, 1),
+            (2, 0, 1),
+        ] {
+            assert_eq!(
+                effective_page_concurrency(requested, available),
+                expected,
+                "requested={requested} available={available}"
+            );
+        }
+    }
+
+    #[test]
+    fn huge_concurrency_processes_all_pages_without_panicking() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = engine(&calls);
+        let pages: Vec<DynamicImage> = (0..4).map(|_| page()).collect();
+        let options = PagesOptions::default().with_concurrency(usize::MAX);
+        let results = engine.recognize_pages(pages, &options);
+        assert_eq!(results.len(), 4);
+        assert!(results.iter().all(Result::is_ok));
     }
 
     #[test]
