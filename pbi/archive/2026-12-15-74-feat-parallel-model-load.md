@@ -75,5 +75,5 @@ grep -n "pub(crate) fn from_bundle" -A20 src/backend/tract.rs
 `docs/eval/2026-12-15-perf-round2-spike.md` の H6: synthetic、cold でロード 453.5 → 326.5 ms（-28.0%）、ページ p95 -11.5%、ピーク RSS +6.7%、出力一致 10/10。
 
 ## Definition of Done
-- [ ] A/B 結果を `docs/eval/` に記録し、CHANGELOG を更新する
+- [x] A/B 結果を `docs/eval/` に記録し、CHANGELOG を更新する
 - [ ] CI が通り main にマージされる

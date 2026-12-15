@@ -76,5 +76,5 @@ grep -n "fn load_recognizer\|fn fallback_plan\|fn concretize" src/backend/tract.
 `docs/eval/2026-12-15-perf-round2-spike.md` の H3: synthetic で認識中央値 100.5 → 79.4 ms（-21.0%）、ページ中央値 -5.2%、出力一致 10/10。演算単体では縦横とも 24〜28% 短くなり、14 形状でビット一致した。
 
 ## Definition of Done
-- [ ] A/B 結果を `docs/eval/` に記録し、CHANGELOG を更新する
+- [x] A/B 結果を `docs/eval/` に記録し、CHANGELOG を更新する
 - [ ] CI が通り main にマージされる

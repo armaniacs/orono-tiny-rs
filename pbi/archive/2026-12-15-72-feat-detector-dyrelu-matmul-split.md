@@ -76,5 +76,5 @@ grep -n "fn load_detector_with\|fn rewrite_pairwise_max_reduces" src/backend/tra
 `docs/eval/2026-12-15-perf-round2-spike.md` の H1a: synthetic でページ中央値 454.3 → 361.4 ms（-20.4%）、検出中央値 354.7 → 259.8 ms（-26.7%）、出力一致 10/10。組み合わせ（H1a + H3 + H6）では 4 データセット全 46 ページが一致した。
 
 ## Definition of Done
-- [ ] A/B 結果を `docs/eval/` に記録し、CHANGELOG を更新する
+- [x] A/B 結果を `docs/eval/` に記録し、CHANGELOG を更新する
 - [ ] CI が通り main にマージされる
