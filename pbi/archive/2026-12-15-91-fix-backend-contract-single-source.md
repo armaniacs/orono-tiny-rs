@@ -93,5 +93,5 @@ grep -n "unexpected koume input length\|unexpected recognizer input\|validate_ko
 - [x] 全 BDD シナリオが自動テスト・既存テストで固定されパスする
 - [x] 重複していた定数・検証・形状選択が共有実装に統合されている
 - [x] 必須チェックと `cargo check --features ort` が通る
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] ドキュメント（rustdoc・CHANGELOG の必要な記載）更新済み
