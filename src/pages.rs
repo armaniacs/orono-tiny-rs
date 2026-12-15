@@ -101,8 +101,9 @@ pub struct PagesOptions {
     /// cannot spawn an unbounded number of threads. Pages share the detector's
     /// thread pool while each in-flight page can use up to four recognizer
     /// workers, so keep this close to the host's core count divided by the
-    /// recognizer worker count. Builds with the `ort` feature process pages one
-    /// at a time regardless of this value.
+    /// recognizer worker count. Backends that serialize inference internally
+    /// (such as the `ort` backend) process pages one at a time regardless of
+    /// this value.
     ///
     /// The limit applies to page images held in flight by the call itself. An
     /// eagerly materialized collection (for example `Vec<DynamicImage>`) already
@@ -147,6 +148,11 @@ impl OronoOcr {
     /// call. An eagerly materialized collection (for example
     /// `Vec<DynamicImage>`) already holds all of its images in memory
     /// regardless of [`PagesOptions::concurrency`].
+    ///
+    /// Pages run concurrently up to [`PagesOptions::concurrency`] when the
+    /// engine's backend supports parallel inference. Backends that serialize
+    /// inference internally (such as the `ort` backend) process pages one at a
+    /// time regardless of `options.concurrency`.
     pub fn recognize_pages<P, I>(
         &self,
         pages: I,
@@ -180,8 +186,8 @@ impl OronoOcr {
     /// [`OronoError::Inference`] for the index that was being fetched, and no
     /// further pages are pulled from the iterator.
     ///
-    /// Builds with the `ort` feature process one page at a time and ignore
-    /// `options.concurrency`.
+    /// Backends that serialize inference internally (such as the `ort`
+    /// backend) process one page at a time and ignore `options.concurrency`.
     pub fn recognize_pages_with<P, I, F>(&self, pages: I, options: &PagesOptions, mut sink: F)
     where
         P: Borrow<DynamicImage> + Send,
@@ -189,12 +195,12 @@ impl OronoOcr {
         I::IntoIter: Send,
         F: FnMut(usize, Result<Vec<TextLine>, OronoError>) -> ControlFlow<()>,
     {
-        let concurrency = if cfg!(feature = "ort") {
-            1
-        } else {
+        let concurrency = if self.backend.supports_parallel_pages() {
             let available =
                 std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
             effective_page_concurrency(options.concurrency, available)
+        } else {
+            1
         };
         let source = Mutex::new(PageSource::new(pages.into_iter()));
         let (result_tx, result_rx) =
@@ -301,6 +307,99 @@ mod tests {
 
     fn page() -> DynamicImage {
         DynamicImage::new_rgb8(64, 64)
+    }
+
+    struct OverlapBackend {
+        active: Mutex<usize>,
+        ready: std::sync::Condvar,
+        max_active: Arc<AtomicUsize>,
+        supports_parallel_pages: bool,
+    }
+
+    impl OverlapBackend {
+        fn new(supports_parallel_pages: bool) -> (Self, Arc<AtomicUsize>) {
+            let max_active = Arc::new(AtomicUsize::new(0));
+            (
+                Self {
+                    active: Mutex::new(0),
+                    ready: std::sync::Condvar::new(),
+                    max_active: Arc::clone(&max_active),
+                    supports_parallel_pages,
+                },
+                max_active,
+            )
+        }
+
+        fn engine(self) -> OronoOcr {
+            OronoOcr::from_backend(Box::new(self), OronoConfig::default())
+                .expect("valid config must construct")
+        }
+    }
+
+    impl InferenceBackend for OverlapBackend {
+        fn supports_parallel_pages(&self) -> bool {
+            self.supports_parallel_pages
+        }
+
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+            let mut active = self
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *active += 1;
+            self.max_active.fetch_max(*active, Ordering::SeqCst);
+            self.ready.notify_all();
+            if *active < 2 {
+                let (guard, _) = self
+                    .ready
+                    .wait_timeout(active, std::time::Duration::from_millis(250))
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                active = guard;
+            }
+            *active -= 1;
+            self.ready.notify_all();
+            Ok(vec![0.0; 2 * 1024 * 1024])
+        }
+
+        fn run_recognizer(
+            &self,
+            _orientation: Orientation,
+            batch: usize,
+            frames: usize,
+            _x: &[f32],
+        ) -> Result<(usize, Vec<f32>), OronoError> {
+            Ok((frames, vec![0.0; batch * frames * VOCAB_SIZE]))
+        }
+    }
+
+    #[test]
+    fn pages_run_concurrently_when_backend_supports_parallel_pages() {
+        let (backend, max_active) = OverlapBackend::new(true);
+        let engine = backend.engine();
+        let pages: Vec<DynamicImage> = (0..2).map(|_| page()).collect();
+        let results = engine.recognize_pages(pages, &PagesOptions::default().with_concurrency(2));
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(Result::is_ok));
+        assert_eq!(
+            max_active.load(Ordering::SeqCst),
+            2,
+            "pages must overlap when the backend supports parallel pages"
+        );
+    }
+
+    #[test]
+    fn pages_are_serialized_when_backend_does_not_support_parallel_pages() {
+        let (backend, max_active) = OverlapBackend::new(false);
+        let engine = backend.engine();
+        let pages: Vec<DynamicImage> = (0..3).map(|_| page()).collect();
+        let results = engine.recognize_pages(pages, &PagesOptions::default().with_concurrency(2));
+        assert_eq!(results.len(), 3);
+        assert!(results.iter().all(Result::is_ok));
+        assert_eq!(
+            max_active.load(Ordering::SeqCst),
+            1,
+            "pages must not overlap when the backend does not support parallel pages"
+        );
     }
 
     #[test]
