@@ -74,4 +74,4 @@ sed -n '440,485p' src/backend/tract.rs
 ## Definition of Done
 - [x] 直列化のテストと既存テストが通り、必須チェックが通る
 - [x] doc と CHANGELOG の説明が実装と一致している
-- [ ] CI が通り main にマージされる
+- [x] CI が通り main にマージされる

@@ -77,4 +77,4 @@ grep -n "fn load_recognizer\|fn fallback_plan\|fn concretize" src/backend/tract.
 
 ## Definition of Done
 - [x] A/B 結果を `docs/eval/` に記録し、CHANGELOG を更新する
-- [ ] CI が通り main にマージされる
+- [x] CI が通り main にマージされる

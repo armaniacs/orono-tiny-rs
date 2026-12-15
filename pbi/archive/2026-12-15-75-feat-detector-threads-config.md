@@ -79,4 +79,4 @@ grep -n "intra_threads\|plan_cache_capacity" src/config.rs
 
 ## Definition of Done
 - [x] CHANGELOG と README を更新する
-- [ ] CI が通り main にマージされる
+- [x] CI が通り main にマージされる

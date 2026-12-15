@@ -76,4 +76,4 @@ grep -n "pub(crate) fn from_bundle" -A20 src/backend/tract.rs
 
 ## Definition of Done
 - [x] A/B 結果を `docs/eval/` に記録し、CHANGELOG を更新する
-- [ ] CI が通り main にマージされる
+- [x] CI が通り main にマージされる

@@ -68,4 +68,4 @@ grep -n "let mut tract" src/backend/ort.rs
 ## Definition of Done
 - [x] `cargo check --features ort --tests` が警告なしで通る
 - [x] 既定ビルドの必須チェックが通る
-- [ ] CI が通り main にマージされる
+- [x] CI が通り main にマージされる
