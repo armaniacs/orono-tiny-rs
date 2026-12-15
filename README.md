@@ -44,6 +44,46 @@ for line in lines {
 
 検出と認識を分けて呼び出す 2 段階 API（`detect` / `recognize_detected`）も提供します。`pdfukei` の `OcrBackend` へ接続する実装例は [`docs/pdfukei-integration.md`](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/pdfukei-integration.md) および [`examples/pdfukei_adapter.rs`](examples/pdfukei_adapter.rs) を参照してください。
 
+### 複数のページを同時に処理する
+
+`OronoOcr` は `Send + Sync` なので、1 つのエンジンを `Arc` などで共有し、複数スレッドから `recognize_shared` / `detect_shared` / `recognize_detected_shared` を呼べます。既存の `&mut self` メソッドは同じ処理への薄いラッパです。
+
+```rust
+use std::sync::Arc;
+use orono_tiny::{OronoConfig, OronoOcr};
+
+let mut ocr = OronoOcr::from_dir("./orono-tiny-models", OronoConfig::default())?;
+ocr.warmup()?;
+let ocr = Arc::new(ocr);
+
+let pages = vec![image::open("page1.png")?, image::open("page2.png")?];
+let results: Vec<_> = std::thread::scope(|scope| {
+    let handles: Vec<_> = pages
+        .iter()
+        .map(|page| {
+            let ocr = Arc::clone(&ocr);
+            scope.spawn(move || ocr.recognize_shared(page))
+        })
+        .collect();
+    handles
+        .into_iter()
+        .map(|handle| handle.join().expect("worker must not panic"))
+        .collect()
+});
+```
+
+- 複数ページを同時に処理するための便利 API（`recognize_pages` / `recognize_pages_with`）もあります。ページ数とスレッド予算の関係は次の節を参照してください。
+- `plan_cache_capacity` を `Some(n)`（n > 0）にした場合は、従来どおり認識器の呼び出しが内部 Mutex で直列化されます。並列化の対象は既定の容量 0 の経路です。
+
+### スレッド予算
+
+既定では、エンジン 1 つあたりの内部スレッドを検出と認識で次のように抑えています。
+
+- 検出器のプール: 最大 4 スレッド（`OronoConfig::detector_threads` で変更可。`1` はプールなし）
+- 認識ワーカー: 1 ページあたり最大 4 スレッド
+
+1 つのエンジンを共有してページを同時に処理すると、検出器のプールは全ページで共有されますが、ページごとの認識ワーカーは独立に動きます。スレッド数の目安は「検出器プール（最大 4）+ 同時に処理するページ数 × 4（認識ワーカー）」です。たとえば 8 コアのホストでは 2 ページ同時が目安になります。複数のエンジンを並べる場合は、エンジンごとに同じ予算がかかるので、`with_detector_threads` を下げるなどして合計がコアを超えないようにしてください。
+
 ## 推論ランタイムと実測ベンチマーク（合成 5 分類・`--release`）
 
 Apple M1 (`macos` / `aarch64`) における権利クリアな合成 10 頁（`1200x1600`、`--release`、`--warmup 1 --runs 2`）での実測サマリです。詳細なカテゴリ別数値・再現手順・ルビ観察所見・ローカル実スキャン対 PP-OCRv6 比較手順は [評価レポート](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-12-ppocrv6-comparison.md) を参照してください。

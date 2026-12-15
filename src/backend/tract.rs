@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use tract_onnx::prelude::*;
 
@@ -122,6 +122,16 @@ impl<K: Eq + Hash + Copy, V> BoundedCache<K, V> {
 /// Shared-ownership runnable plan (`into_runnable` returns `Arc`-wrapped plans).
 type SharedPlan = Arc<TypedRunnableModel>;
 
+/// Builds the plan cache only when concretized plans are enabled, so the
+/// default symbolic path never takes a lock.
+fn plan_cache_for(capacity: usize) -> Option<Mutex<BoundedCache<PlanKey, SharedPlan>>> {
+    if capacity == 0 {
+        None
+    } else {
+        Some(Mutex::new(BoundedCache::new(capacity)))
+    }
+}
+
 /// Pure-Rust inference backend built on `tract-onnx`.
 pub(crate) struct TractBackend {
     detector: SharedPlan,
@@ -131,14 +141,20 @@ pub(crate) struct TractBackend {
     /// built or run (PBI-61 probed 1000 shapes without a failure). Built on
     /// first use so loading does not pay for optimizing them.
     recognizer_fallback: [OnceLock<Result<SharedPlan, String>>; 2],
-    plans: BoundedCache<PlanKey, SharedPlan>,
+    /// Concretized plan cache; `None` when `plan_cache_capacity` is `0`, so the
+    /// default symbolic path never takes a lock.
+    ///
+    /// With `Some(_)`, the mutex is held across the whole recognizer call
+    /// (including inference), serializing concurrent pages as before the
+    /// shared-engine API existed.
+    plans: Option<Mutex<BoundedCache<PlanKey, SharedPlan>>>,
     /// `0` disables concretized plans entirely (`OronoConfig::plan_cache_capacity`).
     plan_cache_capacity: usize,
     /// Test seam: lets real-model tests vary the worker count, which otherwise
     /// follows the host CPU count and cannot be pinned.
     recognizer_workers: Option<usize>,
     #[cfg(test)]
-    plan_stats: PlanCacheStats,
+    plan_stats: Mutex<PlanCacheStats>,
 }
 
 /// Plan cache hit/miss record, kept out of release builds so the hot path
@@ -206,16 +222,81 @@ impl TractBackend {
                 )
             },
         )?;
+        let plans = plan_cache_for(plan_cache_capacity);
         Ok(Self {
             detector,
             recognizer_base: [base_v, base_h],
             recognizer_fallback,
-            plans: BoundedCache::new(plan_cache_capacity),
+            plans,
             plan_cache_capacity,
             recognizer_workers: None,
             #[cfg(test)]
-            plan_stats: PlanCacheStats::default(),
+            plan_stats: Mutex::new(PlanCacheStats::default()),
         })
+    }
+
+    /// Locks the concretized plan cache, recovering from a poisoned mutex so a
+    /// panicking page does not take the shared engine down with it.
+    fn lock_plans(
+        plans: &Mutex<BoundedCache<PlanKey, SharedPlan>>,
+    ) -> MutexGuard<'_, BoundedCache<PlanKey, SharedPlan>> {
+        plans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    fn record_hit(&self, key: PlanKey) {
+        let mut stats = self
+            .plan_stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stats.hits += 1;
+        stats.hit_keys.push(key);
+    }
+
+    #[cfg(test)]
+    fn record_miss(&self, key: PlanKey) {
+        let mut stats = self
+            .plan_stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stats.misses += 1;
+        stats.miss_keys.push(key);
+    }
+
+    #[cfg(test)]
+    fn plan_stats_snapshot(&self) -> PlanCacheStats {
+        self.plan_stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    #[cfg(test)]
+    fn reset_plan_stats(&self) {
+        *self
+            .plan_stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = PlanCacheStats::default();
+    }
+
+    #[cfg(test)]
+    fn plan_cache_len(&self) -> usize {
+        self.plans
+            .as_ref()
+            .map_or(0, |plans| Self::lock_plans(plans).len())
+    }
+
+    #[cfg(test)]
+    fn prebuild_missing_plans_for_test(&self, batches: &[RecognizerBatch]) -> Vec<PlanKey> {
+        match &self.plans {
+            Some(plans) if self.plan_cache_capacity > 0 => {
+                let mut cache = Self::lock_plans(plans);
+                self.prebuild_missing_plans(&mut cache, batches)
+            }
+            _ => Vec::new(),
+        }
     }
 
     #[cfg(test)]
@@ -226,7 +307,8 @@ impl TractBackend {
     /// Returns the cached concretized plan for `(vertical, batch, frames)`,
     /// building and caching it on a miss.
     fn concretized_plan(
-        &mut self,
+        &self,
+        cache: &mut BoundedCache<PlanKey, SharedPlan>,
         vertical: bool,
         batch: usize,
         frames: usize,
@@ -236,25 +318,19 @@ impl TractBackend {
             batch,
             frames,
         };
-        if self.plans.get(&key).is_some() {
+        if cache.get(&key).is_some() {
             #[cfg(test)]
-            {
-                self.plan_stats.hits += 1;
-                self.plan_stats.hit_keys.push(key);
-            }
+            self.record_hit(key);
             return Ok(());
         }
         #[cfg(test)]
-        {
-            self.plan_stats.misses += 1;
-            self.plan_stats.miss_keys.push(key);
-        }
+        self.record_miss(key);
         let plan = concretize(
             &self.recognizer_base[orientation_index(vertical)],
             batch,
             frames,
         )?;
-        self.plans.insert_if_absent(key, plan);
+        cache.insert_if_absent(key, plan);
         Ok(())
     }
 
@@ -265,10 +341,11 @@ impl TractBackend {
     /// inference starts, so a page with several new shapes pays for them one
     /// after another. Keys beyond the cache capacity are left to the serial
     /// path: building them here would evict plans this same call still needs.
-    fn prebuild_missing_plans(&mut self, batches: &[RecognizerBatch]) -> Vec<PlanKey> {
-        if self.plan_cache_capacity == 0 {
-            return Vec::new();
-        }
+    fn prebuild_missing_plans(
+        &self,
+        cache: &mut BoundedCache<PlanKey, SharedPlan>,
+        batches: &[RecognizerBatch],
+    ) -> Vec<PlanKey> {
         let mut missing: Vec<PlanKey> = Vec::new();
         for request in batches {
             if validate_recognizer_input(request.batch, request.frames, request.input.len())
@@ -281,7 +358,7 @@ impl TractBackend {
                 batch: request.batch,
                 frames: request.frames,
             };
-            if !self.plans.contains(&key) && !missing.contains(&key) {
+            if !cache.contains(&key) && !missing.contains(&key) {
                 missing.push(key);
             }
         }
@@ -303,11 +380,8 @@ impl TractBackend {
             // back to the symbolic plan exactly as before.
             if let Ok(plan) = plan {
                 #[cfg(test)]
-                {
-                    self.plan_stats.misses += 1;
-                    self.plan_stats.miss_keys.push(key);
-                }
-                self.plans.insert_if_absent(key, plan);
+                self.record_miss(key);
+                cache.insert_if_absent(key, plan);
                 inserted.push(key);
             }
         }
@@ -315,26 +389,24 @@ impl TractBackend {
     }
 
     fn cached_recognizer_plan(
-        &mut self,
+        &self,
+        cache: &mut BoundedCache<PlanKey, SharedPlan>,
         vertical: bool,
         batch: usize,
         frames: usize,
     ) -> Option<SharedPlan> {
-        if self.plan_cache_capacity == 0 {
-            return None;
-        }
         let key = PlanKey {
             vertical,
             batch,
             frames,
         };
-        let _ = self.concretized_plan(vertical, batch, frames);
-        self.plans.get(&key).cloned()
+        let _ = self.concretized_plan(cache, vertical, batch, frames);
+        cache.get(&key).cloned()
     }
 }
 
 impl InferenceBackend for TractBackend {
-    fn run_detector(&mut self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+    fn run_detector(&self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError> {
         let size = KOUME_INPUT_SIZE;
         if x.len() != 3 * size * size {
             return Err(OronoError::Inference(format!(
@@ -366,23 +438,25 @@ impl InferenceBackend for TractBackend {
     }
 
     fn run_recognizer(
-        &mut self,
+        &self,
         orientation: Orientation,
         batch: usize,
         frames: usize,
         x: &[f32],
     ) -> Result<(usize, Vec<f32>), OronoError> {
         let vertical = orientation == Orientation::Vertical;
-        let plan = if validate_recognizer_input(batch, frames, x.len()).is_ok() {
-            self.cached_recognizer_plan(vertical, batch, frames)
-        } else {
-            None
-        };
         let index = orientation_index(vertical);
         let (base, cell) = (
             &self.recognizer_base[index],
             &self.recognizer_fallback[index],
         );
+        let plan = match &self.plans {
+            Some(plans) if validate_recognizer_input(batch, frames, x.len()).is_ok() => {
+                let mut cache = Self::lock_plans(plans);
+                self.cached_recognizer_plan(&mut cache, vertical, batch, frames)
+            }
+            _ => None,
+        };
         run_recognizer_with_plans(
             plan,
             || fallback_plan(base, cell),
@@ -398,32 +472,66 @@ impl InferenceBackend for TractBackend {
     }
 
     fn run_recognizer_batches(
-        &mut self,
+        &self,
+        batches: Vec<RecognizerBatch>,
+    ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
+        match &self.plans {
+            Some(plans) => {
+                let mut cache = Self::lock_plans(plans);
+                self.run_recognizer_batches_inner(Some(&mut cache), batches)
+            }
+            None => self.run_recognizer_batches_inner(None, batches),
+        }
+    }
+}
+
+impl TractBackend {
+    fn run_recognizer_batches_inner(
+        &self,
+        mut cache: Option<&mut BoundedCache<PlanKey, SharedPlan>>,
         batches: Vec<RecognizerBatch>,
     ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
         // The first lookup of a prebuilt key was already counted as its miss.
-        let mut prebuilt = self.prebuild_missing_plans(&batches);
-        let prepared: Vec<Option<SharedPlan>> = batches
-            .iter()
-            .map(|request| {
-                let vertical = request.orientation == Orientation::Vertical;
-                if validate_recognizer_input(request.batch, request.frames, request.input.len())
-                    .is_err()
-                {
-                    return None;
+        let mut prebuilt = match cache.as_deref_mut() {
+            Some(cache) => {
+                if self.plan_cache_capacity == 0 {
+                    Vec::new()
+                } else {
+                    self.prebuild_missing_plans(cache, &batches)
                 }
-                let key = PlanKey {
-                    vertical,
-                    batch: request.batch,
-                    frames: request.frames,
-                };
-                if let Some(position) = prebuilt.iter().position(|built| *built == key) {
-                    prebuilt.swap_remove(position);
-                    return self.plans.get(&key).cloned();
-                }
-                self.cached_recognizer_plan(vertical, request.batch, request.frames)
-            })
-            .collect();
+            }
+            None => Vec::new(),
+        };
+        let mut prepared: Vec<Option<SharedPlan>> = Vec::with_capacity(batches.len());
+        for request in &batches {
+            if validate_recognizer_input(request.batch, request.frames, request.input.len())
+                .is_err()
+            {
+                prepared.push(None);
+                continue;
+            }
+            let Some(cache) = cache.as_deref_mut() else {
+                prepared.push(None);
+                continue;
+            };
+            let vertical = request.orientation == Orientation::Vertical;
+            let key = PlanKey {
+                vertical,
+                batch: request.batch,
+                frames: request.frames,
+            };
+            if let Some(position) = prebuilt.iter().position(|built| *built == key) {
+                prebuilt.swap_remove(position);
+                prepared.push(cache.get(&key).cloned());
+                continue;
+            }
+            prepared.push(self.cached_recognizer_plan(
+                cache,
+                vertical,
+                request.batch,
+                request.frames,
+            ));
+        }
         let jobs: Vec<_> = batches.into_iter().zip(prepared).collect();
         let workers = self.recognizer_parallelism();
         let (bases, cells) = (&self.recognizer_base, &self.recognizer_fallback);
@@ -1050,6 +1158,13 @@ mod tests {
     }
 
     #[test]
+    fn plan_cache_is_absent_at_capacity_zero() {
+        assert!(plan_cache_for(0).is_none());
+        assert!(plan_cache_for(1).is_some());
+        assert!(plan_cache_for(MAX_PLAN_CACHE_ENTRIES).is_some());
+    }
+
+    #[test]
     fn plan_cache_capacity_covers_a_mixed_orientation_page() {
         // Measured on synthetic 31-line pages (docs/adr/0002): both orientations
         // together need 32 distinct plans. LRU still misses every revisit beyond
@@ -1189,7 +1304,7 @@ mod tests {
 
         let bundle =
             ModelBundle::from_dir(&dir, true).expect("verified bundle must load from models dir");
-        let mut backend = TractBackend::from_bundle(&bundle, MAX_PLAN_CACHE_ENTRIES)
+        let backend = TractBackend::from_bundle(&bundle, MAX_PLAN_CACHE_ENTRIES)
             .expect("tract backend must build");
 
         // Koume detector parity.
@@ -1936,7 +2051,7 @@ mod tests {
     #[test]
     #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
     fn prebuild_builds_each_missing_key_once() {
-        let (mut backend, _) = real_backend().expect("set ORONO_MODELS_DIR");
+        let (backend, _) = real_backend().expect("set ORONO_MODELS_DIR");
         let batches = vec![
             zero_batch(Orientation::Vertical, 1, 8),
             zero_batch(Orientation::Vertical, 1, 8),
@@ -1945,16 +2060,17 @@ mod tests {
         ];
         let results = backend.run_recognizer_batches(batches);
         assert!(results.iter().all(Result::is_ok));
-        assert_eq!(backend.plan_stats.misses, 3);
-        assert_eq!(distinct(&backend.plan_stats.miss_keys), 3);
-        assert_eq!(backend.plan_stats.hits, 1);
-        assert_eq!(backend.plans.len(), 3);
+        let stats = backend.plan_stats_snapshot();
+        assert_eq!(stats.misses, 3);
+        assert_eq!(distinct(&stats.miss_keys), 3);
+        assert_eq!(stats.hits, 1);
+        assert_eq!(backend.plan_cache_len(), 3);
 
         let again = vec![
             zero_batch(Orientation::Horizontal, 2, 16),
             zero_batch(Orientation::Vertical, 3, 8),
         ];
-        assert!(backend.prebuild_missing_plans(&again).is_empty());
+        assert!(backend.prebuild_missing_plans_for_test(&again).is_empty());
     }
 
     /// Keys beyond the capacity are not prebuilt, so a call never evicts plans
@@ -1963,14 +2079,14 @@ mod tests {
     #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
     fn prebuild_stops_at_the_cache_capacity() {
         let bundle = ModelBundle::from_dir(&models_dir(), true).expect("set ORONO_MODELS_DIR");
-        let mut backend = TractBackend::from_bundle(&bundle, 2).unwrap();
+        let backend = TractBackend::from_bundle(&bundle, 2).unwrap();
         let batches = vec![
             zero_batch(Orientation::Vertical, 1, 8),
             zero_batch(Orientation::Vertical, 2, 8),
             zero_batch(Orientation::Vertical, 3, 8),
         ];
-        assert_eq!(backend.prebuild_missing_plans(&batches).len(), 2);
-        assert_eq!(backend.plans.len(), 2);
+        assert_eq!(backend.prebuild_missing_plans_for_test(&batches).len(), 2);
+        assert_eq!(backend.plan_cache_len(), 2);
     }
 
     /// `plan_cache_capacity = 0` must never concretize: a whole mixed page runs
@@ -1982,8 +2098,9 @@ mod tests {
         let vocab = bundle.vocab.clone();
         let mut backend = TractBackend::from_bundle(&bundle, 0).unwrap();
         recognize_synthetic_page(&mut backend, &vocab, &mixed_page());
-        assert_eq!(backend.plan_stats.misses + backend.plan_stats.hits, 0);
-        assert_eq!(backend.plans.len(), 0);
+        let stats = backend.plan_stats_snapshot();
+        assert_eq!(stats.misses + stats.hits, 0);
+        assert_eq!(backend.plan_cache_len(), 0);
         assert!(backend
             .recognizer_fallback
             .iter()
@@ -2071,7 +2188,7 @@ mod tests {
         backend.set_recognizer_workers(Some(4));
         let lines = synthetic_lines(31, Orientation::Horizontal);
         recognize_synthetic_page(&mut backend, &vocab, &lines);
-        let stats = backend.plan_stats.clone();
+        let stats = backend.plan_stats_snapshot();
         println!(
             "31 lines: misses={} hits={} distinct_miss_keys={}",
             stats.misses,
@@ -2088,14 +2205,12 @@ mod tests {
         let (mut backend, vocab) = real_backend().expect("set ORONO_MODELS_DIR");
         backend.set_recognizer_workers(Some(4));
         warm_like_engine(&mut backend);
-        let warm_keys = backend.plan_stats.miss_keys.clone();
-        backend.plan_stats = PlanCacheStats::default();
+        let warm_keys = backend.plan_stats_snapshot().miss_keys;
+        backend.reset_plan_stats();
         let lines = synthetic_lines(31, Orientation::Horizontal);
         recognize_synthetic_page(&mut backend, &vocab, &lines);
-        let reused = warm_keys
-            .iter()
-            .filter(|key| backend.plan_stats.hit_keys.contains(key))
-            .count();
+        let hits = backend.plan_stats_snapshot().hit_keys;
+        let reused = warm_keys.iter().filter(|key| hits.contains(key)).count();
         println!("warmup keys reused by page: {reused}/{}", warm_keys.len());
         // Batch-1 warmup shapes only match single-line chunks in the 8- or
         // 32-frame bucket, so a low reuse rate is expected on a varied page.
@@ -2109,15 +2224,13 @@ mod tests {
         backend.set_recognizer_workers(Some(4));
         let lines = mixed_page();
         recognize_synthetic_page(&mut backend, &vocab, &lines);
-        let first_distinct = distinct(&backend.plan_stats.miss_keys);
+        let first_distinct = distinct(&backend.plan_stats_snapshot().miss_keys);
         assert!(first_distinct > 16, "page must exceed the former 16 slots");
-        backend.plan_stats = PlanCacheStats::default();
+        backend.reset_plan_stats();
         recognize_synthetic_page(&mut backend, &vocab, &lines);
-        println!(
-            "mixed page: distinct keys={first_distinct}, pass2 misses={}",
-            backend.plan_stats.misses
-        );
-        assert_eq!(backend.plan_stats.misses, 0);
+        let pass2_misses = backend.plan_stats_snapshot().misses;
+        println!("mixed page: distinct keys={first_distinct}, pass2 misses={pass2_misses}");
+        assert_eq!(pass2_misses, 0);
     }
 
     /// Resident set size of this process in KiB, read from `ps` (macOS/Linux).
@@ -2149,7 +2262,7 @@ mod tests {
         let after_first = rss_kib();
         recognize_synthetic_page(&mut backend, &vocab, &lines);
         let after_second = rss_kib();
-        let entries = backend.plans.len();
+        let entries = backend.plan_cache_len();
         if let (Some(before), Some(first), Some(second)) = (before, after_first, after_second) {
             let delta = second.saturating_sub(before);
             println!(
@@ -2213,12 +2326,12 @@ mod tests {
         let mut max_page_distinct = 0usize;
         for page in &pages {
             let image = image::open(page).expect("page must decode");
-            backend.plan_stats = PlanCacheStats::default();
-            let detected = crate::detect::detect_lines(&mut backend, &image, &config)
+            backend.reset_plan_stats();
+            let detected = crate::detect::detect_lines(&backend, &image, &config)
                 .expect("detection must succeed");
-            crate::recognize::recognize_lines(&mut backend, &vocab, &image, &detected, &config)
+            crate::recognize::recognize_lines(&backend, &vocab, &image, &detected, &config)
                 .expect("recognition must succeed");
-            let stats = &backend.plan_stats;
+            let stats = backend.plan_stats_snapshot();
             let keys: Vec<PlanKey> = stats
                 .hit_keys
                 .iter()
@@ -2247,7 +2360,7 @@ mod tests {
             "pages={} hits={total_hits} misses={total_misses} max_distinct_keys_per_page={max_page_distinct} \
              cache_entries={} capacity={MAX_PLAN_CACHE_ENTRIES} RSS {rss_start:?} -> {rss_end:?} KiB",
             pages.len(),
-            backend.plans.len()
+            backend.plan_cache_len()
         );
         for ((vertical, frames), count) in &frames_histogram {
             println!(

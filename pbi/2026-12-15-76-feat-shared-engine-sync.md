@@ -36,13 +36,13 @@ Scenario: ワーカーの panic
 ```
 
 ## 受け入れ基準
-- [ ] `OronoOcr` が既定ビルドで `Send + Sync` になる（コンパイル時アサーションで固定する）
-- [ ] 同時に呼べる `&self` の API を追加する。案: `recognize_shared(&self, &DynamicImage)` と `detect_shared`。名前と、既存 `&mut self` メソッドをこれらの薄いラッパにするかは設計で決めて doc に書く
-- [ ] `InferenceBackend` の内部を分け、検出器（不変の `Arc` plan）と認識器（容量 0 は不変、`Some(n)` は `Mutex`）を `&self` で呼べるようにする。既存の公開 API とシグネチャは変えない
-- [ ] 既定では内部スレッドの合計が過剰にならないようにする（検出器プール最大 4、認識ワーカー最大 4）。同時処理時の方針は PBI-75 と合わせて決め、doc に書く
-- [ ] 1 つのモデルを共有した構成で、同時 1 / 2 / 3 / 4 のスループットとピーク RSS を記録する（複製エンジン構成との比較を含む）
-- [ ] 4 データセット全ページで、同時処理のテキストと縦横別の行数が直列と一致する
-- [ ] `cargo test` / `clippy -D warnings` / `fmt` / `check --no-default-features` が通る
+- [x] `OronoOcr` が既定ビルドで `Send + Sync` になる（コンパイル時アサーションで固定する）
+- [x] 同時に呼べる `&self` の API を追加する。案: `recognize_shared(&self, &DynamicImage)` と `detect_shared`。名前と、既存 `&mut self` メソッドをこれらの薄いラッパにするかは設計で決めて doc に書く
+- [x] `InferenceBackend` の内部を分け、検出器（不変の `Arc` plan）と認識器（容量 0 は不変、`Some(n)` は `Mutex`）を `&self` で呼べるようにする。既存の公開 API とシグネチャは変えない
+- [x] 既定では内部スレッドの合計が過剰にならないようにする（検出器プール最大 4、認識ワーカー最大 4）。同時処理時の方針は PBI-75 と合わせて決め、doc に書く
+- [x] 1 つのモデルを共有した構成で、同時 1 / 2 / 3 / 4 のスループットとピーク RSS を記録する（複製エンジン構成との比較を含む）
+- [x] 4 データセット全ページで、同時処理のテキストと縦横別の行数が直列と一致する
+- [x] `cargo test` / `clippy -D warnings` / `fmt` / `check --no-default-features` が通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -95,5 +95,5 @@ grep -n "trait InferenceBackend" -A30 src/backend/mod.rs
 6. ort backend は変更しない。`ort` feature のビルドでは `Sync` 境界を満たさない場合に備え、`#[cfg]` で型境界を分ける（既定ビルドを優先）。
 
 ## Definition of Done
-- [ ] README の使い方に追記し、CHANGELOG を更新する
+- [x] README の使い方に追記し、CHANGELOG を更新する
 - [ ] CI が通り main にマージされる

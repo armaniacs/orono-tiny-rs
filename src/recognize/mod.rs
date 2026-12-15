@@ -209,7 +209,7 @@ fn append_padded_crop(
 /// Lines sharing `(orientation, frame bucket)` are batched up to `config.max_batch_size`.
 /// Lines that cannot be rectified are returned with empty text and confidence `0.0`.
 pub(crate) fn recognize_lines(
-    backend: &mut dyn InferenceBackend,
+    backend: &dyn InferenceBackend,
     vocab: &Vocab,
     image: &DynamicImage,
     lines: &[DetectedLine],
@@ -223,7 +223,7 @@ pub(crate) fn recognize_lines(
 /// `grouping` only changes the batching key (and therefore the padded tensor
 /// width); rectification, decoding and the returned line order are identical.
 pub(crate) fn recognize_lines_with(
-    backend: &mut dyn InferenceBackend,
+    backend: &dyn InferenceBackend,
     vocab: &Vocab,
     image: &DynamicImage,
     lines: &[DetectedLine],
@@ -249,7 +249,7 @@ pub(crate) fn recognize_lines_with(
 // Two independent budgets are injected so tests can shrink each one separately.
 #[allow(clippy::too_many_arguments)]
 fn recognize_lines_with_budget(
-    backend: &mut dyn InferenceBackend,
+    backend: &dyn InferenceBackend,
     vocab: &Vocab,
     image: &DynamicImage,
     lines: &[DetectedLine],
@@ -489,12 +489,12 @@ mod tests {
             self.parallelism.max(1)
         }
 
-        fn run_detector(&mut self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
             Err(OronoError::Inference("unused".to_string()))
         }
 
         fn run_recognizer(
-            &mut self,
+            &self,
             orientation: Orientation,
             batch: usize,
             frames: usize,
@@ -547,7 +547,7 @@ mod tests {
         }
 
         fn run_recognizer_batches(
-            &mut self,
+            &self,
             batches: Vec<RecognizerBatch>,
         ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
             if let Some(sizes) = &self.batch_sizes {
@@ -581,12 +581,12 @@ mod tests {
             self.parallelism.max(1)
         }
 
-        fn run_detector(&mut self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
             Err(OronoError::Inference("unused".to_string()))
         }
 
         fn run_recognizer(
-            &mut self,
+            &self,
             orientation: Orientation,
             batch: usize,
             frames: usize,
@@ -748,12 +748,12 @@ mod tests {
             2
         }
 
-        fn run_detector(&mut self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
             Err(OronoError::Inference("unused".to_string()))
         }
 
         fn run_recognizer(
-            &mut self,
+            &self,
             _orientation: Orientation,
             _batch: usize,
             _frames: usize,
@@ -1091,12 +1091,12 @@ mod tests {
         };
         let run = |budget: usize| {
             let calls = Calls::default();
-            let mut backend = RecordingBackend {
+            let backend = RecordingBackend {
                 calls: calls.clone(),
                 ..RecordingBackend::default()
             };
             let out = recognize_lines_with_budget(
-                &mut backend,
+                &backend,
                 &vocab,
                 &image,
                 &lines,
@@ -1163,13 +1163,13 @@ mod tests {
 
         let run = |budget: usize| {
             let sizes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let mut backend = RecordingBackend {
+            let backend = RecordingBackend {
                 parallelism: 4,
                 batch_sizes: Some(sizes.clone()),
                 ..RecordingBackend::default()
             };
             let out = recognize_lines_with_budget(
-                &mut backend,
+                &backend,
                 &vocab,
                 &image,
                 &lines,
@@ -1221,13 +1221,13 @@ mod tests {
 
         for parallelism in [1, 2, 4] {
             for max_batch_size in [1, 32] {
-                let (mut backend, calls) = content_backend(parallelism);
+                let (backend, calls) = content_backend(parallelism);
                 let config = OronoConfig {
                     max_batch_size,
                     ..OronoConfig::default()
                 };
                 let out = recognize_lines_with(
-                    &mut backend,
+                    &backend,
                     &vocab,
                     &image,
                     &lines,
@@ -1282,9 +1282,9 @@ mod tests {
         };
 
         let run = |grouping: Grouping| {
-            let (mut backend, calls) = content_backend(4);
-            let out = recognize_lines_with(&mut backend, &vocab, &image, &lines, &config, grouping)
-                .unwrap();
+            let (backend, calls) = content_backend(4);
+            let out =
+                recognize_lines_with(&backend, &vocab, &image, &lines, &config, grouping).unwrap();
             (out, calls)
         };
         let (bucket, bucket_calls) = run(Grouping::Bucket);
@@ -1609,13 +1609,13 @@ mod tests {
             horizontal_width(200.0, 135.0),
         ];
 
-        let mut bucket_backend = RecordingBackend {
+        let bucket_backend = RecordingBackend {
             parallelism: 4,
             ..RecordingBackend::default()
         };
         let bucket_calls = bucket_backend.calls.clone();
         recognize_lines_with(
-            &mut bucket_backend,
+            &bucket_backend,
             &vocab,
             &image,
             &lines,
@@ -1628,13 +1628,13 @@ mod tests {
         assert_eq!(bucket_calls[0].1, 3, "bucket groups all three lines");
         assert_eq!(bucket_calls[0].2, 32, "bucket rounds up to 32 frames");
 
-        let mut exact_backend = RecordingBackend {
+        let exact_backend = RecordingBackend {
             parallelism: 4,
             ..RecordingBackend::default()
         };
         let exact_calls = exact_backend.calls.clone();
         recognize_lines_with(
-            &mut exact_backend,
+            &exact_backend,
             &vocab,
             &image,
             &lines,
@@ -1666,24 +1666,18 @@ mod tests {
             horizontal_width(150.0, 126.0),
             horizontal_width(200.0, 135.0),
         ];
-        let mut backend = RecordingBackend {
+        let backend = RecordingBackend {
             mark_each_step: true,
             ..RecordingBackend::default()
         };
 
-        let exact = recognize_lines_with(
-            &mut backend,
-            &vocab,
-            &image,
-            &lines,
-            &config,
-            Grouping::Exact,
-        )
-        .unwrap();
+        let exact =
+            recognize_lines_with(&backend, &vocab, &image, &lines, &config, Grouping::Exact)
+                .unwrap();
         assert_eq!(exact.len(), lines.len());
         for (index, line) in lines.iter().enumerate() {
             let alone = recognize_lines(
-                &mut backend,
+                &backend,
                 &vocab,
                 &image,
                 std::slice::from_ref(line),
@@ -1712,20 +1706,13 @@ mod tests {
         parallelism: usize,
     ) -> (Vec<(String, u32)>, Shapes) {
         let vocab = test_vocab();
-        let (mut backend, calls) = content_backend(parallelism);
+        let (backend, calls) = content_backend(parallelism);
         let config = OronoConfig {
             max_batch_size,
             ..OronoConfig::default()
         };
-        let out = recognize_lines_with(
-            &mut backend,
-            &vocab,
-            &page(),
-            lines,
-            &config,
-            Grouping::Bucket,
-        )
-        .unwrap();
+        let out = recognize_lines_with(&backend, &vocab, &page(), lines, &config, Grouping::Bucket)
+            .unwrap();
         let texts = out
             .into_iter()
             .map(|line| (line.text, line.recognition_confidence.to_bits()))
@@ -1843,7 +1830,7 @@ mod tests {
             TractBackend::from_bundle(&bundle, crate::backend::MAX_PLAN_CACHE_ENTRIES)
                 .expect("tract backend must build");
         let image = image::open(&page).expect("fixture page must decode");
-        let detected = crate::detect::detect_lines(&mut backend, &image, &OronoConfig::default())
+        let detected = crate::detect::detect_lines(&backend, &image, &OronoConfig::default())
             .expect("detection must succeed");
         assert!(
             !detected.is_empty(),
@@ -1856,7 +1843,7 @@ mod tests {
             backend.set_recognizer_workers(Some(workers));
             for max_batch_size in [1, 4, 16] {
                 let config = OronoConfig::default().with_max_batch_size(max_batch_size);
-                let out = recognize_lines(&mut backend, &bundle.vocab, &image, &detected, &config)
+                let out = recognize_lines(&backend, &bundle.vocab, &image, &detected, &config)
                     .expect("recognition must succeed");
                 let texts: Vec<String> = out.into_iter().map(|line| line.text).collect();
                 match &baseline {

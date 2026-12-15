@@ -231,3 +231,129 @@ fn e2e_rendered_page_matches_ground_truth_transcript() {
         "mean CER vs ground truth must stay within 10%, got {mean_cer:.4}"
     );
 }
+
+fn collect_pngs(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .expect("dataset directory must be readable")
+        .map(|entry| entry.expect("dir entry").path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect_pngs(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "png") {
+            out.push(path);
+        }
+    }
+}
+
+fn dataset_dirs() -> Vec<PathBuf> {
+    match std::env::var("ORONO_E2E_PAGE_DIRS") {
+        Ok(value) if !value.trim().is_empty() => value
+            .split(':')
+            .filter(|entry| !entry.trim().is_empty())
+            .map(PathBuf::from)
+            .collect(),
+        _ => [
+            "eval-local/synthetic",
+            "eval-local/long_lines/set",
+            "eval-local/long_lines/set127_10",
+            "eval-local/drill/kokugo",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect(),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct PageSignature {
+    texts: Vec<String>,
+    vertical: usize,
+    horizontal: usize,
+}
+
+fn page_signature(lines: &[orono_tiny::TextLine]) -> PageSignature {
+    PageSignature {
+        texts: lines.iter().map(|line| line.text.clone()).collect(),
+        vertical: lines
+            .iter()
+            .filter(|line| line.orientation == orono_tiny::Orientation::Vertical)
+            .count(),
+        horizontal: lines
+            .iter()
+            .filter(|line| line.orientation == orono_tiny::Orientation::Horizontal)
+            .count(),
+    }
+}
+
+fn assert_shared_parity(engine: OronoOcr, pages: &[image::DynamicImage], label: &str) {
+    let mut engine = engine;
+    let serial: Vec<PageSignature> = pages
+        .iter()
+        .map(|page| page_signature(&engine.recognize(page).expect("serial recognize")))
+        .collect();
+    let engine = std::sync::Arc::new(engine);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let concurrent: Vec<std::sync::Mutex<Option<PageSignature>>> = (0..pages.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            let engine = std::sync::Arc::clone(&engine);
+            let next = &next;
+            let concurrent = &concurrent;
+            scope.spawn(move || loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if index >= pages.len() {
+                    break;
+                }
+                let lines = engine
+                    .recognize_shared(&pages[index])
+                    .expect("concurrent recognize");
+                *concurrent[index].lock().unwrap() = Some(page_signature(&lines));
+            });
+        }
+    });
+    for (index, serial) in serial.iter().enumerate() {
+        let concurrent = concurrent[index].lock().unwrap().take().unwrap();
+        assert_eq!(
+            &concurrent,
+            serial,
+            "{label}: page {} differs between serial and concurrent runs",
+            pages[index].width()
+        );
+    }
+    println!("{label}: {} pages match serial output", pages.len());
+}
+
+#[test]
+#[ignore = "requires ORONO_MODELS_DIR and eval-local datasets via ORONO_E2E_PAGE_DIRS"]
+fn shared_engine_concurrent_pages_match_serial() {
+    let dir = models_dir();
+    assert!(dir.exists(), "models dir not found: {}", dir.display());
+    let mut paths = Vec::new();
+    for dataset in dataset_dirs() {
+        collect_pngs(&dataset, &mut paths);
+    }
+    assert!(
+        paths.len() >= 46,
+        "expected all 46 evaluated pages, got {}",
+        paths.len()
+    );
+    let pages: Vec<image::DynamicImage> = paths
+        .iter()
+        .map(|path| image::open(path).expect("page must decode"))
+        .collect();
+
+    let mut default_engine =
+        OronoOcr::from_dir(&dir, OronoConfig::default()).expect("engine must load");
+    default_engine.warmup().expect("warmup must succeed");
+    assert_shared_parity(default_engine, &pages, "default");
+
+    let cached_config = OronoConfig::default().with_plan_cache_capacity(Some(4));
+    let mut cached_engine =
+        OronoOcr::from_dir(&dir, cached_config).expect("cached engine must load");
+    cached_engine.warmup().expect("warmup must succeed");
+    assert_shared_parity(cached_engine, &pages, "plan_cache_capacity=Some(4)");
+}

@@ -47,7 +47,7 @@ pub(crate) fn check_input_size(width: u32, height: u32) -> Result<(), OronoError
 
 /// Runs the full detection pipeline for one page image.
 pub(crate) fn detect_lines(
-    backend: &mut dyn InferenceBackend,
+    backend: &dyn InferenceBackend,
     image: &DynamicImage,
     config: &OronoConfig,
 ) -> Result<Vec<DetectedLine>, OronoError> {
@@ -141,12 +141,12 @@ mod tests {
     }
 
     impl InferenceBackend for PaintedBackend {
-        fn run_detector(&mut self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
             Ok(self.logits.clone())
         }
 
         fn run_recognizer(
-            &mut self,
+            &self,
             _orientation: Orientation,
             _batch: usize,
             _frames: usize,
