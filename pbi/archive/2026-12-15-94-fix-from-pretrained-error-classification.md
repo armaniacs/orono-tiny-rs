@@ -33,12 +33,12 @@ Scenario: 構造的に壊れた語彙はダウンロードせず元のエラー�
 ```
 
 ## 受け入れ基準
-- [ ] `from_pretrained` の初回ロード失敗を判定する内部関数（例: `is_cache_recoverable_error(&OronoError) -> bool`）を導入し、`MissingModelFile` / `ChecksumMismatch` / `ModelFormat` のみを `true` とする
-- [ ] `Io`（権限・通常ファイル以外・サイズ超過など）と `InvalidVocab` はダウンロードを試みず、元の `OronoError` をそのまま返す
-- [ ] 再取得可能と判定された場合だけ `download::ensure_official_models` を呼び、その後の再ロードを行う。成功パスの二重読み込み挙動と既存のキャッシュ高速パスは維持する
-- [ ] 判定関数の単体テストですべての該当 variant と境界（`Io` の各 `ErrorKind`、`InvalidVocab`、再取得可能 3 種）を確認する
-- [ ] `cargo clippy --all-targets --features download -- -D warnings` / `cargo test --features download --lib` / `cargo test --features download --test download_flow` が通る
-- [ ] 公開 API は変更しない
+- [x] `from_pretrained` の初回ロード失敗を判定する内部関数（例: `is_cache_recoverable_error(&OronoError) -> bool`）を導入し、`MissingModelFile` / `ChecksumMismatch` / `ModelFormat` のみを `true` とする
+- [x] `Io`（権限・通常ファイル以外・サイズ超過など）と `InvalidVocab` はダウンロードを試みず、元の `OronoError` をそのまま返す
+- [x] 再取得可能と判定された場合だけ `download::ensure_official_models` を呼び、その後の再ロードを行う。成功パスの二重読み込み挙動と既存のキャッシュ高速パスは維持する
+- [x] 判定関数の単体テストですべての該当 variant と境界（`Io` の各 `ErrorKind`、`InvalidVocab`、再取得可能 3 種）を確認する
+- [x] `cargo clippy --all-targets --features download -- -D warnings` / `cargo test --features download --lib` / `cargo test --features download --test download_flow` が通る
+- [x] 公開 API は変更しない
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -89,8 +89,8 @@ grep -n "MissingModelFile\|ChecksumMismatch\|ModelFormat\|InvalidVocab\|OronoErr
 - ダウンロード失敗時は現行どおり `OronoError::Download` を返す。元のローカルエラーを添えるかは別判断とし、本 PBI では再取得可能な失敗に対するフォールバックの挙動を変えない。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストで固定されパスする
-- [ ] 非再取得エラーでダウンロードが呼ばれず元のエラーが返る
-- [ ] 既存の `download_flow` テストとキャッシュ成功パスが通る
+- [x] 全 BDD シナリオが自動テストで固定されパスする
+- [x] 非再取得エラーでダウンロードが呼ばれず元のエラーが返る
+- [x] 既存の `download_flow` テストとキャッシュ成功パスが通る
 - [ ] コードレビュー完了
-- [ ] ドキュメント（必要なら rustdoc の `from_pretrained` 説明）更新済み
+- [x] ドキュメント（必要なら rustdoc の `from_pretrained` 説明）更新済み
