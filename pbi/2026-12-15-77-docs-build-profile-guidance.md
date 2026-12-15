@@ -22,12 +22,12 @@ Scenario: 書かれた設定でビルドできる
 ```
 
 ## 受け入れ基準
-- [ ] README に節を追加する（設定例は次の 2 つ）
+- [x] README に節を追加する（設定例は次の 2 つ）
   - `[profile.release] lto = "fat"`、`codegen-units = 1`
   - `[profile.dev.package."*"] opt-level = 3`
-- [ ] 計測値は `docs/eval/2026-12-15-perf-round2-spike.md` の H8 を引用し、ホスト（Apple M1）と条件を書く。他の環境での効果は保証しないと書く
-- [ ] LTO によるビルド時間の増加（クリーンビルドで約 5.5 分）も書く
-- [ ] `docs/pdfukei-integration.md` の利用側の説明にも 1 文で参照を足す
+- [x] 計測値は `docs/eval/2026-12-15-perf-round2-spike.md` の H8 を引用し、ホスト（Apple M1）と条件を書く。他の環境での効果は保証しないと書く
+- [x] LTO によるビルド時間の増加（クリーンビルドで約 5.5 分）も書く
+- [x] `docs/pdfukei-integration.md` の利用側の説明にも 1 文で参照を足す
 
 ## テスト戦略（t_wadaスタイル）
 

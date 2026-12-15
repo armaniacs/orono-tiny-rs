@@ -77,6 +77,8 @@ ocr-orono-ort = ["ocr-orono", "orono-tiny/ort"]
 | モデル事前同梱・完全オフライン | `OronoOcr::from_dir(dir, config)` | 既定で公式 SHA-256 を検証 |
 | 初回起動時自動取得 | `OronoOcr::from_pretrained(cache_dir, config)`（`--features download`） | 固定 HF コミットから取得→SHA-256 検証→同一 FS アトミックリネーム |
 
+利用側アプリのビルド設定（release の LTO や、dev での依存クレート最適化）は [README の「性能を引き出すビルド設定」](../README.md#性能を引き出すビルド設定) を参照してください。
+
 ---
 
 ## 6. 参照サンプルの検証コマンド
