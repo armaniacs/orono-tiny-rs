@@ -133,8 +133,8 @@ Reach は 1〜5 の相対指標、Impact は 3 / 2 / 1 / 0.5 / 0.25、Confidence
 | 69 | [2026-12-15-69-backlog-optional-ruby-filter.md](archive/2026-12-15-69-backlog-optional-ruby-filter.md) | ルビ行を任意で除外する後処理（既定は無効） | backlog | 68 | Low | 5 | #90 | ARCHIVED |
 | 77 | [2026-12-15-77-docs-build-profile-guidance.md](archive/2026-12-15-77-docs-build-profile-guidance.md) | README に推奨ビルド設定（LTO、dev での依存最適化）を書く | docs | なし | Medium | 1 | #90 | ARCHIVED |
 | 89 | [2026-12-15-89-fix-readme-relative-link.md](archive/2026-12-15-89-fix-readme-relative-link.md) | README の計測記録への相対リンクを絶対 URL に揃える | fix | 77 | Low | 1 | #90 | ARCHIVED |
-| 79 | [2026-12-15-79-backlog-remaining-op-hotspots.md](archive/2026-12-15-79-backlog-remaining-op-hotspots.md) | 第 2 ラウンドで残った演算のホットスポットの調査 | backlog | 71, 72, 73 | Low | 2 | 未PR | ARCHIVED |
-| 90 | [2026-12-15-90-feat-detector-reduce-max-axis2.md](archive/2026-12-15-90-feat-detector-reduce-max-axis2.md) | 検出器の軸 2 方向 `Reduce<Max>` を専用演算で速くする | feat | 79 | High | 1 | 未PR | ARCHIVED |
+| 79 | [2026-12-15-79-backlog-remaining-op-hotspots.md](archive/2026-12-15-79-backlog-remaining-op-hotspots.md) | 第 2 ラウンドで残った演算のホットスポットの調査 | backlog | 71, 72, 73 | Low | 2 | #94 | ARCHIVED |
+| 90 | [2026-12-15-90-feat-detector-reduce-max-axis2.md](archive/2026-12-15-90-feat-detector-reduce-max-axis2.md) | 検出器の軸 2 方向 `Reduce<Max>` を専用演算で速くする | feat | 79 | High | 1 | #94 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 
