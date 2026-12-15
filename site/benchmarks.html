@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f1e9">
+  <title>orono-tiny | バージョン別の速度と精度 — 初期版から v0.2.4 まで</title>
+  <meta name="description" content="orono-tiny の初期版から v0.2.4 までの速度・メモリ・CER の変化を、Apple M1 で測った記録でたどる。">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@500;700&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="page-history">
+  <header class="site-header" id="top">
+    <a class="brand" href="index.html">orono-tiny</a>
+    <nav aria-label="主要">
+      <a href="index.html#pipeline">パイプライン</a>
+      <a href="index.html#usage">使い方</a>
+      <a href="index.html#bench">実測</a>
+      <a href="benchmarks.html" aria-current="page">変遷</a>
+      <a href="index.html#limits">制限</a>
+      <a class="nav-docs" href="https://docs.rs/orono-tiny/0.2.4/orono_tiny/index.html">docs.rs</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="history-hero" aria-labelledby="history-title">
+      <div class="wrap">
+        <p class="meta">Measurement history · 2026-12-12 → 2026-12-16</p>
+        <h1 id="history-title">速さの変遷を、<br>数字でたどる。</h1>
+        <p class="lead">2026-12-12 の初版計測から v0.2.4 まで、Apple M1 上で同じ合成 10 頁を測り続けた記録です。途中で入ったのは、検出器の演算書き換え、認識器のバッチ計画、内部並列化、メモリ優先の既定への変更。そのたびに出力と CER が変わっていないことを確認してきました。</p>
+
+        <div class="stat-grid" role="list" aria-label="主要な変化">
+          <div class="stat-card" role="listitem">
+            <p class="stat-value">2356.2 <span>ms</span></p>
+            <p class="stat-label">初期版 tract の 1 頁中央値（2026-12-12、当時の条件）</p>
+          </div>
+          <div class="stat-card" role="listitem">
+            <p class="stat-value">336.9 <span>ms</span></p>
+            <p class="stat-label">v0.2.4 tract の 1 頁中央値（2026-12-16、interleaved A/B）</p>
+          </div>
+          <div class="stat-card" role="listitem">
+            <p class="stat-value">4.2<span>×</span></p>
+            <p class="stat-label">同一条件で測った v0.2.0 → v0.2.4 の短縮（1418.5 → 336.9 ms）</p>
+          </div>
+          <div class="stat-card" role="listitem">
+            <p class="stat-value">46<span>/46</span></p>
+            <p class="stat-label">リリース間比較で一致した出力ページ数（テキスト・行数・縦横）</p>
+          </div>
+        </div>
+
+        <p class="history-note">初期版のページは <a href="versions/initial/index.html">アーカイブ</a> としてそのまま残しています。当時の計測値 2356.2 ms は集計条件が異なる参考値ですが、その後の比較はすべて <a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-16-release-baseline-comparison.md">基準比較レポート</a> の同じ手順で測っています。</p>
+      </div>
+    </section>
+
+    <section class="section bench history-chart" id="timeline-chart" aria-labelledby="chart-title">
+      <div class="wrap">
+        <h2 id="chart-title">1 頁の処理時間は、<br>どう縮んだか。</h2>
+        <p class="lead">2026-12-16 の基準比較は v0.2.0 / v0.2.1 / v0.2.3 / v0.2.4 を同じバイナリ条件・同じデータで交互に実行した値。初期版は 2026-12-12 の別条件での実測を参考として並べています。</p>
+
+        <div class="bars history-bars" aria-hidden="true">
+          <div class="bar-row bar-row-reference">
+            <span class="bar-name">初期版<span class="bar-sub">2026-12-12</span></span>
+            <div class="bar-track"><div class="bar-fill" style="--w: 100%"></div></div>
+            <span class="bar-value">2356.2 ms</span>
+          </div>
+          <div class="bar-row">
+            <span class="bar-name">v0.2.0</span>
+            <div class="bar-track"><div class="bar-fill" style="--w: 60.2%"></div></div>
+            <span class="bar-value">1418.5 ms</span>
+          </div>
+          <div class="bar-row">
+            <span class="bar-name">v0.2.1</span>
+            <div class="bar-track"><div class="bar-fill" style="--w: 19.9%"></div></div>
+            <span class="bar-value">468.9 ms</span>
+          </div>
+          <div class="bar-row">
+            <span class="bar-name">v0.2.3</span>
+            <div class="bar-track"><div class="bar-fill" style="--w: 14.6%"></div></div>
+            <span class="bar-value">344.6 ms</span>
+          </div>
+          <div class="bar-row">
+            <span class="bar-name">v0.2.4</span>
+            <div class="bar-track"><div class="bar-fill" style="--w: 14.3%"></div></div>
+            <span class="bar-value">336.9 ms</span>
+          </div>
+        </div>
+        <p class="bench-caption">synthetic 10 頁（1200×1600）の 1 頁中央値。バーの長さは 2356.2 ms を 100% とした比率。v0.2.2 は相対計測のみ記録しているため、この絶対値グラフには載せていません。</p>
+
+        <div class="table-scroll" role="region" aria-labelledby="baseline-table-caption" tabindex="0">
+          <table class="bench-table">
+            <caption id="baseline-table-caption">同一条件の基準比較（2026-12-16、synthetic 10 頁、tract・既定）</caption>
+            <thead>
+              <tr>
+                <th scope="col">バージョン</th>
+                <th scope="col">Load</th>
+                <th scope="col">1 頁中央値</th>
+                <th scope="col">p95</th>
+                <th scope="col">検出</th>
+                <th scope="col">認識</th>
+                <th scope="col">Peak RSS</th>
+                <th scope="col">平均 CER</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">v0.2.0</th><td>758.5 ms</td><td>1418.5 ms</td><td>1641.1 ms</td><td>1334.9 ms</td><td>78.4 ms</td><td>701.3 MiB</td><td>0.1383</td></tr>
+              <tr><th scope="row">v0.2.1</th><td>462.7 ms</td><td>468.9 ms</td><td>503.2 ms</td><td>365.1 ms</td><td>103.8 ms</td><td>293.4 MiB</td><td>0.1383</td></tr>
+              <tr><th scope="row">v0.2.3</th><td>362.9 ms</td><td>344.6 ms</td><td>369.7 ms</td><td>262.5 ms</td><td>82.7 ms</td><td>330.3 MiB</td><td>0.1383</td></tr>
+              <tr><th scope="row">v0.2.4</th><td>352.4 ms</td><td>336.9 ms</td><td>358.9 ms</td><td>254.8 ms</td><td>82.9 ms</td><td>332.4 MiB</td><td>0.1383</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="bench-note">3 ラウンドの interleaved A/B、<code>--warmup 1 --runs 3</code>、release ビルド。ピーク RSS は <code>/usr/bin/time -l</code> のプロセス全体の最大値。数値はホストの負荷や熱状態で揺れるため、同じ手順で測った差分と出力一致を重視しています。</p>
+      </div>
+    </section>
+
+    <section class="section history-versions" id="versions" aria-labelledby="versions-title">
+      <div class="wrap">
+        <h2 id="versions-title">バージョンごとに、<br>何が変わったか。</h2>
+        <p class="lead">速度の改善は主に <code>tract</code>（既定の純 Rust ランタイム）で積み重ねたもの。各バージョンで、認識テキスト・行数・CER を保ったまま何を変えたのかを並べます。</p>
+
+        <ol class="timeline">
+          <li class="version-card">
+            <div class="version-head">
+              <p class="version-tag">v0.1.0 / v0.1.1</p>
+              <p class="version-date">2026-12-12</p>
+            </div>
+            <h3>初期実装 — 純 Rust の二段階パイプライン</h3>
+            <p>行検出 <code>koume</code> と縦横別の行認識 <code>kibinago_v / kibinago_h</code> を、OpenCV 非依存の純 Rust で実装。既定は <code>tract</code>、任意で <code>ort</code> を選べました。</p>
+            <dl class="version-stats">
+              <div><dt>tract 1 頁中央値</dt><dd>2356.2 ms</dd></div>
+              <div><dt>ort（4T）1 頁中央値</dt><dd>675.6 ms</dd></div>
+              <div><dt>tract 初回ロード</dt><dd>1169.5 ms</dd></div>
+              <div><dt>非ルビ 4 分類 CER</dt><dd>0.40%</dd></div>
+              <div><dt>全 5 分類 CER</dt><dd>13.83%</dd></div>
+            </dl>
+            <p class="version-links"><a href="versions/initial/index.html">初期版アーカイブを見る</a><a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-12-ppocrv6-comparison.md">当時の比較レポート</a></p>
+          </li>
+
+          <li class="version-card">
+            <div class="version-head">
+              <p class="version-tag">v0.1.2</p>
+              <p class="version-date">2026-12-13</p>
+            </div>
+            <h3>内部並列化と、8 フレームのバケット統合</h3>
+            <p>検出の前後処理・行の射影変換・認識器バッチ・CTC デコードを標準ライブラリのスコープ付きスレッドで並列化（PBI-16）。近い長さの行を 8 フレーム単位のバケットへまとめ（PBI-17）、ホットループのコピー排除（PBI-18）と CTC の <code>f32::exp</code> 化（PBI-19）も入りました。</p>
+            <dl class="version-stats">
+              <div><dt>20 行頁の認識</dt><dd>877.4 → 511.1 ms <span>-41.8%</span></dd></div>
+              <div><dt>20 行頁の合計</dt><dd>5368.6 → 3944.3 ms <span>-26.5%</span></dd></div>
+              <div><dt>合成 10 頁の合計</dt><dd>1883.2 → 1374.6 ms <span>-27.0%</span></dd></div>
+              <div><dt>CTC 200 step デコード</dt><dd>7.33 → 5.71 ms <span>-22%</span></dd></div>
+              <div><dt>合成 10 頁 CER</dt><dd>13.83% <span>不変</span></dd></div>
+            </dl>
+            <p class="version-note">ページ時間の数値はシステム負荷の変動を含む参考値。CER と出力は全ページで一致しました。</p>
+          </li>
+
+          <li class="version-card">
+            <div class="version-head">
+              <p class="version-tag">v0.2.0</p>
+              <p class="version-date">2026-12-14</p>
+            </div>
+            <h3>境界の整備と、チューニングの基準点</h3>
+            <p>公開 API の安定化、入力サイズ・メモリ予算・出力契約の厳格化を進めた版。速度改善の次のラウンドでは、この版を基準点として 0.2.0 → 0.2.1 の比較を行いました。</p>
+            <dl class="version-stats">
+              <div><dt>1 頁中央値（基準比較）</dt><dd>1418.5 ms</dd></div>
+              <div><dt>初回ロード</dt><dd>758.5 ms</dd></div>
+              <div><dt>ピーク RSS</dt><dd>701.3 MiB</dd></div>
+              <div><dt>合成 10 頁 CER</dt><dd>0.1383</dd></div>
+            </dl>
+          </li>
+
+          <li class="version-card">
+            <div class="version-head">
+              <p class="version-tag">v0.2.1</p>
+              <p class="version-date">2026-12-15</p>
+            </div>
+            <h3>検出器の高速化と、メモリ優先の既定へ</h3>
+            <p>検出器に専用の 4 スレッドプールと <code>ReduceMax</code> のグラフ書き換えを導入（PBI-64）。並行して、認識器の固定形状 plan cache の既定容量を 32 から 0 に変更し（PBI-70）、速度よりメモリを優先する既定にしました。</p>
+            <dl class="version-stats">
+              <div><dt>0.2.0 → 0.2.1 の頁中央値</dt><dd>1363.7 → 452.8 ms <span>-67%</span></dd></div>
+              <div><dt>検出中央値</dt><dd>-72%</dd></div>
+              <div><dt>初回ロード</dt><dd>-41%</dd></div>
+              <div><dt>ピーク RSS</dt><dd>682.2 → 295.3 MiB <span>-57%</span></dd></div>
+              <div><dt>認識中央値（既定変更の影響）</dt><dd>+36.4%</dd></div>
+            </dl>
+            <p class="version-note">認識だけを見ると遅くなりますが、検出の短縮が上回り、ページ時間は短くなりました。出力一致は 10/10 ページ、CER は不変です。速さを優先する場合は <code>with_plan_cache_capacity(Some(32))</code> で旧既定に戻せます。</p>
+          </li>
+
+          <li class="version-card">
+            <div class="version-head">
+              <p class="version-tag">v0.2.2</p>
+              <p class="version-date">2026-12-15</p>
+            </div>
+            <h3>第 2 ラウンド — 検出・認識・ロードをそれぞれ短く</h3>
+            <p>検出器の DyReLU 型活性化の行列積を 4 グループに分割（PBI-72）、認識器の ReLU を単項演算化（PBI-73）、3 モデルの並列ロードとシンボリック plan の事前構築（PBI-74）。共有エンジン（PBI-76）と <code>recognize_pages</code>（PBI-80）、任意のルビ除外（PBI-69）も加わりました。</p>
+            <dl class="version-stats">
+              <div><dt>0.2.1 → 0.2.2 の頁中央値</dt><dd>-24.2〜-26.1%</dd></div>
+              <div><dt>初回ロード</dt><dd>-27.8〜-37.7%</dd></div>
+              <div><dt>検出中央値</dt><dd>-25.1〜-27.4%</dd></div>
+              <div><dt>認識中央値</dt><dd>-21.0〜-24.2%</dd></div>
+              <div><dt>並列ページ（2 同時）</dt><dd>+35.2%（合成）/ +61.7%（drill）</dd></div>
+            </dl>
+            <p class="version-note">4 データセット 46 ページで出力が一致。ピーク RSS は並列ロードなどの影響で +4.6〜+15.9% 程度上昇しました。共有エンジンの並列化では、合成 10 頁のスループットが 3.016 → 4.078 pages/s になり、出力ハッシュも一致しています。</p>
+          </li>
+
+          <li class="version-card">
+            <div class="version-head">
+              <p class="version-tag">v0.2.3</p>
+              <p class="version-date">2026-12-15</p>
+            </div>
+            <h3>exact frame width（任意）と、軸 2 ReduceMax の専用演算</h3>
+            <p>各行を本来のフレーム幅で推論する任意設定 <code>exact_frame_width</code> を追加（PBI-78）。さらに検出器の軸 2 方向 <code>Reduce&lt;Max&gt;</code> を連続行で畳み込む専用演算へ置き換えました（PBI-90）。</p>
+            <dl class="version-stats">
+              <div><dt>exact width: 127 行頁の頁中央値</dt><dd>-32.0%</dd></div>
+              <div><dt>exact width: 127 行頁の認識</dt><dd>-41.8%</dd></div>
+              <div><dt>exact width: 127 行頁のピーク RSS</dt><dd>-27.4%</dd></div>
+              <div><dt>exact width: 合成の頁中央値</dt><dd>-2.8%</dd></div>
+              <div><dt>ReduceMaxAxis2: 頁中央値</dt><dd>-4.1%（検出 -3.8%、p95 -7.6%）</dd></div>
+            </dl>
+            <p class="version-note">exact width は信頼できる正解の 3 データセット 30 ページで CER と出力が一致しましたが、drill では 16 ページ中 10 ページで出力が変わったため任意設定のままです。ReduceMaxAxis2 は全 46 ページで出力一致、検出ロジットもビット一致しました。</p>
+          </li>
+
+          <li class="version-card">
+            <div class="version-head">
+              <p class="version-tag">v0.2.4</p>
+              <p class="version-date">2026-12-16</p>
+            </div>
+            <h3>aarch64 NEON の ReduceMax と、内部の整理</h3>
+            <p>検出器の軸 2・軸 3 方向 <code>Reduce&lt;Max&gt;</code> を aarch64 NEON で実装。NaN と <code>-0.0</code> の比較規則をスカラー実装と同じに保ちました。あわせて、モデル入出力契約の共通化、認識バッチ計画の純関数化、panic 変換の共通化、<code>from_pretrained</code> のエラー分類、ページ並列判定の実行時能力化（PBI-91〜96）を入れています。</p>
+            <dl class="version-stats">
+              <div><dt>0.2.3 → 0.2.4 合成の頁中央値</dt><dd>344.6 → 336.9 ms <span>-2.2%</span></dd></div>
+              <div><dt>検出中央値</dt><dd>-2.9%（合成）</dd></div>
+              <div><dt>32 行頁 / 127 行頁の頁中央値</dt><dd>-1.1% / +0.1%</dd></div>
+              <div><dt>初回ロード</dt><dd>-2.9%〜-7.7%</dd></div>
+              <div><dt>全 46 ページの出力と CER</dt><dd>一致・不変</dd></div>
+            </dl>
+            <p class="version-links"><a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-16-release-comparison.md">0.2.4 リリース比較</a><a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-16-release-baseline-comparison.md">基準比較レポート</a></p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section accuracy" id="accuracy" aria-labelledby="accuracy-title">
+      <div class="wrap">
+        <h2 id="accuracy-title">精度は、<br>どう変わったか。</h2>
+        <p class="lead">速度・メモリの最適化は「出力を変えない」ことを条件に進めました。既定設定の CER は初期版から v0.2.4 まで変わらず、リリース間の基準比較では毎回 46 ページの出力が一致しています。</p>
+
+        <div class="accuracy-grid">
+          <div class="accuracy-card">
+            <p class="meta">既定設定の CER（変わらない基準）</p>
+            <div class="table-scroll" role="region" aria-labelledby="accuracy-table-caption" tabindex="0">
+              <table class="paper-table">
+                <caption id="accuracy-table-caption">データセット別の平均 CER（既定設定）</caption>
+                <thead>
+                  <tr><th scope="col">データセット</th><th scope="col">頁数</th><th scope="col">平均 CER</th><th scope="col">備考</th></tr>
+                </thead>
+                <tbody>
+                  <tr><th scope="row">synthetic（全 5 分類）</th><td>10</td><td>0.1383</td><td class="cell-note">ルビを含む。v0.1.x〜v0.2.4 で不変</td></tr>
+                  <tr><th scope="row">synthetic（非ルビ 4 分類）</th><td>8</td><td>0.40%</td><td class="cell-note">初期比較の指標</td></tr>
+                  <tr><th scope="row">long_lines/set</th><td>10</td><td>0.0000</td><td class="cell-note">32 行・信頼できる正解</td></tr>
+                  <tr><th scope="row">long_lines/set127_10</th><td>10</td><td>0.7489</td><td class="cell-note">127 行・信頼できる正解</td></tr>
+                  <tr><th scope="row">drill/kokugo</th><td>16</td><td>—</td><td class="cell-note">正解がダミーのため CER 対象外。出力一致 16/16 のみ確認</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="table-scroll" role="region" aria-labelledby="category-table-caption" tabindex="0">
+              <table class="paper-table">
+                <caption id="category-table-caption">synthetic のカテゴリ別 CER（v0.1.x〜v0.2.4）</caption>
+                <thead>
+                  <tr><th scope="col">カテゴリ</th><th scope="col">平均 CER</th></tr>
+                </thead>
+                <tbody>
+                  <tr><th scope="row">horizontal</th><td>0.0000</td></tr>
+                  <tr><th scope="row">mixed</th><td>0.0041</td></tr>
+                  <tr><th scope="row">vertical_two_col</th><td>0.0034</td></tr>
+                  <tr><th scope="row">vertical_single</th><td>0.0084</td></tr>
+                  <tr><th scope="row">vertical_ruby</th><td>0.6757</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="accuracy-notes">
+            <article class="accuracy-card">
+              <p class="meta">精度が変わる唯一の操作 — ルビ除外（v0.2.2、任意）</p>
+              <h3>ルビ行を、幾何関係で除く。</h3>
+              <p><code>OronoConfig::exclude_ruby_lines</code> を有効にすると、本文行に平行かつ隣接する細く短い行だけを幾何条件で除きます。synthetic の全平均 CER は <strong>0.1383 → 0.0032</strong>、<code>vertical_ruby</code> は <strong>0.6757 → 0.0000</strong> になりました。他の 44 ページの出力は変わっていません。</p>
+              <p class="version-note">特殊なレイアウトで本文行を落とす可能性があるため既定は無効です。検出スコアや面積による閾値変更も試しましたが、短い本文行まで消えたため既定値は変えていません。</p>
+            </article>
+            <article class="accuracy-card">
+              <p class="meta">速度のための任意設定 — exact frame width（v0.2.3）</p>
+              <h3>速くなるが、出力が変わり得る。</h3>
+              <p>信頼できる正解の 30 ページでは既定と同じ出力・CER でしたが、正解が仮の drill では 16 ページ中 10 ページで出力が変わりました（例: <code>(5)</code> が <code>(5</code> になる）。速度とメモリを優先する場合だけ有効にする設定で、既定は 8 フレームバケットのままです。</p>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section sources" id="sources" aria-labelledby="sources-title">
+      <div class="wrap">
+        <h2 id="sources-title">読むための一次資料。</h2>
+        <p class="lead">このページの数値は、リポジトリの <code>docs/eval/</code> にある計測記録から抜粋しています。条件・生値・再現手順は各レポートを参照してください。</p>
+        <ul class="source-list">
+          <li><a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-12-ppocrv6-comparison.md">2026-12-12 初期評価と PP-OCRv6 比較</a><span>初期の tract / ort 比較、カテゴリ別 CER、PBI-16〜19 の付加測定</span></li>
+          <li><a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-15-tuning-round.md">2026-12-15 チューニングラウンド計測記録</a><span>0.2.0 基準、PBI-64〜68、0.2.1 の既定変更と 0.2.0 との最終比較</span></li>
+          <li><a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-15-perf-round2-spike.md">2026-12-15 第 2 ラウンド仮説検証</a><span>演算プロファイルと H1〜H8 の試作案・不採用理由</span></li>
+          <li><a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-15-perf-round2-results.md">2026-12-15 第 2 ラウンド実装後計測</a><span>PBI-72〜80・PBI-69 の A/B、出力一致 46 ページ</span></li>
+          <li><a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-15-pbi78-exact-frame-width.md">2026-12-15 exact frame width 評価</a><span>任意設定の速度・メモリ・CER と drill の出力変化</span></li>
+          <li><a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-16-release-baseline-comparison.md">2026-12-16 リリース基準比較</a><span>v0.2.0 / v0.2.1 / v0.2.3 / main の同一条件比較と再現手順</span></li>
+          <li><a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-16-release-comparison.md">2026-12-16 v0.2.3 → v0.2.4 リリース比較</a><span>全 46 ページの出力一致、CER 不変、検出 -1.9〜-2.9%</span></li>
+        </ul>
+        <p class="version-note">計測環境は Apple M1（macOS arm64、8 コア）、release ビルド、既定 feature の <code>tract</code>。データセットは <code>eval-local/</code>（リポジトリ外）にあり、画像・テキストはコミットしていません。初期測定（2026-12-12）と基準比較（2026-12-16）は条件が一部異なるため、絶対値の単純比較ではなく、同一手順で取った A/B と出力一致を根拠にしています。</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-grid">
+      <div class="footer-brand">
+        <p class="footer-mark">orono-tiny</p>
+        <p class="footer-note">日本語の縦横混在を読む、純 Rust の OCR。</p>
+      </div>
+      <nav class="footer-links" aria-label="フッター">
+        <div>
+          <p class="footer-heading">クレート</p>
+          <a href="https://docs.rs/orono-tiny/0.2.4/orono_tiny/index.html">API ドキュメント</a>
+          <a href="https://github.com/armaniacs/orono-tiny-rs">GitHub</a>
+          <a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/CHANGELOG.md">変更履歴</a>
+        </div>
+        <div>
+          <p class="footer-heading">モデル</p>
+          <a href="https://huggingface.co/Mori-kamiyama/orono-tiny">orono-tiny（HF）</a>
+          <a href="https://github.com/Mori-kamiyama/orono-ocr">orono-ocr</a>
+        </div>
+        <div>
+          <p class="footer-heading">ドキュメント</p>
+          <a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md">設計書</a>
+          <a href="index.html#bench">最新の実測</a>
+          <a href="versions/initial/index.html">初期版アーカイブ</a>
+          <a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/pbi/README.md">PBI 台帳</a>
+        </div>
+      </nav>
+    </div>
+    <div class="wrap footer-legal">
+      <p>コードは MIT OR Apache-2.0。モデル重みは Mori-kamiyama/orono-tiny（MIT）。</p>
+      <p>© 2026 orono-tiny-rs contributors</p>
+    </div>
+  </footer>
+
+  <script src="main.js" defer></script>
+</body>
+</html>
