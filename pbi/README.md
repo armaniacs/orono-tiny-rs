@@ -134,7 +134,7 @@ Reach は 1〜5 の相対指標、Impact は 3 / 2 / 1 / 0.5 / 0.25、Confidence
 | 89 | [2026-12-15-89-fix-readme-relative-link.md](archive/2026-12-15-89-fix-readme-relative-link.md) | README の計測記録への相対リンクを絶対 URL に揃える | fix | 77 | Low | 1 | #90 | ARCHIVED |
 | 79 | [2026-12-15-79-backlog-remaining-op-hotspots.md](archive/2026-12-15-79-backlog-remaining-op-hotspots.md) | 第 2 ラウンドで残った演算のホットスポットの調査 | backlog | 71, 72, 73 | Low | 2 | #94 | ARCHIVED |
 | 90 | [2026-12-15-90-feat-detector-reduce-max-axis2.md](archive/2026-12-15-90-feat-detector-reduce-max-axis2.md) | 検出器の軸 2 方向 `Reduce<Max>` を専用演算で速くする | feat | 79 | High | 1 | #94 | ARCHIVED |
-| 78 | [2026-12-15-78-backlog-optional-exact-frame-width.md](archive/2026-12-15-78-backlog-optional-exact-frame-width.md) | 認識器の入力を行本来の幅で推論する任意設定 `exact_frame_width`（既定は 8 フレームのまま） | feat | なし | Low (0.67) | 3 | - | ARCHIVED |
+| 78 | [2026-12-15-78-backlog-optional-exact-frame-width.md](archive/2026-12-15-78-backlog-optional-exact-frame-width.md) | 認識器の入力を行本来の幅で推論する任意設定 `exact_frame_width`（既定は 8 フレームのまま） | feat | なし | Low (0.67) | 3 | #95 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 
