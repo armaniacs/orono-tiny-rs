@@ -46,3 +46,16 @@
 - 速度を優先する利用者は `with_plan_cache_capacity(Some(32))` で 0.2.0 までの挙動に戻せる。
 - 横書きで 2 行以上をまとめて推論するとロジットが変わり得るため、既定設定の出力が 0.2.0 と一致することは保証しない。評価したページでは認識テキストはすべて一致した。
 - ADR 0002 の容量 32 は、固定形状 plan を使う場合の目安として有効である。
+
+## 追補: シンボリック plan の Relu の単項演算化（PBI-73）
+
+既定のシンボリック plan が固定形状 plan より遅い原因の大部分は、Relu（`Max(x, 0)`）17 ノードだった（縦 batch 4 × frames 40 で 9.5 ms 対 0.6 ms）。tract 0.23.11 の `find_most_efficient_config`（`ops/binary.rs`）は、要素数が 32 を超えると証明できるときだけ by-scalar の専用カーネル（`OptMaxByScalar`）を選ぶ。`batch` と `length` がシンボルのままだと証明できず、汎用の `Max` が残る。シンボルスコープへの下限の assertion（`batch>=1`、`length>=16`）では解消しなかった。
+
+`rewrite::relu_to_unary`（`src/backend/tract/rewrite.rs`）は、`load_recognizer` の declutter の後で、f32 の `Max(x, +0.0)`（第 2 引数がビット表現 0 のスカラー定数）を要素ごとの単項演算 `x.max(0.0)` に置き換える。ほかの定数、`Max(0, x)`、定数でない `Max` は書き換えない。tract は単項演算を前後の Q/DQ と量子化領域の `LookupTable` へ融合する。
+
+- 書き換えは固定形状 plan の元になる base モデルにも入る。`real_recognizer_relu_rewrite_keeps_logits_bit_identical` が、縦横 × 5 形状で、シンボリック plan と固定形状 plan のどちらもロジットがビット一致することを確認する（公式モデルで各 15 ノード）。
+- `x.max(0.0)` は tract の `Max` と同じ `f32::max` で、符号つきゼロと非正規化数を含む入力でビット一致する（単体テスト）。NaN は検証していない。上流で非有限値を拒否している（PBI-31、37）。
+- 固定形状 plan との差は残る（縦 batch 4 × frames 40 の行列積で 15.2 ms 対 9.8 ms）。PBI-79 で扱う。
+- tract を更新するときは、`find_most_efficient_config` の判定と `element_wise!` マクロの扱いを再確認する。
+
+計測は `docs/eval/2026-12-15-perf-round2-results.md` §PBI-73 にある。
