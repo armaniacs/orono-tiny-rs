@@ -4,11 +4,10 @@
 
 ## アクティブバックログ
 
-完了済みの PBI は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。2026-12-15 のチューニングラウンド（公開 API と純 Rust を維持したまま速度・メモリ・ロード時間・精度を改善）は PBI-63〜68 で（PBI-69 はその調査から生まれた後続バックログ）、計測記録は [docs/eval/2026-12-15-tuning-round.md](../docs/eval/2026-12-15-tuning-round.md) にあります。同日の第 2 チューニングラウンド（0.2.1 からさらに高速化する仮説の検証）から生まれた PBI は PBI-71〜80 で、仮説検証の記録は [docs/eval/2026-12-15-perf-round2-spike.md](../docs/eval/2026-12-15-perf-round2-spike.md) にあります。その実装（PBI-75 / 76 / 80 / 77）のコードレビュー指摘は PBI-81〜89 として追加しています。PBI-69・71〜76・77・80〜86・88・89 は実装済みのためアーカイブ済みです。表の順序は推奨する着手順です。
+完了済みの PBI は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。2026-12-15 のチューニングラウンド（公開 API と純 Rust を維持したまま速度・メモリ・ロード時間・精度を改善）は PBI-63〜68 で（PBI-69 はその調査から生まれた後続バックログ）、計測記録は [docs/eval/2026-12-15-tuning-round.md](../docs/eval/2026-12-15-tuning-round.md) にあります。同日の第 2 チューニングラウンド（0.2.1 からさらに高速化する仮説の検証）から生まれた PBI は PBI-71〜80 で、仮説検証の記録は [docs/eval/2026-12-15-perf-round2-spike.md](../docs/eval/2026-12-15-perf-round2-spike.md) にあります。その実装（PBI-75 / 76 / 80 / 77）のコードレビュー指摘は PBI-81〜89 として追加しています。PBI-69・71〜77・79・80〜86・88〜90 は実装済みのためアーカイブ済みです。表の順序は推奨する着手順です。
 
 | 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
 |---|---|---|---|---|---|---|---|
-| 79 | [2026-12-15-79-backlog-remaining-op-hotspots.md](2026-12-15-79-backlog-remaining-op-hotspots.md) | 第 2 ラウンドで残った演算のホットスポットの調査 | backlog | 71, 72, 73 | Low | 2 | 未着手（再開条件あり） |
 | 78 | [2026-12-15-78-backlog-optional-exact-frame-width.md](2026-12-15-78-backlog-optional-exact-frame-width.md) | 認識器のパディング幅を任意で狭くする設定（精度評価が先） | backlog | なし | Low | 3 | 検証済み・テキストが変わるため未実装（再開条件あり） |
 | 87 | [2026-12-15-87-backlog-pages-default-concurrency.md](2026-12-15-87-backlog-pages-default-concurrency.md) | `PagesOptions` の既定 concurrency を小コア数ホストで再検討する | backlog | 80 | Low | 2 | 未着手（再開条件あり） |
 | 62 | [2026-12-14-62-backlog-map-ordered-work-queue.md](2026-12-14-62-backlog-map-ordered-work-queue.md) | map_ordered の待ち合わせ解消 | backlog | なし | Low | 2 | 計測済み・改善なしのため未実装（再開条件あり） |
@@ -21,12 +20,11 @@ Reach は 1〜5 の相対指標、Impact は 3 / 2 / 1 / 0.5 / 0.25、Confidence
 
 | 順位 | PBI | RICE | Reach | Impact | Confidence | Effort (SP) | 依存 | 根拠 |
 |---|---:|---:|---:|---:|---:|---:|---|---|
-| 1 | 79 | 1.25 | 5 | 1 | 50% | 2 | 71, 72, 73（完了） | 既定の tract 利用者全体に効く性能余地。依存は完了済みで、まず現行構成で内訳を測り直す |
-| 2 | 78 | 0.67 | 2 | 2 | 50% | 3 | なし | 認識 -8.5〜49.8%、RSS 最大 -28.7% の余地。drill でテキストが変わるため正解付き実ページが必要 |
-| 3 | 87 | 0.50 | 2 | 1 | 50% | 2 | 80（完了） | 小コア数ホストでの過剰割り当て防止。4 コア以下での計測環境が必要 |
-| 4 | 62 | 0.20 | 1 | 0.5 | 80% | 2 | なし | 実パイプラインでは改善なしを計測済み。小粒度の map_ordered 多用ワークロードの観測が必要 |
-| 5 | 53 | 0.17 | 1 | 1 | 50% | 3 | 52（完了） | download 利用者で CDN が相対 Location を返した場合の防御。実例が未観測 |
-| 6 | 61 | 0.13 | 1 | 0.5 | 50% | 2 | 45（完了） | 実モデル 1000 形状の探索で失敗は 0 件。失敗形状の観測が必要 |
+| 1 | 78 | 0.67 | 2 | 2 | 50% | 3 | なし | 認識 -8.5〜49.8%、RSS 最大 -28.7% の余地。drill でテキストが変わるため正解付き実ページが必要 |
+| 2 | 87 | 0.50 | 2 | 1 | 50% | 2 | 80（完了） | 小コア数ホストでの過剰割り当て防止。4 コア以下での計測環境が必要 |
+| 3 | 62 | 0.20 | 1 | 0.5 | 80% | 2 | なし | 実パイプラインでは改善なしを計測済み。小粒度の map_ordered 多用ワークロードの観測が必要 |
+| 4 | 53 | 0.17 | 1 | 1 | 50% | 3 | 52（完了） | download 利用者で CDN が相対 Location を返した場合の防御。実例が未観測 |
+| 5 | 61 | 0.13 | 1 | 0.5 | 50% | 2 | 45（完了） | 実モデル 1000 形状の探索で失敗は 0 件。失敗形状の観測が必要 |
 
 ## コードレビュー指摘のトレーサビリティ（2026-12-13）
 
@@ -135,6 +133,8 @@ Reach は 1〜5 の相対指標、Impact は 3 / 2 / 1 / 0.5 / 0.25、Confidence
 | 69 | [2026-12-15-69-backlog-optional-ruby-filter.md](archive/2026-12-15-69-backlog-optional-ruby-filter.md) | ルビ行を任意で除外する後処理（既定は無効） | backlog | 68 | Low | 5 | #90 | ARCHIVED |
 | 77 | [2026-12-15-77-docs-build-profile-guidance.md](archive/2026-12-15-77-docs-build-profile-guidance.md) | README に推奨ビルド設定（LTO、dev での依存最適化）を書く | docs | なし | Medium | 1 | #90 | ARCHIVED |
 | 89 | [2026-12-15-89-fix-readme-relative-link.md](archive/2026-12-15-89-fix-readme-relative-link.md) | README の計測記録への相対リンクを絶対 URL に揃える | fix | 77 | Low | 1 | #90 | ARCHIVED |
+| 79 | [2026-12-15-79-backlog-remaining-op-hotspots.md](archive/2026-12-15-79-backlog-remaining-op-hotspots.md) | 第 2 ラウンドで残った演算のホットスポットの調査 | backlog | 71, 72, 73 | Low | 2 | #94 | ARCHIVED |
+| 90 | [2026-12-15-90-feat-detector-reduce-max-axis2.md](archive/2026-12-15-90-feat-detector-reduce-max-axis2.md) | 検出器の軸 2 方向 `Reduce<Max>` を専用演算で速くする | feat | 79 | High | 1 | #94 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 

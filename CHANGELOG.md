@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster detector `ReduceMax` (tract, same output)**: the three axis-2 `Reduce<Max>` nodes over `[1, 64, 256, 256]` were replaced after optimization with a custom row-contiguous reducer (`ReduceMaxAxis2`) that keeps tract's fold order and `>` comparison semantics. Detector logits are bit-identical (real-model `#[ignore]` test, 2,097,152 values), and all 46 evaluated pages produced identical text and per-orientation line counts. On an Apple M1, the op profile dropped from about 25-27 ms to 7.8 ms across the three nodes; interleaved A/B on the synthetic set (3 rounds, `--warmup 1 --runs 3`) gave page median -4.1% (365.4 -> 350.4 ms), p95 -7.6%, detection median -3.8%, and peak RSS +2.1% (within noise). See `docs/eval/2026-12-15-perf-round2-results.md` (PBI-79 / PBI-90).
+
 ## [0.2.2] - 2026-12-15
 
 No breaking API changes: all additions are backwards-compatible (`OronoOcr` is now `Send + Sync` with `&self` methods, `recognize_pages` / `recognize_pages_with` and `PagesOptions`, `OronoConfig::detector_threads`, and opt-in `OronoConfig::exclude_ruby_lines`). With the default configuration, recognized text and per-orientation line counts matched 0.2.1 on all 46 evaluated pages. The single-page default path stayed within noise; the shared-engine and concurrent-page APIs and ruby exclusion are opt-in.

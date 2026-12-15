@@ -264,6 +264,109 @@ pub(super) fn split_dyrelu_matmuls(model: &mut TypedModel) -> TractResult<usize>
     Ok(matches.len())
 }
 
+/// Fast `ReduceMax` over axis 2 of a rank-4 f32 tensor.
+///
+/// tract evaluates a non-contiguous `Reduce<Max>` by folding a strided
+/// array view per output element, about 6.8 ms per node on the detector's
+/// `[1, 64, 256, 256]` tensors (three nodes per page). Reading each row
+/// contiguously into the output row keeps the fold order and comparison
+/// semantics identical while avoiding the strided view overhead.
+mod reduce_max_axis2_op {
+    use tract_onnx::tract_core::internal::*;
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ReduceMaxAxis2;
+
+    impl Eq for ReduceMaxAxis2 {}
+
+    impl Op for ReduceMaxAxis2 {
+        fn name(&self) -> StaticName {
+            "ReduceMaxAxis2".into()
+        }
+
+        tract_onnx::tract_core::op_as_typed_op!();
+    }
+
+    impl EvalOp for ReduceMaxAxis2 {
+        tract_onnx::tract_core::op_out_of_plan!();
+
+        fn eval(&self, _ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
+            let tensor = &inputs[0];
+            let shape = tensor.shape();
+            ensure!(
+                shape.len() == 4 && shape[2] > 0,
+                "ReduceMaxAxis2 expects a rank-4 tensor with a non-empty axis 2, got {shape:?}"
+            );
+            let (n, c, h, w) = (shape[0], shape[1], shape[2], shape[3]);
+            let src_ram = tensor.try_as_plain_ram()?;
+            let src = src_ram.as_slice::<f32>()?;
+            let mut output = unsafe { Tensor::uninitialized::<f32>(&[n, c, 1, w])? };
+            {
+                let mut dst_ram = output.try_as_plain_ram_mut()?;
+                let dst = dst_ram.as_slice_mut::<f32>()?;
+                for row in 0..n * c {
+                    let base = row * h * w;
+                    let dst_row = &mut dst[row * w..(row + 1) * w];
+                    dst_row.fill(f32::MIN);
+                    for y in 0..h {
+                        let src_row = &src[base + y * w..base + (y + 1) * w];
+                        for (acc, value) in dst_row.iter_mut().zip(src_row) {
+                            if *acc > *value {
+                                continue;
+                            }
+                            *acc = *value;
+                        }
+                    }
+                }
+            }
+            Ok(tvec!(output.into_tvalue()))
+        }
+    }
+
+    impl TypedOp for ReduceMaxAxis2 {
+        tract_onnx::tract_core::as_op!();
+
+        fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
+            let mut shape = inputs[0].shape.to_tvec();
+            ensure!(shape.len() == 4, "ReduceMaxAxis2 expects rank 4");
+            shape[2] = 1.to_dim();
+            Ok(tvec!(f32::datum_type().fact(shape)))
+        }
+    }
+}
+
+/// Replaces `ReduceMax` over axis 2 of a rank-4 f32 tensor with
+/// [`reduce_max_axis2_op::ReduceMaxAxis2`]. Returns how many nodes were
+/// rewritten.
+pub(super) fn reduce_max_axis2(model: &mut TypedModel) -> TractResult<usize> {
+    let candidates: Vec<usize> = model
+        .nodes()
+        .iter()
+        .filter(|node| {
+            node.op_as::<Reduce>().is_some_and(|op| {
+                op.reducer == Reducer::Max && op.axes.len() == 1 && op.axes[0] == 2
+            }) && model
+                .outlet_fact(node.inputs[0])
+                .is_ok_and(|fact| fact.datum_type == f32::datum_type() && fact.rank() == 4)
+        })
+        .map(|node| node.id)
+        .collect();
+    for id in &candidates {
+        let name = model.node(*id).name.clone();
+        let input_outlet = model.node(*id).inputs[0];
+        let mut patch = TypedModelPatch::default();
+        let input = patch.tap_model(model, input_outlet)?;
+        let out = patch.wire_node(
+            format!("{name}.axis2_max"),
+            reduce_max_axis2_op::ReduceMaxAxis2,
+            &[input],
+        )?[0];
+        patch.shunt_outside(model, (*id).into(), out)?;
+        patch.apply(model)?;
+    }
+    Ok(candidates.len())
+}
+
 /// Element-wise `max(x, 0.0)`, evaluated as `f32::max` exactly like `Max`.
 ///
 /// tract only picks its by-scalar `Max` kernel when it can prove the tensor has
@@ -350,6 +453,43 @@ mod tests {
                 ((state >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
             })
             .collect()
+    }
+
+    #[test]
+    fn reduce_max_axis2_matches_reduce_max() {
+        let build = |axis: usize| -> TypedModel {
+            let mut model = TypedModel::default();
+            let source = model.add_source("x", f32::fact([1, 2, axis, 4])).unwrap();
+            let reduced = model
+                .wire_node("reduce_max", Reduce::new(tvec!(2), Reducer::Max), &[source])
+                .unwrap();
+            model.select_output_outlets(&reduced).unwrap();
+            model
+        };
+        let input = pseudo_random(32, 7);
+        let run = |model: TypedModel| -> Vec<u32> {
+            let x = Tensor::from_shape(&[1, 2, 4, 4], &input).unwrap();
+            let outputs = model
+                .into_optimized()
+                .unwrap()
+                .into_runnable()
+                .unwrap()
+                .run(tvec!(x.into()))
+                .unwrap();
+            outputs[0]
+                .to_plain_array_view::<f32>()
+                .unwrap()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect()
+        };
+        let expected = run(build(4));
+        let mut rewritten = build(4);
+        assert_eq!(reduce_max_axis2(&mut rewritten).unwrap(), 1);
+        assert_eq!(run(rewritten), expected);
+
+        let mut odd = build(3);
+        assert_eq!(reduce_max_axis2(&mut odd).unwrap(), 1);
     }
 
     /// Shape knobs for [`activation_model`]; `Default` is the shipped pattern.
