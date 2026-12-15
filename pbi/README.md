@@ -4,16 +4,13 @@
 
 ## アクティブバックログ
 
-完了済みの PBI は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。2026-12-15 のチューニングラウンド（公開 API と純 Rust を維持したまま速度・メモリ・ロード時間・精度を改善）は PBI-63〜68 で（PBI-69 はその調査から生まれた後続バックログ）、計測記録は [docs/eval/2026-12-15-tuning-round.md](../docs/eval/2026-12-15-tuning-round.md) にあります。同日の第 2 チューニングラウンド（0.2.1 からさらに高速化する仮説の検証）から生まれた PBI は PBI-71〜80 で、仮説検証の記録は [docs/eval/2026-12-15-perf-round2-spike.md](../docs/eval/2026-12-15-perf-round2-spike.md) にあります。その実装（PBI-75 / 76 / 80 / 77）のコードレビュー指摘は PBI-81〜89 として追加しています。PBI-71〜76・80〜86・88 は実装済みのためアーカイブ済みです（PR 未作成のため main マージの DoD は未チェック）。表の順序は推奨する着手順です。
+完了済みの PBI は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。2026-12-15 のチューニングラウンド（公開 API と純 Rust を維持したまま速度・メモリ・ロード時間・精度を改善）は PBI-63〜68 で（PBI-69 はその調査から生まれた後続バックログ）、計測記録は [docs/eval/2026-12-15-tuning-round.md](../docs/eval/2026-12-15-tuning-round.md) にあります。同日の第 2 チューニングラウンド（0.2.1 からさらに高速化する仮説の検証）から生まれた PBI は PBI-71〜80 で、仮説検証の記録は [docs/eval/2026-12-15-perf-round2-spike.md](../docs/eval/2026-12-15-perf-round2-spike.md) にあります。その実装（PBI-75 / 76 / 80 / 77）のコードレビュー指摘は PBI-81〜89 として追加しています。PBI-69・71〜76・77・80〜86・88・89 は実装済みのためアーカイブ済みです（main マージの DoD は未チェック）。表の順序は推奨する着手順です。
 
 | 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
 |---|---|---|---|---|---|---|---|
-| 77 | [2026-12-15-77-docs-build-profile-guidance.md](2026-12-15-77-docs-build-profile-guidance.md) | README に推奨ビルド設定（LTO、dev での依存最適化）を書く | docs | なし | Medium | 1 | 未着手 |
-| 89 | [2026-12-15-89-fix-readme-relative-link.md](2026-12-15-89-fix-readme-relative-link.md) | README の計測記録への相対リンクを絶対 URL に揃える | fix | 77 | Low | 1 | 未着手 |
 | 87 | [2026-12-15-87-backlog-pages-default-concurrency.md](2026-12-15-87-backlog-pages-default-concurrency.md) | `PagesOptions` の既定 concurrency を小コア数ホストで再検討する | backlog | 80 | Low | 2 | 未着手（再開条件あり） |
 | 78 | [2026-12-15-78-backlog-optional-exact-frame-width.md](2026-12-15-78-backlog-optional-exact-frame-width.md) | 認識器のパディング幅を任意で狭くする設定（精度評価が先） | backlog | なし | Low | 3 | 検証済み・テキストが変わるため未実装（再開条件あり） |
 | 79 | [2026-12-15-79-backlog-remaining-op-hotspots.md](2026-12-15-79-backlog-remaining-op-hotspots.md) | 第 2 ラウンドで残った演算のホットスポットの調査 | backlog | 71, 72, 73 | Low | 2 | 未着手（再開条件あり） |
-| 69 | [2026-12-15-69-backlog-optional-ruby-filter.md](2026-12-15-69-backlog-optional-ruby-filter.md) | ルビ行を任意で除外する後処理（既定は無効） | backlog | 68 | Low | 5 | 実装済み（未マージ） |
 | 53 | [2026-12-13-53-backlog-relative-redirect-resolution.md](2026-12-13-53-backlog-relative-redirect-resolution.md) | redirect の相対 Location 解決 | backlog | 52 | Low | 3 | 未着手 |
 | 61 | [2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md](2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md) | plan concretize 失敗の再試行コスト抑制 | backlog | 45 | Low | 2 | 調査済み・前提不成立のため未実装（再開条件あり） |
 | 62 | [2026-12-14-62-backlog-map-ordered-work-queue.md](2026-12-14-62-backlog-map-ordered-work-queue.md) | map_ordered の待ち合わせ解消 | backlog | なし | Low | 2 | 計測済み・改善なしのため未実装（再開条件あり） |
@@ -122,6 +119,9 @@
 | 85 | [2026-12-15-85-fix-ort-test-unused-mut.md](archive/2026-12-15-85-fix-ort-test-unused-mut.md) | `ort` feature のテストで出る `unused mut` 警告を解消する | fix | 76 | Low | 1 | 未PR | ARCHIVED |
 | 86 | [2026-12-15-86-docs-pages-rustdoc-and-panic-test.md](archive/2026-12-15-86-docs-pages-rustdoc-and-panic-test.md) | `recognize_pages` 系の rustdoc を明確にし、ページ処理 panic のテストを追加する | docs | 80 | Low | 1 | 未PR | ARCHIVED |
 | 88 | [2026-12-15-88-fix-e2e-test-diagnostics.md](archive/2026-12-15-88-fix-e2e-test-diagnostics.md) | 実モデル e2e テストの不一致メッセージと固定ページ数チェックを直す | fix | 76, 80 | Low | 1 | 未PR | ARCHIVED |
+| 69 | [2026-12-15-69-backlog-optional-ruby-filter.md](archive/2026-12-15-69-backlog-optional-ruby-filter.md) | ルビ行を任意で除外する後処理（既定は無効） | backlog | 68 | Low | 5 | 未PR | ARCHIVED |
+| 77 | [2026-12-15-77-docs-build-profile-guidance.md](archive/2026-12-15-77-docs-build-profile-guidance.md) | README に推奨ビルド設定（LTO、dev での依存最適化）を書く | docs | なし | Medium | 1 | 未PR | ARCHIVED |
+| 89 | [2026-12-15-89-fix-readme-relative-link.md](archive/2026-12-15-89-fix-readme-relative-link.md) | README の計測記録への相対リンクを絶対 URL に揃える | fix | 77 | Low | 1 | 未PR | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 
