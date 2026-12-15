@@ -90,7 +90,7 @@ for (index, result) in ocr.recognize_pages(pages.iter(), &options).into_iter().e
 ```
 
 - `plan_cache_capacity` を `Some(n)`（n > 0）にした場合は、従来どおり認識器の呼び出しが内部 Mutex で直列化されます。並列化の対象は既定の容量 0 の経路です。
-- `ort` feature を有効にしたビルドでは、`recognize_pages` は `concurrency` の値に関係なく 1 ページずつ順に処理します。
+- 推論を内部で直列化するバックエンド（`ort` バックエンドなど）では、`recognize_pages` は `concurrency` の値に関係なく 1 ページずつ順に処理します。`ort` feature を有効にしたビルドでも、実行時に `RuntimeKind::Tract` を選んでいれば `concurrency` に従って複数ページを並列処理します。
 
 ### スレッド予算
 

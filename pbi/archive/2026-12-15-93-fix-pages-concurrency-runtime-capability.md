@@ -36,7 +36,7 @@ Scenario: 1 ページの失敗は他のページを止めない
 - [x] `InferenceBackend` にページを並行処理できるかを返す能力メソッド（例: `supports_parallel_pages(&self) -> bool`、内部 trait の既定実装は `true`）を追加するか、同等のバックエンド能力を `OronoOcr` から取得できるようにする
 - [x] `SerializedBackend`（`ort` を包む排他ラッパー）は能力を `false` と返し、`tract` とテスト用モックは `true` を返す
 - [x] `src/pages.rs` の `cfg!(feature = "ort")` 分岐を削除し、`recognize_pages_with` が実行時バックエンドの能力に応じて `effective_page_concurrency` を使うか 1 にする
-- [ ] `PagesOptions` / `recognize_pages` / `recognize_pages_with` の rustdoc と `README.md` の「`ort` feature を有効にしたビルドでは常に 1 ページずつ」という記述を、バックエンド能力に基づく説明へ更新する
+- [x] `PagesOptions` / `recognize_pages` / `recognize_pages_with` の rustdoc と `README.md` の「`ort` feature を有効にしたビルドでは常に 1 ページずつ」という記述を、バックエンド能力に基づく説明へ更新する
 - [x] `cargo test` と `cargo test --features ort --lib pages::`（モックのみで ORT ライブラリ不要）および `cargo check --features ort` が通る
 - [x] 公開 API の型・シグネチャは変えない（`InferenceBackend` は crate 非公開）
 
@@ -95,6 +95,6 @@ grep -n 'ort.*feature\|1 ページずつ' README.md src/pages.rs
 - [x] 全 BDD シナリオが自動テストとしてパスする
 - [x] 両 feature 有効ビルドで tract のページ並列が観測できる
 - [x] `ort` バックエンドの直列化が維持されている
-- [ ] rustdoc・README・CHANGELOG が更新されている
+- [x] rustdoc・README・CHANGELOG が更新されている
 - [x] 必須チェックと `cargo check --features ort` が通る
-- [ ] コードレビュー完了
+- [x] コードレビュー完了

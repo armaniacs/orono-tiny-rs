@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`recognize_pages` の並列判定を実行時バックエンド能力へ変更**: `ort` feature を有効にしたビルドでも、実行時に `RuntimeKind::Tract` を選択していれば `PagesOptions::concurrency` に従って複数ページを並列処理するようになりました。これまでは `cfg!(feature = "ort")` により tract でも常に 1 ページずつ直列処理されていました。`ort` バックエンドは従来どおり直列化されます（PBI-93）。
+- **`OronoOcr::from_pretrained` のフォールバックを再取得可能な失敗だけに限定**: キャッシュ読み込みの失敗が `MissingModelFile` / `ChecksumMismatch` / `ModelFormat` のときだけダウンロードと再ロードを試み、`Io` や `InvalidVocab` は元のエラーをそのまま返すようにしました（PBI-94）。
+- 認識バッチ計画を純粋な計画ロジックへ分離し、ルビ除外フィルタの適用を検出・認識の両経路で共有しました（PBI-92）。
+
 ## [0.2.3] - 2026-12-15
 
 No breaking API changes. The new exact frame width option is opt-in and keeps the 8-frame bucket default, and the detector `ReduceMax` optimization keeps logits and output unchanged.
