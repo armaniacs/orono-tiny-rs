@@ -144,7 +144,7 @@ pub(crate) fn validate_recognizer_input(
 /// Runs the detector, converting a backend panic into [`OronoError::Inference`]
 /// that keeps the panic payload.
 pub(crate) fn run_detector_guarded(
-    backend: &mut dyn InferenceBackend,
+    backend: &dyn InferenceBackend,
     x: &[f32],
     valid: &[bool],
 ) -> Result<Vec<f32>, OronoError> {
@@ -192,32 +192,36 @@ pub(crate) fn create_backend(
     bundle: &ModelBundle,
     intra_threads: Option<usize>,
     plan_cache_capacity: Option<usize>,
+    detector_threads: Option<usize>,
 ) -> Result<Box<dyn InferenceBackend>, OronoError> {
     match runtime {
         RuntimeKind::Tract => {
             #[cfg(feature = "tract")]
             {
-                TractBackend::from_bundle(
+                TractBackend::from_bundle_with_threads(
                     bundle,
                     plan_cache_capacity.unwrap_or(DEFAULT_PLAN_CACHE_CAPACITY),
+                    detector_threads,
                 )
                 .map(|backend| Box::new(backend) as Box<dyn InferenceBackend>)
             }
             #[cfg(not(feature = "tract"))]
             {
-                let _ = (bundle, plan_cache_capacity);
+                let _ = (bundle, plan_cache_capacity, detector_threads);
                 Err(OronoError::UnsupportedRuntime(RuntimeKind::Tract))
             }
         }
         RuntimeKind::Ort => {
             #[cfg(feature = "ort")]
             {
-                OrtBackend::from_bundle(bundle, intra_threads)
-                    .map(|backend| Box::new(backend) as Box<dyn InferenceBackend>)
+                let _ = detector_threads;
+                OrtBackend::from_bundle(bundle, intra_threads).map(|backend| {
+                    Box::new(SerializedBackend::new(Box::new(backend))) as Box<dyn InferenceBackend>
+                })
             }
             #[cfg(not(feature = "ort"))]
             {
-                let _ = (bundle, intra_threads);
+                let _ = (bundle, intra_threads, detector_threads);
                 Err(OronoError::UnsupportedRuntime(RuntimeKind::Ort))
             }
         }
@@ -225,7 +229,10 @@ pub(crate) fn create_backend(
 }
 
 /// Internal abstraction over ONNX inference runtimes (`tract`, `ort`, or test mocks).
-pub(crate) trait InferenceBackend: Send {
+///
+/// Implementations are safe to call from several threads at once via `&self`;
+/// a runtime that cannot provide that is wrapped in [`SerializedBackend`].
+pub(crate) trait InferenceBackend: Send + Sync {
     /// Runs the Koume detector on a single 1024x1024 letterboxed image.
     ///
     /// - `x`: NCHW `float32` tensor of shape `[1, 3, 1024, 1024]`
@@ -233,7 +240,7 @@ pub(crate) trait InferenceBackend: Send {
     ///
     /// Returns `text_logits` of shape `[1, 2, 1024, 1024]` flattened in row-major order.
     #[allow(dead_code)]
-    fn run_detector(&mut self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError>;
+    fn run_detector(&self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError>;
 
     /// Runs the vertical or horizontal Kibinago recognizer on a batch of rectified line crops.
     ///
@@ -246,7 +253,7 @@ pub(crate) trait InferenceBackend: Send {
     /// Returns `(time_steps, logits)` where `logits` has length `batch * time_steps * 8708`.
     #[allow(dead_code)]
     fn run_recognizer(
-        &mut self,
+        &self,
         orientation: Orientation,
         batch: usize,
         frames: usize,
@@ -265,7 +272,7 @@ pub(crate) trait InferenceBackend: Send {
     /// The default implementation is serial. Backends with immutable,
     /// thread-safe execution plans may override this method.
     fn run_recognizer_batches(
-        &mut self,
+        &self,
         batches: Vec<RecognizerBatch>,
     ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
         batches
@@ -290,6 +297,106 @@ pub(crate) trait InferenceBackend: Send {
                 })
             })
             .collect()
+    }
+}
+
+/// Exclusive inference surface for runtimes that cannot provide `&self` sharing.
+///
+/// `ort::Session::run` takes `&mut self` and the selected-output `RunOptions`
+/// is not `Sync`, so the `ort` backend keeps its original `&mut self` shape and
+/// is wrapped in [`SerializedBackend`] at construction time.
+#[cfg(feature = "ort")]
+pub(crate) trait ExclusiveInferenceBackend: Send {
+    fn run_detector(&mut self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError>;
+
+    fn run_recognizer(
+        &mut self,
+        orientation: Orientation,
+        batch: usize,
+        frames: usize,
+        x: &[f32],
+    ) -> Result<(usize, Vec<f32>), OronoError>;
+
+    fn recognizer_parallelism(&self) -> usize {
+        1
+    }
+
+    fn run_recognizer_batches(
+        &mut self,
+        batches: Vec<RecognizerBatch>,
+    ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
+        batches
+            .into_iter()
+            .map(|request| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.run_recognizer(
+                        request.orientation,
+                        request.batch,
+                        request.frames,
+                        &request.input,
+                    )
+                }))
+                .unwrap_or_else(|payload| {
+                    Err(OronoError::Inference(format!(
+                        "{}: {}",
+                        crate::parallel::WORKER_PANIC_PREFIX,
+                        crate::parallel::panic_message(payload.as_ref())
+                    )))
+                })
+            })
+            .collect()
+    }
+}
+
+/// Serializes an [`ExclusiveInferenceBackend`] behind `&self`.
+///
+/// This keeps the `ort` runtime's behavior (one inference call at a time per
+/// engine) while letting `OronoOcr` expose the shared API uniformly.
+#[cfg(feature = "ort")]
+struct SerializedBackend {
+    inner: std::sync::Mutex<Box<dyn ExclusiveInferenceBackend>>,
+}
+
+#[cfg(feature = "ort")]
+impl SerializedBackend {
+    fn new(inner: Box<dyn ExclusiveInferenceBackend>) -> Self {
+        Self {
+            inner: std::sync::Mutex::new(inner),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Box<dyn ExclusiveInferenceBackend>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[cfg(feature = "ort")]
+impl InferenceBackend for SerializedBackend {
+    fn run_detector(&self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        self.lock().run_detector(x, valid)
+    }
+
+    fn run_recognizer(
+        &self,
+        orientation: Orientation,
+        batch: usize,
+        frames: usize,
+        x: &[f32],
+    ) -> Result<(usize, Vec<f32>), OronoError> {
+        self.lock().run_recognizer(orientation, batch, frames, x)
+    }
+
+    fn recognizer_parallelism(&self) -> usize {
+        self.lock().recognizer_parallelism()
+    }
+
+    fn run_recognizer_batches(
+        &self,
+        batches: Vec<RecognizerBatch>,
+    ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
+        self.lock().run_recognizer_batches(batches)
     }
 }
 
@@ -361,12 +468,12 @@ mod tests {
     struct PanickingDetector;
 
     impl InferenceBackend for PanickingDetector {
-        fn run_detector(&mut self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
             panic!("mock detector crash");
         }
 
         fn run_recognizer(
-            &mut self,
+            &self,
             _orientation: Orientation,
             _batch: usize,
             _frames: usize,
@@ -378,7 +485,7 @@ mod tests {
 
     #[test]
     fn detector_panic_becomes_err_with_payload() {
-        let err = run_detector_guarded(&mut PanickingDetector, &[], &[]).unwrap_err();
+        let err = run_detector_guarded(&PanickingDetector, &[], &[]).unwrap_err();
         assert!(matches!(
             err,
             OronoError::Inference(ref m) if m == "detector panicked: mock detector crash"

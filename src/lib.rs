@@ -118,8 +118,10 @@ mod download;
 mod error;
 mod loader;
 mod manifest;
+mod pages;
 mod parallel;
 mod recognize;
+mod ruby;
 mod types;
 mod vocab;
 
@@ -134,6 +136,7 @@ use crate::backend::{create_backend, InferenceBackend, WARMUP_FRAMES};
 pub use crate::config::OronoConfig;
 pub use crate::error::OronoError;
 use crate::loader::ModelBundle;
+pub use crate::pages::PagesOptions;
 pub use crate::types::{DetectedLine, ModelBytes, Orientation, RuntimeKind, TextLine};
 use crate::vocab::Vocab;
 
@@ -267,6 +270,7 @@ impl OronoOcr {
             &bundle,
             config.intra_threads,
             config.plan_cache_capacity,
+            config.detector_threads,
         )?;
         Ok(Self {
             backend,
@@ -293,7 +297,7 @@ impl OronoOcr {
         let size = KOUME_INPUT_SIZE;
         let blank = vec![0.0f32; 3 * size * size];
         let valid = vec![true; size * size];
-        crate::backend::run_detector_guarded(self.backend.as_mut(), &blank, &valid)?;
+        crate::backend::run_detector_guarded(self.backend.as_ref(), &blank, &valid)?;
 
         for orientation in [Orientation::Vertical, Orientation::Horizontal] {
             for frames in WARMUP_FRAMES {
@@ -312,13 +316,30 @@ impl OronoOcr {
     /// can change the model input. Identical output across configurations is not
     /// guaranteed for the real models.
     pub fn recognize(&mut self, image: &DynamicImage) -> Result<Vec<TextLine>, OronoError> {
-        let detected = self.detect(image)?;
-        self.recognize_detected(image, &detected)
+        self.recognize_shared(image)
+    }
+
+    /// [`OronoOcr::recognize`] through a shared reference, safe to call from
+    /// several threads at once with the same engine.
+    ///
+    /// With the default configuration (no fixed-shape recognizer plans), pages
+    /// run independently and share the detector's thread pool. With
+    /// [`OronoConfig::plan_cache_capacity`] set to `Some(n)` with `n > 0`, the
+    /// recognizer calls are serialized internally by a mutex.
+    pub fn recognize_shared(&self, image: &DynamicImage) -> Result<Vec<TextLine>, OronoError> {
+        let detected = self.detect_shared(image)?;
+        self.recognize_detected_shared(image, &detected)
     }
 
     /// Runs Koume line detection only, returning raw line geometries and orientations.
     pub fn detect(&mut self, image: &DynamicImage) -> Result<Vec<DetectedLine>, OronoError> {
-        detect::detect_lines(self.backend.as_mut(), image, &self.config)
+        self.detect_shared(image)
+    }
+
+    /// [`OronoOcr::detect`] through a shared reference, safe to call from
+    /// several threads at once with the same engine.
+    pub fn detect_shared(&self, image: &DynamicImage) -> Result<Vec<DetectedLine>, OronoError> {
+        detect::detect_lines(self.backend.as_ref(), image, &self.config)
     }
 
     /// Runs Kibinago line recognition on pre-detected lines.
@@ -338,13 +359,23 @@ impl OronoOcr {
         image: &DynamicImage,
         lines: &[DetectedLine],
     ) -> Result<Vec<TextLine>, OronoError> {
+        self.recognize_detected_shared(image, lines)
+    }
+
+    /// [`OronoOcr::recognize_detected`] through a shared reference, safe to call
+    /// from several threads at once with the same engine.
+    pub fn recognize_detected_shared(
+        &self,
+        image: &DynamicImage,
+        lines: &[DetectedLine],
+    ) -> Result<Vec<TextLine>, OronoError> {
         if lines.is_empty() {
             return Ok(Vec::new());
         }
         let vocab = self.vocab.as_ref().ok_or_else(|| {
             OronoError::Inference("recognition vocabulary is not loaded".to_string())
         })?;
-        recognize::recognize_lines(self.backend.as_mut(), vocab, image, lines, &self.config)
+        recognize::recognize_lines(self.backend.as_ref(), vocab, image, lines, &self.config)
     }
 
     fn ensure_runtime_compiled(runtime: RuntimeKind) -> Result<(), OronoError> {
@@ -373,18 +404,26 @@ impl OronoOcr {
     }
 }
 
+// The shared engine is the basis of the concurrent page API; keep the bound from
+// silently regressing when a backend field or trait method changes.
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<OronoOcr>();
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::backend::VOCAB_SIZE;
     use crate::vocab::Vocab;
+    use std::sync::{Arc, Mutex};
 
     struct MockBackend {
         fail_detector: bool,
     }
 
     impl InferenceBackend for MockBackend {
-        fn run_detector(&mut self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
             if self.fail_detector {
                 return Err(OronoError::Inference("simulated failure".to_string()));
             }
@@ -392,7 +431,7 @@ mod tests {
         }
 
         fn run_recognizer(
-            &mut self,
+            &self,
             _orientation: Orientation,
             batch: usize,
             frames: usize,
@@ -437,7 +476,7 @@ mod tests {
 
     #[test]
     fn mock_backend_trait_error_propagation_works() {
-        let mut backend = MockBackend {
+        let backend = MockBackend {
             fail_detector: true,
         };
         let err = backend.run_detector(&[], &[]).unwrap_err();
@@ -469,16 +508,12 @@ mod tests {
         }
 
         impl InferenceBackend for PipelineBackend {
-            fn run_detector(
-                &mut self,
-                _x: &[f32],
-                _valid: &[bool],
-            ) -> Result<Vec<f32>, OronoError> {
+            fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
                 Ok(self.detector_logits.clone())
             }
 
             fn run_recognizer(
-                &mut self,
+                &self,
                 _orientation: Orientation,
                 batch: usize,
                 frames: usize,
@@ -536,5 +571,178 @@ mod tests {
         assert!(msg.contains("vocab.json"));
         assert!(msg.contains("aaa"));
         assert!(msg.contains("bbb"));
+    }
+
+    fn shared_test_vocab() -> Vocab {
+        let mut entries = vec![String::new(), "あ".to_string()];
+        entries.extend((2..VOCAB_SIZE).map(|index| format!("v{index}")));
+        let json = serde_json::to_vec(&entries).expect("fixture vocab must serialize");
+        Vocab::from_json_bytes(&json).expect("fixture vocab must parse")
+    }
+
+    /// Backend whose decoded token depends on the pixel content of the crop.
+    struct ContentBackend;
+
+    impl InferenceBackend for ContentBackend {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+            Ok(vec![0.0; 2 * 1024 * 1024])
+        }
+
+        fn run_recognizer(
+            &self,
+            _orientation: Orientation,
+            batch: usize,
+            frames: usize,
+            x: &[f32],
+        ) -> Result<(usize, Vec<f32>), OronoError> {
+            let item_len =
+                frames * crate::backend::KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE;
+            let steps = frames;
+            let mut logits = vec![-1.0f32; batch * steps * VOCAB_SIZE];
+            for item in 0..batch {
+                let start = item * item_len;
+                let sum: f32 = x[start..start + item_len].iter().sum();
+                let token = 1 + (sum.to_bits() as usize % (VOCAB_SIZE - 1));
+                logits[item * steps * VOCAB_SIZE + token] = 10.0;
+            }
+            Ok((steps, logits))
+        }
+
+        fn recognizer_parallelism(&self) -> usize {
+            2
+        }
+    }
+
+    fn horizontal_line() -> DetectedLine {
+        let quad = [[10.0, 10.0], [110.0, 10.0], [110.0, 30.0], [10.0, 30.0]];
+        DetectedLine {
+            quad,
+            polygon: quad.to_vec(),
+            orientation: Orientation::Horizontal,
+            detection_score: 0.9,
+        }
+    }
+
+    #[test]
+    fn shared_backend_concurrent_calls_match_serial_results() {
+        let engine = Arc::new(
+            OronoOcr::from_backend(Box::new(ContentBackend), OronoConfig::default())
+                .expect("valid config must construct")
+                .with_vocab(shared_test_vocab()),
+        );
+        let pages: Vec<DynamicImage> = (0..8u8)
+            .map(|value| {
+                let pixel = image::Rgb([value * 20, 255 - value * 20, value * 10]);
+                DynamicImage::ImageRgb8(image::RgbImage::from_pixel(128, 128, pixel))
+            })
+            .collect();
+        let lines = vec![horizontal_line()];
+        let serial: Vec<Vec<TextLine>> = pages
+            .iter()
+            .map(|page| {
+                engine
+                    .recognize_detected_shared(page, &lines)
+                    .expect("serial call must succeed")
+            })
+            .collect();
+        assert!(serial.iter().all(|lines| !lines.is_empty()));
+        assert_ne!(
+            serial[0][0].text, serial[1][0].text,
+            "fixture pages must produce distinct tokens"
+        );
+
+        let barrier = std::sync::Barrier::new(4);
+        let concurrent: Vec<Mutex<Option<Vec<TextLine>>>> =
+            (0..pages.len()).map(|_| Mutex::new(None)).collect();
+        std::thread::scope(|scope| {
+            for worker in 0..4 {
+                let engine = Arc::clone(&engine);
+                let pages = &pages;
+                let lines = &lines;
+                let concurrent = &concurrent;
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    for index in (worker..pages.len()).step_by(4) {
+                        let lines = engine
+                            .recognize_detected_shared(&pages[index], lines)
+                            .expect("concurrent call must succeed");
+                        *concurrent[index].lock().unwrap() = Some(lines);
+                    }
+                });
+            }
+        });
+        for index in 0..pages.len() {
+            let concurrent_lines = concurrent[index].lock().unwrap().take().unwrap();
+            assert_eq!(
+                concurrent_lines, serial[index],
+                "page {index} differs between serial and shared calls"
+            );
+        }
+    }
+
+    struct PanicOnceBackend {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl InferenceBackend for PanicOnceBackend {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+            if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                panic!("simulated worker panic");
+            }
+            Ok(vec![0.0; 2 * 1024 * 1024])
+        }
+
+        fn run_recognizer(
+            &self,
+            _orientation: Orientation,
+            batch: usize,
+            frames: usize,
+            _x: &[f32],
+        ) -> Result<(usize, Vec<f32>), OronoError> {
+            Ok((frames, vec![0.0; batch * frames * VOCAB_SIZE]))
+        }
+    }
+
+    #[test]
+    fn shared_engine_survives_a_panicking_worker() {
+        let engine = Arc::new(
+            OronoOcr::from_backend(
+                Box::new(PanicOnceBackend {
+                    calls: std::sync::atomic::AtomicUsize::new(0),
+                }),
+                OronoConfig::default(),
+            )
+            .expect("valid config must construct"),
+        );
+        let image = DynamicImage::new_rgb8(64, 64);
+        let barrier = std::sync::Barrier::new(2);
+        let outcomes: Vec<Result<Vec<DetectedLine>, OronoError>> = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for _ in 0..2 {
+                let engine = Arc::clone(&engine);
+                let image = &image;
+                let barrier = &barrier;
+                handles.push(scope.spawn(move || {
+                    barrier.wait();
+                    engine.detect_shared(image)
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("worker must not unwind to the caller"))
+                .collect()
+        });
+        let errors: Vec<_> = outcomes.iter().filter(|result| result.is_err()).collect();
+        let successes = outcomes.iter().filter(|result| result.is_ok()).count();
+        assert_eq!(errors.len(), 1, "exactly one call must report the panic");
+        assert!(
+            matches!(errors[0], Err(OronoError::Inference(message)) if message.contains("simulated worker panic"))
+        );
+        assert_eq!(successes, 1, "the other worker must not be affected");
+        assert!(
+            engine.detect_shared(&image).is_ok(),
+            "the engine must stay usable after a worker panic"
+        );
     }
 }

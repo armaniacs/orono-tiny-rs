@@ -44,6 +44,63 @@ for line in lines {
 
 検出と認識を分けて呼び出す 2 段階 API（`detect` / `recognize_detected`）も提供します。`pdfukei` の `OcrBackend` へ接続する実装例は [`docs/pdfukei-integration.md`](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/pdfukei-integration.md) および [`examples/pdfukei_adapter.rs`](examples/pdfukei_adapter.rs) を参照してください。
 
+### 複数のページを同時に処理する
+
+`OronoOcr` は `Send + Sync` なので、1 つのエンジンを `Arc` などで共有し、複数スレッドから `recognize_shared` / `detect_shared` / `recognize_detected_shared` を呼べます。既存の `&mut self` メソッドは同じ処理への薄いラッパです。
+
+```rust
+use std::sync::Arc;
+use orono_tiny::{OronoConfig, OronoOcr};
+
+let mut ocr = OronoOcr::from_dir("./orono-tiny-models", OronoConfig::default())?;
+ocr.warmup()?;
+let ocr = Arc::new(ocr);
+
+let pages = vec![image::open("page1.png")?, image::open("page2.png")?];
+let results: Vec<_> = std::thread::scope(|scope| {
+    let handles: Vec<_> = pages
+        .iter()
+        .map(|page| {
+            let ocr = Arc::clone(&ocr);
+            scope.spawn(move || ocr.recognize_shared(page))
+        })
+        .collect();
+    handles
+        .into_iter()
+        .map(|handle| handle.join().expect("worker must not panic"))
+        .collect()
+});
+```
+
+- 複数ページを同時に処理するための便利 API（`recognize_pages` / `recognize_pages_with`）もあります。`std::thread::scope` で実装しているので `'static` な入力を要求せず、結果は入力順に返ります。既定の同時数は 2 です（`PagesOptions::default().with_concurrency(n)` で変更、`0` は `1` 扱いで、ホストの利用可能並列度を上限として clamp されます）。`Vec<DynamicImage>` のように事前に全画像を読み込んだコレクションを渡した場合、その画像は concurrency に関係なく既にメモリ上にあります。1 ページの失敗（サイズ超過やバックエンドの panic）はそのページの `Err` になり、他のページは続行します。`recognize_pages_with` のコールバックは呼び出しスレッドで完了順に呼ばれ、`ControlFlow::Break` を返すと新しいページの着手を止め、処理中のページの完了を待って戻ります。
+
+```rust
+use orono_tiny::{OronoConfig, OronoOcr, PagesOptions};
+
+let mut ocr = OronoOcr::from_dir("./orono-tiny-models", OronoConfig::default())?;
+ocr.warmup()?;
+let pages = vec![image::open("page1.png")?, image::open("page2.png")?];
+let options = PagesOptions::default().with_concurrency(2);
+for (index, result) in ocr.recognize_pages(pages.iter(), &options).into_iter().enumerate() {
+    match result {
+        Ok(lines) => println!("page {index}: {} lines", lines.len()),
+        Err(err) => eprintln!("page {index}: {err}"),
+    }
+}
+```
+
+- `plan_cache_capacity` を `Some(n)`（n > 0）にした場合は、従来どおり認識器の呼び出しが内部 Mutex で直列化されます。並列化の対象は既定の容量 0 の経路です。
+- `ort` feature を有効にしたビルドでは、`recognize_pages` は `concurrency` の値に関係なく 1 ページずつ順に処理します。
+
+### スレッド予算
+
+既定では、エンジン 1 つあたりの内部スレッドを検出と認識で次のように抑えています。
+
+- 検出器のプール: 最大 4 スレッド（`OronoConfig::detector_threads` で変更可。`1` はプールなし）
+- 認識ワーカー: 1 ページあたり最大 4 スレッド
+
+1 つのエンジンを共有してページを同時に処理すると、検出器のプールは全ページで共有されますが、ページごとの認識ワーカーは独立に動きます。スレッド数の目安は「検出器プール（最大 4）+ 同時に処理するページ数 × 4（認識ワーカー）」です。たとえば 8 コアのホストでは 2 ページ同時が目安になります。複数のエンジンを並べる場合は、エンジンごとに同じ予算がかかるので、`with_detector_threads` を下げるなどして合計がコアを超えないようにしてください。
+
 ## 推論ランタイムと実測ベンチマーク（合成 5 分類・`--release`）
 
 Apple M1 (`macos` / `aarch64`) における権利クリアな合成 10 頁（`1200x1600`、`--release`、`--warmup 1 --runs 2`）での実測サマリです。詳細なカテゴリ別数値・再現手順・ルビ観察所見・ローカル実スキャン対 PP-OCRv6 比較手順は [評価レポート](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-12-ppocrv6-comparison.md) を参照してください。
@@ -57,6 +114,48 @@ Apple M1 (`macos` / `aarch64`) における権利クリアな合成 10 頁（`12
 - ランタイム選定の経緯と INT8 ONNX 演算子検査結果は [ADR 0001](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/adr/0001-runtime-selection.md) を参照してください。
 - 上の表は 2026-12-12 時点の計測です。現行の `tract` の速度・メモリ・ロード時間は [チューニング計測記録](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-15-tuning-round.md) にあります。
 - `tract` の既定はメモリ優先で、認識器の固定形状 plan をキャッシュしません。同じレイアウトのページを大量に処理するなど速度を優先する場合は、`OronoConfig::default().with_plan_cache_capacity(Some(32))` を指定してください。メモリ消費は増えます。
+- 検出器のスレッド数は既定で、ホストの並列度を 1〜4 に収めた値です。空いているコアがある場合は `OronoConfig::default().with_detector_threads(Some(8))` のように指定できます（`tract` のみ、`1` はプールなしの単一スレッド）。Apple M1 では 8 スレッドで検出が約 7%、ページ全体が約 6% 短くなりました。複数のエンジンを同時に動かすときは、スレッドの合計がコアを超えないようにしてください。
+- ルビ（振り仮名）行を任意で除外できます。`OronoConfig::default().with_exclude_ruby_lines(true)` を指定すると、本文行に平行かつ隣接して走り、幅と長さが本文行より明らかに小さい行だけを幾何関係で除きます（既定は無効）。4 データセット 46 ページの評価では、合成 `vertical_ruby` の CER が 0.6757 から 0.0000 に下がり、他の 44 ページの出力は変わりませんでした。特殊なレイアウトでは本文行を落とす可能性があるため、既定では有効にしません。
+
+## 性能を引き出すビルド設定
+
+ライブラリの `Cargo.toml` にある profile は利用側クレートのビルドには反映されません。速度を優先する場合は、利用側アプリの `Cargo.toml` に次の設定を追加してください。
+
+### release ビルドで LTO を有効にする
+
+```toml
+[profile.release]
+lto = "fat"
+codegen-units = 1
+```
+
+Apple M1（macOS arm64、既定 feature、synthetic 10 ページ、interleaved A/B 3 ラウンド、`--warmup 1 --runs 3`）での計測値:
+
+| 指標 | 既定 | LTO あり | 差 |
+|---|---:|---:|---:|
+| ロード (ms) | 443.7 | 414.0 | -6.7% |
+| ページ中央値 (ms) | 451.8 | 427.9 | -5.3% |
+| 検出 中央値 (ms) | 352.0 | 334.9 | -4.9% |
+| 認識 中央値 (ms) | 99.8 | 92.6 | -7.3% |
+| ピーク RSS (MiB) | 297.8 | 294.0 | -1.3% |
+
+出力は 10/10 ページで一致しました。クリーンビルドのビルド時間は約 5.5 分（LTO なしより長くなります）。ホストや条件が異なる環境で同じ効果が得られることは保証しません。
+
+### デバッグビルドで依存クレートだけ最適化する
+
+```toml
+[profile.dev.package."*"]
+opt-level = 3
+```
+
+デバッグビルド（`cargo build`）では `tract` が最適化されず、synthetic の 1 ページ（cold、1 回）に約 9.0 秒かかります。上の設定で依存クレートだけを最適化すると約 1.1 秒になりました（自分のクレートはデバッグ情報つきのままです）。
+
+| ビルド | ロード | 検出 | 認識 | ページ合計 |
+|---|---:|---:|---:|---:|
+| `cargo build`（dev） | 5030 ms | 5568 ms | 3455 ms | 9023 ms |
+| dev + 依存クレートを最適化 | 531 ms | 668 ms | 470 ms | 1137 ms |
+
+計測の詳細は [`docs/eval/2026-12-15-perf-round2-spike.md`](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-15-perf-round2-spike.md) の H8 を参照してください。
 
 ## モデルの入手と検証
 

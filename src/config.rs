@@ -79,6 +79,42 @@ pub struct OronoConfig {
     /// Only the `tract` runtime has such a cache. Combining `Some(_)` with
     /// [`RuntimeKind::Ort`] is rejected by [`OronoConfig::validate`].
     pub plan_cache_capacity: Option<usize>,
+    /// Optional detector thread count override (`Some(n)` with `n >= 1`).
+    ///
+    /// `None` (the default) keeps the automatic setting: the host's available
+    /// parallelism clamped to `1..=4`. `Some(n)` builds the detector's private
+    /// pool with exactly `n` threads; `Some(1)` runs the detector on the calling
+    /// thread without a pool.
+    ///
+    /// Values above the host's available parallelism are allowed (the OS
+    /// scheduler oversubscribes), but they only help when the extra cores are
+    /// otherwise idle. Running several engines in one process multiplies the
+    /// thread counts, so leave headroom when doing that.
+    ///
+    /// Only the `tract` runtime honors this value. Combining `Some(_)` with
+    /// [`RuntimeKind::Ort`] is rejected by [`OronoConfig::validate`], because
+    /// the `ort` backend takes `intra_threads` instead.
+    ///
+    /// On an Apple M1 (8 cores), 8 detector threads shortened detection by
+    /// 7.4% and whole-page time by 6.4% on the synthetic evaluation set; see
+    /// `docs/eval/2026-12-15-perf-round2-spike.md` (H2).
+    pub detector_threads: Option<usize>,
+    /// Whether to exclude ruby (furigana) lines from detection and recognition.
+    ///
+    /// The default is `false`, which keeps the existing output. When `true`,
+    /// lines are excluded only by geometric relation to a body line: parallel
+    /// and adjacent to a clearly wider body line, overlapping along the body
+    /// line's reading axis, and shorter than the body line. Detection scores
+    /// and areas are not used because body lines on dense pages can be as small
+    /// as ruby lines.
+    ///
+    /// This is a heuristic: it was evaluated on the four local evaluation
+    /// datasets (46 pages), where it removed the ruby lines of the two
+    /// synthetic `vertical_ruby` pages without changing the other 44 pages.
+    /// Pages with unusual layout (for example side notes closer to body lines
+    /// than ruby is) may lose lines. The option applies to the detected line
+    /// list and to `recognize_detected` input; `recognize_pages` inherits it.
+    pub exclude_ruby_lines: bool,
 }
 
 impl Default for OronoConfig {
@@ -91,6 +127,8 @@ impl Default for OronoConfig {
             verify_sha256: true,
             intra_threads: None,
             plan_cache_capacity: None,
+            detector_threads: None,
+            exclude_ruby_lines: false,
         }
     }
 }
@@ -147,6 +185,20 @@ impl OronoConfig {
         self
     }
 
+    /// Sets the detector thread count override (`tract` runtime only).
+    #[must_use]
+    pub fn with_detector_threads(mut self, threads: Option<usize>) -> Self {
+        self.detector_threads = threads;
+        self
+    }
+
+    /// Enables or disables the geometric ruby-line exclusion (default `false`).
+    #[must_use]
+    pub fn with_exclude_ruby_lines(mut self, exclude: bool) -> Self {
+        self.exclude_ruby_lines = exclude;
+        self
+    }
+
     /// Validates all configuration parameters.
     ///
     /// Returns [`OronoError::InvalidConfig`] if any parameter is out of its valid range.
@@ -185,6 +237,17 @@ impl OronoConfig {
                     .to_string(),
             ));
         }
+        if let Some(0) = self.detector_threads {
+            return Err(OronoError::InvalidConfig(
+                "detector_threads must be at least 1 when specified".to_string(),
+            ));
+        }
+        if self.detector_threads.is_some() && self.runtime == RuntimeKind::Ort {
+            return Err(OronoError::InvalidConfig(
+                "detector_threads is only supported by the tract runtime; the ort runtime uses intra_threads"
+                    .to_string(),
+            ));
+        }
         Ok(())
     }
 }
@@ -209,6 +272,49 @@ mod tests {
         assert!(!cfg.verify_sha256);
         assert_eq!(cfg.intra_threads, Some(2));
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn exclude_ruby_lines_defaults_to_false_and_builder_sets_it() {
+        assert!(!OronoConfig::default().exclude_ruby_lines);
+        let cfg = OronoConfig::default().with_exclude_ruby_lines(true);
+        assert!(cfg.exclude_ruby_lines);
+        assert!(cfg.validate().is_ok());
+        assert!(OronoConfig::default()
+            .with_runtime(RuntimeKind::Ort)
+            .with_exclude_ruby_lines(true)
+            .validate()
+            .is_ok());
+    }
+
+    #[test]
+    fn detector_threads_defaults_to_none_and_rejects_zero() {
+        let cfg = OronoConfig::default();
+        assert_eq!(cfg.detector_threads, None);
+        assert!(cfg.validate().is_ok());
+        for threads in [1, 4, 8, 64] {
+            let cfg = OronoConfig::default().with_detector_threads(Some(threads));
+            assert_eq!(cfg.detector_threads, Some(threads));
+            assert!(cfg.validate().is_ok(), "threads={threads}");
+        }
+        let err = OronoConfig::default()
+            .with_detector_threads(Some(0))
+            .validate()
+            .unwrap_err();
+        assert!(matches!(err, OronoError::InvalidConfig(ref m) if m.contains("detector_threads")));
+    }
+
+    #[test]
+    fn ort_runtime_rejects_detector_threads() {
+        let cfg = OronoConfig::default()
+            .with_runtime(RuntimeKind::Ort)
+            .with_detector_threads(Some(4));
+        let err = cfg.validate().unwrap_err();
+        assert!(matches!(err, OronoError::InvalidConfig(ref m) if m.contains("detector_threads")));
+        assert!(OronoConfig::default()
+            .with_runtime(RuntimeKind::Ort)
+            .validate()
+            .is_ok());
     }
 
     #[test]
@@ -269,6 +375,8 @@ mod tests {
         assert_eq!(cfg.max_batch_size, 32);
         assert!(cfg.verify_sha256);
         assert_eq!(cfg.intra_threads, None);
+        assert_eq!(cfg.detector_threads, None);
+        assert!(!cfg.exclude_ruby_lines);
         assert!(cfg.validate().is_ok());
     }
 
@@ -307,6 +415,10 @@ mod tests {
             },
             OronoConfig {
                 intra_threads: Some(0),
+                ..OronoConfig::default()
+            },
+            OronoConfig {
+                detector_threads: Some(0),
                 ..OronoConfig::default()
             },
         ];

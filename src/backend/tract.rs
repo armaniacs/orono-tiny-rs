@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use tract_onnx::prelude::*;
 
@@ -27,6 +27,8 @@ use crate::error::OronoError;
 use crate::loader::ModelBundle;
 use crate::parallel::{default_worker_count, map_ordered};
 use crate::types::Orientation;
+
+mod rewrite;
 
 /// Koume detector output kept for the OCR pipeline.
 const DETECTOR_OUTPUT: &str = "text_logits";
@@ -120,6 +122,16 @@ impl<K: Eq + Hash + Copy, V> BoundedCache<K, V> {
 /// Shared-ownership runnable plan (`into_runnable` returns `Arc`-wrapped plans).
 type SharedPlan = Arc<TypedRunnableModel>;
 
+/// Builds the plan cache only when concretized plans are enabled, so the
+/// default symbolic path never takes a lock.
+fn plan_cache_for(capacity: usize) -> Option<Mutex<BoundedCache<PlanKey, SharedPlan>>> {
+    if capacity == 0 {
+        None
+    } else {
+        Some(Mutex::new(BoundedCache::new(capacity)))
+    }
+}
+
 /// Pure-Rust inference backend built on `tract-onnx`.
 pub(crate) struct TractBackend {
     detector: SharedPlan,
@@ -129,14 +141,20 @@ pub(crate) struct TractBackend {
     /// built or run (PBI-61 probed 1000 shapes without a failure). Built on
     /// first use so loading does not pay for optimizing them.
     recognizer_fallback: [OnceLock<Result<SharedPlan, String>>; 2],
-    plans: BoundedCache<PlanKey, SharedPlan>,
+    /// Concretized plan cache; `None` when `plan_cache_capacity` is `0`, so the
+    /// default symbolic path never takes a lock.
+    ///
+    /// With `Some(_)`, the mutex is held across the whole recognizer call
+    /// (including inference), serializing concurrent pages as before the
+    /// shared-engine API existed.
+    plans: Option<Mutex<BoundedCache<PlanKey, SharedPlan>>>,
     /// `0` disables concretized plans entirely (`OronoConfig::plan_cache_capacity`).
     plan_cache_capacity: usize,
     /// Test seam: lets real-model tests vary the worker count, which otherwise
     /// follows the host CPU count and cannot be pinned.
     recognizer_workers: Option<usize>,
     #[cfg(test)]
-    plan_stats: PlanCacheStats,
+    plan_stats: Mutex<PlanCacheStats>,
 }
 
 /// Plan cache hit/miss record, kept out of release builds so the hot path
@@ -151,27 +169,150 @@ struct PlanCacheStats {
 }
 
 impl TractBackend {
-    /// Parses and optimizes all three models from an already verified bundle.
-    ///
-    /// `plan_cache_capacity` bounds the concretized recognizer plans; `0` runs
-    /// every recognizer request on the native-symbolic plan instead.
+    /// Test helper: [`TractBackend::from_bundle_with_threads`] with the default
+    /// detector thread setting.
+    #[cfg(test)]
     pub(crate) fn from_bundle(
         bundle: &ModelBundle,
         plan_cache_capacity: usize,
     ) -> Result<Self, OronoError> {
-        let detector = load_detector(&bundle.detector_onnx)?;
-        let base_v = load_recognizer(&bundle.recognizer_vertical_onnx, "kibinago_v")?;
-        let base_h = load_recognizer(&bundle.recognizer_horizontal_onnx, "kibinago_h")?;
+        Self::from_bundle_with_threads(bundle, plan_cache_capacity, None)
+    }
+
+    /// Parses and optimizes all three models from an already verified bundle.
+    ///
+    /// `plan_cache_capacity` bounds the concretized recognizer plans; `0` runs
+    /// every recognizer request on the native-symbolic plan instead.
+    /// `detector_threads` overrides the detector pool size (`None` keeps the
+    /// automatic 1..=4 clamp).
+    pub(crate) fn from_bundle_with_threads(
+        bundle: &ModelBundle,
+        plan_cache_capacity: usize,
+        detector_threads: Option<usize>,
+    ) -> Result<Self, OronoError> {
+        let recognizer_fallback = [OnceLock::new(), OnceLock::new()];
+        // With no fixed-shape plans every request runs on the symbolic plan, so
+        // building it while the other models load takes it off the first page.
+        let eager_fallback = plan_cache_capacity == 0;
+        let load_recognizer_for = |bytes: &[u8], tag: &str, cell: &OnceLock<_>| {
+            let base = load_recognizer(bytes, tag)?;
+            if eager_fallback {
+                // A build failure stays in the cell and is reported on use.
+                let _ = fallback_plan(&base, cell);
+            }
+            Ok(base)
+        };
+        let parallel =
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) > 1;
+        let (detector, base_v, base_h) = load_models(
+            parallel,
+            || load_detector(&bundle.detector_onnx, detector_threads),
+            || {
+                load_recognizer_for(
+                    &bundle.recognizer_vertical_onnx,
+                    "kibinago_v",
+                    &recognizer_fallback[0],
+                )
+            },
+            || {
+                load_recognizer_for(
+                    &bundle.recognizer_horizontal_onnx,
+                    "kibinago_h",
+                    &recognizer_fallback[1],
+                )
+            },
+        )?;
+        let plans = plan_cache_for(plan_cache_capacity);
         Ok(Self {
             detector,
             recognizer_base: [base_v, base_h],
-            recognizer_fallback: [OnceLock::new(), OnceLock::new()],
-            plans: BoundedCache::new(plan_cache_capacity),
+            recognizer_fallback,
+            plans,
             plan_cache_capacity,
             recognizer_workers: None,
             #[cfg(test)]
-            plan_stats: PlanCacheStats::default(),
+            plan_stats: Mutex::new(PlanCacheStats::default()),
         })
+    }
+
+    /// Locks the concretized plan cache, recovering from a poisoned mutex so a
+    /// panicking page does not take the shared engine down with it.
+    fn lock_plans(
+        plans: &Mutex<BoundedCache<PlanKey, SharedPlan>>,
+    ) -> MutexGuard<'_, BoundedCache<PlanKey, SharedPlan>> {
+        plans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Runs `f` while holding the plan cache lock when the cache is enabled.
+    ///
+    /// Capacity `0` has no cache and takes no lock.
+    fn with_plan_cache<R>(
+        plans: &Option<Mutex<BoundedCache<PlanKey, SharedPlan>>>,
+        f: impl FnOnce(Option<&mut BoundedCache<PlanKey, SharedPlan>>) -> R,
+    ) -> R {
+        match plans {
+            Some(plans) => {
+                let mut cache = Self::lock_plans(plans);
+                f(Some(&mut cache))
+            }
+            None => f(None),
+        }
+    }
+
+    #[cfg(test)]
+    fn record_hit(&self, key: PlanKey) {
+        let mut stats = self
+            .plan_stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stats.hits += 1;
+        stats.hit_keys.push(key);
+    }
+
+    #[cfg(test)]
+    fn record_miss(&self, key: PlanKey) {
+        let mut stats = self
+            .plan_stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stats.misses += 1;
+        stats.miss_keys.push(key);
+    }
+
+    #[cfg(test)]
+    fn plan_stats_snapshot(&self) -> PlanCacheStats {
+        self.plan_stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    #[cfg(test)]
+    fn reset_plan_stats(&self) {
+        *self
+            .plan_stats
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = PlanCacheStats::default();
+    }
+
+    #[cfg(test)]
+    fn plan_cache_len(&self) -> usize {
+        self.plans
+            .as_ref()
+            .map_or(0, |plans| Self::lock_plans(plans).len())
+    }
+
+    #[cfg(test)]
+    fn prebuild_missing_plans_for_test(&self, batches: &[RecognizerBatch]) -> Vec<PlanKey> {
+        match &self.plans {
+            Some(plans) if self.plan_cache_capacity > 0 => {
+                let mut cache = Self::lock_plans(plans);
+                self.prebuild_missing_plans(&mut cache, batches)
+            }
+            _ => Vec::new(),
+        }
     }
 
     #[cfg(test)]
@@ -182,7 +323,8 @@ impl TractBackend {
     /// Returns the cached concretized plan for `(vertical, batch, frames)`,
     /// building and caching it on a miss.
     fn concretized_plan(
-        &mut self,
+        &self,
+        cache: &mut BoundedCache<PlanKey, SharedPlan>,
         vertical: bool,
         batch: usize,
         frames: usize,
@@ -192,25 +334,19 @@ impl TractBackend {
             batch,
             frames,
         };
-        if self.plans.get(&key).is_some() {
+        if cache.get(&key).is_some() {
             #[cfg(test)]
-            {
-                self.plan_stats.hits += 1;
-                self.plan_stats.hit_keys.push(key);
-            }
+            self.record_hit(key);
             return Ok(());
         }
         #[cfg(test)]
-        {
-            self.plan_stats.misses += 1;
-            self.plan_stats.miss_keys.push(key);
-        }
+        self.record_miss(key);
         let plan = concretize(
             &self.recognizer_base[orientation_index(vertical)],
             batch,
             frames,
         )?;
-        self.plans.insert_if_absent(key, plan);
+        cache.insert_if_absent(key, plan);
         Ok(())
     }
 
@@ -221,10 +357,11 @@ impl TractBackend {
     /// inference starts, so a page with several new shapes pays for them one
     /// after another. Keys beyond the cache capacity are left to the serial
     /// path: building them here would evict plans this same call still needs.
-    fn prebuild_missing_plans(&mut self, batches: &[RecognizerBatch]) -> Vec<PlanKey> {
-        if self.plan_cache_capacity == 0 {
-            return Vec::new();
-        }
+    fn prebuild_missing_plans(
+        &self,
+        cache: &mut BoundedCache<PlanKey, SharedPlan>,
+        batches: &[RecognizerBatch],
+    ) -> Vec<PlanKey> {
         let mut missing: Vec<PlanKey> = Vec::new();
         for request in batches {
             if validate_recognizer_input(request.batch, request.frames, request.input.len())
@@ -237,7 +374,7 @@ impl TractBackend {
                 batch: request.batch,
                 frames: request.frames,
             };
-            if !self.plans.contains(&key) && !missing.contains(&key) {
+            if !cache.contains(&key) && !missing.contains(&key) {
                 missing.push(key);
             }
         }
@@ -259,11 +396,8 @@ impl TractBackend {
             // back to the symbolic plan exactly as before.
             if let Ok(plan) = plan {
                 #[cfg(test)]
-                {
-                    self.plan_stats.misses += 1;
-                    self.plan_stats.miss_keys.push(key);
-                }
-                self.plans.insert_if_absent(key, plan);
+                self.record_miss(key);
+                cache.insert_if_absent(key, plan);
                 inserted.push(key);
             }
         }
@@ -271,26 +405,24 @@ impl TractBackend {
     }
 
     fn cached_recognizer_plan(
-        &mut self,
+        &self,
+        cache: &mut BoundedCache<PlanKey, SharedPlan>,
         vertical: bool,
         batch: usize,
         frames: usize,
     ) -> Option<SharedPlan> {
-        if self.plan_cache_capacity == 0 {
-            return None;
-        }
         let key = PlanKey {
             vertical,
             batch,
             frames,
         };
-        let _ = self.concretized_plan(vertical, batch, frames);
-        self.plans.get(&key).cloned()
+        let _ = self.concretized_plan(cache, vertical, batch, frames);
+        cache.get(&key).cloned()
     }
 }
 
 impl InferenceBackend for TractBackend {
-    fn run_detector(&mut self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+    fn run_detector(&self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError> {
         let size = KOUME_INPUT_SIZE;
         if x.len() != 3 * size * size {
             return Err(OronoError::Inference(format!(
@@ -322,31 +454,36 @@ impl InferenceBackend for TractBackend {
     }
 
     fn run_recognizer(
-        &mut self,
+        &self,
         orientation: Orientation,
         batch: usize,
         frames: usize,
         x: &[f32],
     ) -> Result<(usize, Vec<f32>), OronoError> {
         let vertical = orientation == Orientation::Vertical;
-        let plan = if validate_recognizer_input(batch, frames, x.len()).is_ok() {
-            self.cached_recognizer_plan(vertical, batch, frames)
-        } else {
-            None
-        };
         let index = orientation_index(vertical);
         let (base, cell) = (
             &self.recognizer_base[index],
             &self.recognizer_fallback[index],
         );
-        run_recognizer_with_plans(
-            plan,
-            || fallback_plan(base, cell),
-            orientation,
-            batch,
-            frames,
-            x,
-        )
+        // The guard stays alive through inference so cached runs stay
+        // serialized across threads; capacity 0 takes no lock.
+        Self::with_plan_cache(&self.plans, |cache| {
+            let plan = match cache {
+                Some(cache) if validate_recognizer_input(batch, frames, x.len()).is_ok() => {
+                    self.cached_recognizer_plan(cache, vertical, batch, frames)
+                }
+                _ => None,
+            };
+            run_recognizer_with_plans(
+                plan,
+                || fallback_plan(base, cell),
+                orientation,
+                batch,
+                frames,
+                x,
+            )
+        })
     }
 
     fn recognizer_parallelism(&self) -> usize {
@@ -354,32 +491,56 @@ impl InferenceBackend for TractBackend {
     }
 
     fn run_recognizer_batches(
-        &mut self,
+        &self,
+        batches: Vec<RecognizerBatch>,
+    ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
+        Self::with_plan_cache(&self.plans, |cache| {
+            self.run_recognizer_batches_inner(cache, batches)
+        })
+    }
+}
+
+impl TractBackend {
+    fn run_recognizer_batches_inner(
+        &self,
+        mut cache: Option<&mut BoundedCache<PlanKey, SharedPlan>>,
         batches: Vec<RecognizerBatch>,
     ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
         // The first lookup of a prebuilt key was already counted as its miss.
-        let mut prebuilt = self.prebuild_missing_plans(&batches);
-        let prepared: Vec<Option<SharedPlan>> = batches
-            .iter()
-            .map(|request| {
-                let vertical = request.orientation == Orientation::Vertical;
-                if validate_recognizer_input(request.batch, request.frames, request.input.len())
-                    .is_err()
-                {
-                    return None;
-                }
-                let key = PlanKey {
-                    vertical,
-                    batch: request.batch,
-                    frames: request.frames,
-                };
-                if let Some(position) = prebuilt.iter().position(|built| *built == key) {
-                    prebuilt.swap_remove(position);
-                    return self.plans.get(&key).cloned();
-                }
-                self.cached_recognizer_plan(vertical, request.batch, request.frames)
-            })
-            .collect();
+        let mut prebuilt = match cache.as_deref_mut() {
+            Some(cache) => self.prebuild_missing_plans(cache, &batches),
+            None => Vec::new(),
+        };
+        let mut prepared: Vec<Option<SharedPlan>> = Vec::with_capacity(batches.len());
+        for request in &batches {
+            if validate_recognizer_input(request.batch, request.frames, request.input.len())
+                .is_err()
+            {
+                prepared.push(None);
+                continue;
+            }
+            let Some(cache) = cache.as_deref_mut() else {
+                prepared.push(None);
+                continue;
+            };
+            let vertical = request.orientation == Orientation::Vertical;
+            let key = PlanKey {
+                vertical,
+                batch: request.batch,
+                frames: request.frames,
+            };
+            if let Some(position) = prebuilt.iter().position(|built| *built == key) {
+                prebuilt.swap_remove(position);
+                prepared.push(cache.get(&key).cloned());
+                continue;
+            }
+            prepared.push(self.cached_recognizer_plan(
+                cache,
+                vertical,
+                request.batch,
+                request.frames,
+            ));
+        }
         let jobs: Vec<_> = batches.into_iter().zip(prepared).collect();
         let workers = self.recognizer_parallelism();
         let (bases, cells) = (&self.recognizer_base, &self.recognizer_fallback);
@@ -395,6 +556,49 @@ impl InferenceBackend for TractBackend {
                 &request.input,
             )
         })
+    }
+}
+
+/// Runs the three model loads, on separate threads when `parallel`.
+///
+/// The detector's optimization dominates, so the recognizers load in its shadow.
+/// The result is the same as loading serially: when several loads fail, the
+/// first failure in detector, vertical, horizontal order is returned, and a
+/// panicking loader becomes a `BackendInit` error instead of unwinding.
+fn load_models<D, V, H>(
+    parallel: bool,
+    detector: impl FnOnce() -> Result<D, OronoError> + Send,
+    vertical: impl FnOnce() -> Result<V, OronoError> + Send,
+    horizontal: impl FnOnce() -> Result<H, OronoError> + Send,
+) -> Result<(D, V, H), OronoError>
+where
+    D: Send,
+    V: Send,
+    H: Send,
+{
+    if !parallel {
+        return Ok((detector()?, vertical()?, horizontal()?));
+    }
+    let joined = std::thread::scope(|scope| {
+        let detector = scope.spawn(detector);
+        let vertical = scope.spawn(vertical);
+        let horizontal = scope.spawn(horizontal);
+        (detector.join(), vertical.join(), horizontal.join())
+    });
+    Ok((
+        loader_result(joined.0)?,
+        loader_result(joined.1)?,
+        loader_result(joined.2)?,
+    ))
+}
+
+fn loader_result<T>(result: std::thread::Result<Result<T, OronoError>>) -> Result<T, OronoError> {
+    match result {
+        Ok(loaded) => loaded,
+        Err(payload) => Err(OronoError::BackendInit(format!(
+            "model loading thread panicked: {}",
+            crate::parallel::panic_message(payload.as_ref())
+        ))),
     }
 }
 
@@ -483,8 +687,13 @@ fn orientation_index(vertical: bool) -> usize {
 /// parallel would oversubscribe cores without a cap.
 const DETECTOR_MAX_THREADS: usize = 4;
 
-fn detector_thread_count(available: usize) -> usize {
-    available.clamp(1, DETECTOR_MAX_THREADS)
+fn detector_thread_count(available: usize, configured: Option<usize>) -> usize {
+    match configured {
+        // `OronoConfig::validate` rejects `Some(0)`; clamping here keeps the
+        // backend usable when it is constructed directly in tests.
+        Some(threads) => threads.max(1),
+        None => available.clamp(1, DETECTOR_MAX_THREADS),
+    }
 }
 
 /// Builds the detector executor, or `None` to stay single-threaded.
@@ -505,9 +714,10 @@ fn detector_executor(threads: usize) -> Option<tract_linalg::multithread::Execut
 }
 
 /// Loads the Koume detector, keeping only the `text_logits` output outlet.
-fn load_detector(bytes: &[u8]) -> Result<SharedPlan, OronoError> {
+fn load_detector(bytes: &[u8], detector_threads: Option<usize>) -> Result<SharedPlan, OronoError> {
     let threads = detector_thread_count(
         std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+        detector_threads,
     );
     load_detector_with(bytes, detector_executor(threads), true)
 }
@@ -555,6 +765,7 @@ fn load_detector_with(
     let optimize = || -> TractResult<TypedModel> {
         let mut typed = model.into_typed()?.into_decluttered()?;
         if rewrite_reduces {
+            rewrite::split_dyrelu_matmuls(&mut typed)?;
             rewrite_pairwise_max_reduces(&mut typed)?;
         }
         typed.into_optimized()
@@ -635,16 +846,27 @@ fn rewrite_pairwise_max_reduces(model: &mut TypedModel) -> TractResult<usize> {
 /// fallback plan is optimized from a clone of it on first use
 /// (`fallback_plan`), so the ONNX bytes are parsed exactly once.
 fn load_recognizer(bytes: &[u8], tag: &str) -> Result<TypedModel, OronoError> {
+    load_recognizer_with(bytes, tag, true)
+}
+
+/// `rewrite` is only `false` in parity tests that compare against the graph
+/// exactly as tract declutters it.
+fn load_recognizer_with(bytes: &[u8], tag: &str, rewrite: bool) -> Result<TypedModel, OronoError> {
     let fail = |what: &str, err: String| OronoError::BackendInit(format!("{tag}: {what}: {err}"));
     let mut model = tract_onnx::onnx()
         .model_for_read(&mut &bytes[..])
         .map_err(|err| fail("failed to parse model", format!("{err:?}")))?;
     select_output_by_label(&mut model, tag, RECOGNIZER_OUTPUT)?;
-    model
+    let mut typed = model
         .into_typed()
         .map_err(|err| fail("failed to type model", format!("{err:?}")))?
         .into_decluttered()
-        .map_err(|err| fail("failed to declutter model", format!("{err:?}")))
+        .map_err(|err| fail("failed to declutter model", format!("{err:?}")))?;
+    if rewrite {
+        rewrite::relu_to_unary(&mut typed)
+            .map_err(|err| fail("failed to rewrite relu", format!("{err:?}")))?;
+    }
+    Ok(typed)
 }
 
 /// Builds a concretized plan for one `(batch, frames)` bucket.
@@ -731,6 +953,9 @@ fn select_output_by_label(
         .select_output_outlets(&[selected])
         .map_err(|err| OronoError::BackendInit(format!("{tag}: failed to prune outputs: {err:?}")))
 }
+
+#[cfg(test)]
+mod profile;
 
 #[cfg(test)]
 mod tests {
@@ -942,6 +1167,85 @@ mod tests {
     }
 
     #[test]
+    fn plan_cache_is_absent_at_capacity_zero() {
+        assert!(plan_cache_for(0).is_none());
+        assert!(plan_cache_for(1).is_some());
+        assert!(plan_cache_for(MAX_PLAN_CACHE_ENTRIES).is_some());
+    }
+
+    #[test]
+    fn plan_cache_guard_serializes_only_when_enabled() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let plans = plan_cache_for(1);
+        let plans_ref = &plans;
+        let (entered_tx, entered_rx) = mpsc::channel::<&'static str>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let entered_first = entered_tx.clone();
+            scope.spawn(move || {
+                TractBackend::with_plan_cache(plans_ref, |cache| {
+                    assert!(cache.is_some());
+                    entered_first.send("first").unwrap();
+                    release_rx.recv().unwrap();
+                });
+            });
+            assert_eq!(
+                entered_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                "first"
+            );
+
+            let entered_second = entered_tx.clone();
+            let (done_tx, done_rx) = mpsc::channel::<()>();
+            scope.spawn(move || {
+                TractBackend::with_plan_cache(plans_ref, |_| {
+                    entered_second.send("second").unwrap();
+                });
+                done_tx.send(()).unwrap();
+            });
+            assert!(
+                entered_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+                "second caller entered while the cache lock was held"
+            );
+            release_tx.send(()).unwrap();
+            assert_eq!(
+                entered_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                "second"
+            );
+            done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+
+        let none: Option<Mutex<BoundedCache<PlanKey, SharedPlan>>> = None;
+        let none_ref = &none;
+        let (entered_tx, entered_rx) = mpsc::channel::<u8>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let entered_first = entered_tx.clone();
+            scope.spawn(move || {
+                TractBackend::with_plan_cache(none_ref, |cache| {
+                    assert!(cache.is_none());
+                    entered_first.send(1).unwrap();
+                    release_rx.recv().unwrap();
+                });
+            });
+            assert_eq!(entered_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+            let entered_second = entered_tx.clone();
+            scope.spawn(move || {
+                TractBackend::with_plan_cache(none_ref, |_| {
+                    entered_second.send(2).unwrap();
+                });
+            });
+            assert_eq!(
+                entered_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                2,
+                "second caller must not wait when the cache is disabled"
+            );
+            release_tx.send(()).unwrap();
+        });
+    }
+
+    #[test]
     fn plan_cache_capacity_covers_a_mixed_orientation_page() {
         // Measured on synthetic 31-line pages (docs/adr/0002): both orientations
         // together need 32 distinct plans. LRU still misses every revisit beyond
@@ -951,7 +1255,7 @@ mod tests {
 
     #[test]
     fn load_detector_rejects_garbage_bytes() {
-        let err = load_detector(b"not-an-onnx-model").unwrap_err();
+        let err = load_detector(b"not-an-onnx-model", None).unwrap_err();
         assert!(matches!(err, OronoError::BackendInit(_)));
     }
 
@@ -1081,7 +1385,7 @@ mod tests {
 
         let bundle =
             ModelBundle::from_dir(&dir, true).expect("verified bundle must load from models dir");
-        let mut backend = TractBackend::from_bundle(&bundle, MAX_PLAN_CACHE_ENTRIES)
+        let backend = TractBackend::from_bundle(&bundle, MAX_PLAN_CACHE_ENTRIES)
             .expect("tract backend must build");
 
         // Koume detector parity.
@@ -1278,14 +1582,18 @@ mod tests {
 
     #[test]
     fn detector_thread_count_is_clamped_to_one_and_the_cap() {
-        assert_eq!(detector_thread_count(0), 1);
-        assert_eq!(detector_thread_count(1), 1);
-        assert_eq!(detector_thread_count(3), 3);
-        assert_eq!(
-            detector_thread_count(DETECTOR_MAX_THREADS),
-            DETECTOR_MAX_THREADS
-        );
-        assert_eq!(detector_thread_count(64), DETECTOR_MAX_THREADS);
+        for available in [0usize, 1, 3, DETECTOR_MAX_THREADS, 64] {
+            assert_eq!(
+                detector_thread_count(available, None),
+                available.clamp(1, DETECTOR_MAX_THREADS),
+                "available={available}"
+            );
+        }
+        // An explicit value bypasses both the cap and the host count; only
+        // zero is clamped (it is rejected earlier by OronoConfig::validate).
+        for threads in [0usize, 1, 4, 8, 64] {
+            assert_eq!(detector_thread_count(8, Some(threads)), threads.max(1));
+        }
     }
 
     #[test]
@@ -1439,6 +1747,193 @@ mod tests {
             &koume_logits(&shipped, &x, &valid),
             &expected,
         );
+
+        for threads in [1usize, 8] {
+            let plan = load_detector_with(&bundle.detector_onnx, detector_executor(threads), true)
+                .unwrap();
+            assert_bit_identical(
+                &format!("rewrite + {threads} threads"),
+                &koume_logits(&plan, &x, &valid),
+                &expected,
+            );
+        }
+    }
+
+    /// Koume has three blocks with two DyReLU activations each; a tract upgrade
+    /// that changes the declutter shape must fail here rather than silently
+    /// lose the speedup.
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn real_detector_has_six_splittable_dyrelu_activations() {
+        let bundle = ModelBundle::from_dir(&models_dir(), true).expect("set ORONO_MODELS_DIR");
+        let mut model = tract_onnx::onnx()
+            .model_for_read(&mut &bundle.detector_onnx[..])
+            .unwrap();
+        let size = KOUME_INPUT_SIZE;
+        model
+            .set_input_fact(0, f32::fact([1, 3, size, size]).into())
+            .unwrap();
+        model
+            .set_input_fact(1, bool::fact([1, size, size]).into())
+            .unwrap();
+        let mut typed = model.into_typed().unwrap().into_decluttered().unwrap();
+        assert_eq!(rewrite::split_dyrelu_matmuls(&mut typed).unwrap(), 6);
+    }
+
+    /// Relu as a unary op must not change a single logit bit, in the symbolic
+    /// plan (where it is the speedup) or in fixed-shape plans (which share the
+    /// rewritten base).
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn real_recognizer_relu_rewrite_keeps_logits_bit_identical() {
+        let bundle = ModelBundle::from_dir(&models_dir(), true).expect("set ORONO_MODELS_DIR");
+        for (vertical, bytes) in [
+            (true, &bundle.recognizer_vertical_onnx),
+            (false, &bundle.recognizer_horizontal_onnx),
+        ] {
+            let plain = load_recognizer_with(bytes, "plain", false).unwrap();
+            let mut rewritten_model = plain.clone();
+            assert_eq!(rewrite::relu_to_unary(&mut rewritten_model).unwrap(), 15);
+            let rewritten = load_recognizer_with(bytes, "rewritten", true).unwrap();
+            let symbolic = |model: &TypedModel| -> SharedPlan {
+                model
+                    .clone()
+                    .into_optimized()
+                    .unwrap()
+                    .into_runnable()
+                    .unwrap()
+            };
+            let (plain_symbolic, rewritten_symbolic) = (symbolic(&plain), symbolic(&rewritten));
+            for (batch, frames) in [(1usize, 1usize), (1, 32), (3, 16), (4, 40), (8, 24)] {
+                let length = frames * KIBINAGO_FRAME_WIDTH;
+                let shape = if vertical {
+                    [batch, 1, length, KIBINAGO_SHORT_SIDE]
+                } else {
+                    [batch, 1, KIBINAGO_SHORT_SIDE, length]
+                };
+                let x: Vec<f32> = pseudo_random(
+                    batch * length * KIBINAGO_SHORT_SIDE,
+                    (batch * 131 + frames) as u64,
+                )
+                .into_iter()
+                .map(f32::abs)
+                .collect();
+                let logits = |plan: &SharedPlan| -> Vec<f32> {
+                    let out = plan
+                        .run(tvec!(Tensor::from_shape(&shape, &x).unwrap().into()))
+                        .unwrap();
+                    let view = out[0].to_plain_array_view::<f32>().unwrap();
+                    plain_view_slice(&view).unwrap().to_vec()
+                };
+                assert_bit_identical(
+                    &format!("symbolic vertical={vertical} b={batch} f={frames}"),
+                    &logits(&rewritten_symbolic),
+                    &logits(&plain_symbolic),
+                );
+                assert_bit_identical(
+                    &format!("fixed vertical={vertical} b={batch} f={frames}"),
+                    &logits(&concretize(&rewritten, batch, frames).unwrap()),
+                    &logits(&concretize(&plain, batch, frames).unwrap()),
+                );
+            }
+        }
+    }
+
+    fn load_err(tag: &str) -> OronoError {
+        OronoError::BackendInit(tag.to_string())
+    }
+
+    #[test]
+    fn load_models_returns_every_result_in_either_mode() {
+        for parallel in [false, true] {
+            let (d, v, h) = load_models(parallel, || Ok(1), || Ok("v"), || Ok(2.5)).unwrap();
+            assert_eq!((d, v, h), (1, "v", 2.5), "parallel={parallel}");
+        }
+    }
+
+    #[test]
+    fn load_models_reports_the_first_failure_in_detector_vertical_horizontal_order() {
+        for parallel in [false, true] {
+            let all = load_models(
+                parallel,
+                || Err::<(), _>(load_err("detector")),
+                || Err::<(), _>(load_err("vertical")),
+                || Err::<(), _>(load_err("horizontal")),
+            );
+            assert!(matches!(all, Err(OronoError::BackendInit(m)) if m == "detector"));
+            let later = load_models(
+                parallel,
+                || Ok(()),
+                || Err::<(), _>(load_err("vertical")),
+                || Err::<(), _>(load_err("horizontal")),
+            );
+            assert!(matches!(later, Err(OronoError::BackendInit(m)) if m == "vertical"));
+            let last = load_models(
+                parallel,
+                || Ok(()),
+                || Ok(()),
+                || Err::<(), _>(load_err("horizontal")),
+            );
+            assert!(matches!(last, Err(OronoError::BackendInit(m)) if m == "horizontal"));
+        }
+    }
+
+    #[test]
+    fn load_models_turns_a_panicking_loader_into_a_backend_error() {
+        let result = load_models(
+            true,
+            || Ok(()),
+            || -> Result<(), OronoError> { panic!("boom") },
+            || Ok(()),
+        );
+        match result {
+            Err(OronoError::BackendInit(message)) => {
+                assert!(
+                    message.contains("panicked") && message.contains("boom"),
+                    "{message}"
+                )
+            }
+            other => panic!("expected BackendInit, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn garbage_models_fail_with_the_detector_error_first() {
+        let mut entries = vec![String::new(), "あ".to_string()];
+        entries.extend((2..VOCAB_SIZE).map(|index| format!("v{index}")));
+        let json = serde_json::to_vec(&entries).unwrap();
+        let bundle = ModelBundle {
+            detector_onnx: b"not-an-onnx-model".to_vec().into(),
+            recognizer_vertical_onnx: b"not-an-onnx-model".to_vec().into(),
+            recognizer_horizontal_onnx: b"not-an-onnx-model".to_vec().into(),
+            vocab: crate::vocab::Vocab::from_json_bytes(&json).unwrap(),
+        };
+        let err = match TractBackend::from_bundle(&bundle, 0) {
+            Ok(_) => panic!("garbage bytes must not build a tract backend"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(&err, OronoError::BackendInit(m) if m.contains("koume")),
+            "{err:?}"
+        );
+    }
+
+    /// The symbolic plans are built during `from_bundle` only when no
+    /// fixed-shape plan cache exists, so the first page does not pay for them.
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn symbolic_plans_are_prebuilt_only_without_a_plan_cache() {
+        let bundle = ModelBundle::from_dir(&models_dir(), true).expect("set ORONO_MODELS_DIR");
+        let none = TractBackend::from_bundle(&bundle, 0).unwrap();
+        assert!(none
+            .recognizer_fallback
+            .iter()
+            .all(|cell| cell.get().is_some()));
+        let cached = TractBackend::from_bundle(&bundle, 2).unwrap();
+        assert!(cached
+            .recognizer_fallback
+            .iter()
+            .all(|cell| cell.get().is_none()));
     }
 
     #[test]
@@ -1637,7 +2132,7 @@ mod tests {
     #[test]
     #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
     fn prebuild_builds_each_missing_key_once() {
-        let (mut backend, _) = real_backend().expect("set ORONO_MODELS_DIR");
+        let (backend, _) = real_backend().expect("set ORONO_MODELS_DIR");
         let batches = vec![
             zero_batch(Orientation::Vertical, 1, 8),
             zero_batch(Orientation::Vertical, 1, 8),
@@ -1646,16 +2141,17 @@ mod tests {
         ];
         let results = backend.run_recognizer_batches(batches);
         assert!(results.iter().all(Result::is_ok));
-        assert_eq!(backend.plan_stats.misses, 3);
-        assert_eq!(distinct(&backend.plan_stats.miss_keys), 3);
-        assert_eq!(backend.plan_stats.hits, 1);
-        assert_eq!(backend.plans.len(), 3);
+        let stats = backend.plan_stats_snapshot();
+        assert_eq!(stats.misses, 3);
+        assert_eq!(distinct(&stats.miss_keys), 3);
+        assert_eq!(stats.hits, 1);
+        assert_eq!(backend.plan_cache_len(), 3);
 
         let again = vec![
             zero_batch(Orientation::Horizontal, 2, 16),
             zero_batch(Orientation::Vertical, 3, 8),
         ];
-        assert!(backend.prebuild_missing_plans(&again).is_empty());
+        assert!(backend.prebuild_missing_plans_for_test(&again).is_empty());
     }
 
     /// Keys beyond the capacity are not prebuilt, so a call never evicts plans
@@ -1664,14 +2160,14 @@ mod tests {
     #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
     fn prebuild_stops_at_the_cache_capacity() {
         let bundle = ModelBundle::from_dir(&models_dir(), true).expect("set ORONO_MODELS_DIR");
-        let mut backend = TractBackend::from_bundle(&bundle, 2).unwrap();
+        let backend = TractBackend::from_bundle(&bundle, 2).unwrap();
         let batches = vec![
             zero_batch(Orientation::Vertical, 1, 8),
             zero_batch(Orientation::Vertical, 2, 8),
             zero_batch(Orientation::Vertical, 3, 8),
         ];
-        assert_eq!(backend.prebuild_missing_plans(&batches).len(), 2);
-        assert_eq!(backend.plans.len(), 2);
+        assert_eq!(backend.prebuild_missing_plans_for_test(&batches).len(), 2);
+        assert_eq!(backend.plan_cache_len(), 2);
     }
 
     /// `plan_cache_capacity = 0` must never concretize: a whole mixed page runs
@@ -1683,8 +2179,9 @@ mod tests {
         let vocab = bundle.vocab.clone();
         let mut backend = TractBackend::from_bundle(&bundle, 0).unwrap();
         recognize_synthetic_page(&mut backend, &vocab, &mixed_page());
-        assert_eq!(backend.plan_stats.misses + backend.plan_stats.hits, 0);
-        assert_eq!(backend.plans.len(), 0);
+        let stats = backend.plan_stats_snapshot();
+        assert_eq!(stats.misses + stats.hits, 0);
+        assert_eq!(backend.plan_cache_len(), 0);
         assert!(backend
             .recognizer_fallback
             .iter()
@@ -1772,7 +2269,7 @@ mod tests {
         backend.set_recognizer_workers(Some(4));
         let lines = synthetic_lines(31, Orientation::Horizontal);
         recognize_synthetic_page(&mut backend, &vocab, &lines);
-        let stats = backend.plan_stats.clone();
+        let stats = backend.plan_stats_snapshot();
         println!(
             "31 lines: misses={} hits={} distinct_miss_keys={}",
             stats.misses,
@@ -1789,14 +2286,12 @@ mod tests {
         let (mut backend, vocab) = real_backend().expect("set ORONO_MODELS_DIR");
         backend.set_recognizer_workers(Some(4));
         warm_like_engine(&mut backend);
-        let warm_keys = backend.plan_stats.miss_keys.clone();
-        backend.plan_stats = PlanCacheStats::default();
+        let warm_keys = backend.plan_stats_snapshot().miss_keys;
+        backend.reset_plan_stats();
         let lines = synthetic_lines(31, Orientation::Horizontal);
         recognize_synthetic_page(&mut backend, &vocab, &lines);
-        let reused = warm_keys
-            .iter()
-            .filter(|key| backend.plan_stats.hit_keys.contains(key))
-            .count();
+        let hits = backend.plan_stats_snapshot().hit_keys;
+        let reused = warm_keys.iter().filter(|key| hits.contains(key)).count();
         println!("warmup keys reused by page: {reused}/{}", warm_keys.len());
         // Batch-1 warmup shapes only match single-line chunks in the 8- or
         // 32-frame bucket, so a low reuse rate is expected on a varied page.
@@ -1810,15 +2305,13 @@ mod tests {
         backend.set_recognizer_workers(Some(4));
         let lines = mixed_page();
         recognize_synthetic_page(&mut backend, &vocab, &lines);
-        let first_distinct = distinct(&backend.plan_stats.miss_keys);
+        let first_distinct = distinct(&backend.plan_stats_snapshot().miss_keys);
         assert!(first_distinct > 16, "page must exceed the former 16 slots");
-        backend.plan_stats = PlanCacheStats::default();
+        backend.reset_plan_stats();
         recognize_synthetic_page(&mut backend, &vocab, &lines);
-        println!(
-            "mixed page: distinct keys={first_distinct}, pass2 misses={}",
-            backend.plan_stats.misses
-        );
-        assert_eq!(backend.plan_stats.misses, 0);
+        let pass2_misses = backend.plan_stats_snapshot().misses;
+        println!("mixed page: distinct keys={first_distinct}, pass2 misses={pass2_misses}");
+        assert_eq!(pass2_misses, 0);
     }
 
     /// Resident set size of this process in KiB, read from `ps` (macOS/Linux).
@@ -1850,7 +2343,7 @@ mod tests {
         let after_first = rss_kib();
         recognize_synthetic_page(&mut backend, &vocab, &lines);
         let after_second = rss_kib();
-        let entries = backend.plans.len();
+        let entries = backend.plan_cache_len();
         if let (Some(before), Some(first), Some(second)) = (before, after_first, after_second) {
             let delta = second.saturating_sub(before);
             println!(
@@ -1914,12 +2407,12 @@ mod tests {
         let mut max_page_distinct = 0usize;
         for page in &pages {
             let image = image::open(page).expect("page must decode");
-            backend.plan_stats = PlanCacheStats::default();
-            let detected = crate::detect::detect_lines(&mut backend, &image, &config)
+            backend.reset_plan_stats();
+            let detected = crate::detect::detect_lines(&backend, &image, &config)
                 .expect("detection must succeed");
-            crate::recognize::recognize_lines(&mut backend, &vocab, &image, &detected, &config)
+            crate::recognize::recognize_lines(&backend, &vocab, &image, &detected, &config)
                 .expect("recognition must succeed");
-            let stats = &backend.plan_stats;
+            let stats = backend.plan_stats_snapshot();
             let keys: Vec<PlanKey> = stats
                 .hit_keys
                 .iter()
@@ -1948,7 +2441,7 @@ mod tests {
             "pages={} hits={total_hits} misses={total_misses} max_distinct_keys_per_page={max_page_distinct} \
              cache_entries={} capacity={MAX_PLAN_CACHE_ENTRIES} RSS {rss_start:?} -> {rss_end:?} KiB",
             pages.len(),
-            backend.plans.len()
+            backend.plan_cache_len()
         );
         for ((vertical, frames), count) in &frames_histogram {
             println!(

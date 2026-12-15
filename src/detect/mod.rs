@@ -47,7 +47,7 @@ pub(crate) fn check_input_size(width: u32, height: u32) -> Result<(), OronoError
 
 /// Runs the full detection pipeline for one page image.
 pub(crate) fn detect_lines(
-    backend: &mut dyn InferenceBackend,
+    backend: &dyn InferenceBackend,
     image: &DynamicImage,
     config: &OronoConfig,
 ) -> Result<Vec<DetectedLine>, OronoError> {
@@ -110,6 +110,16 @@ pub(crate) fn detect_lines(
     .into_iter()
     .flatten()
     .collect();
+    let lines = if config.exclude_ruby_lines {
+        let keep = crate::ruby::keep_flags(&lines);
+        lines
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(line, keep)| keep.then_some(line))
+            .collect()
+    } else {
+        lines
+    };
     Ok(lines)
 }
 
@@ -141,12 +151,12 @@ mod tests {
     }
 
     impl InferenceBackend for PaintedBackend {
-        fn run_detector(&mut self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
             Ok(self.logits.clone())
         }
 
         fn run_recognizer(
-            &mut self,
+            &self,
             _orientation: Orientation,
             _batch: usize,
             _frames: usize,
@@ -188,6 +198,31 @@ mod tests {
 
     fn engine(backend: PaintedBackend) -> OronoOcr {
         OronoOcr::from_backend(Box::new(backend), OronoConfig::default()).unwrap()
+    }
+
+    fn engine_with_config(backend: PaintedBackend, config: OronoConfig) -> OronoOcr {
+        OronoOcr::from_backend(Box::new(backend), config).unwrap()
+    }
+
+    fn painted_ruby_backend() -> PaintedBackend {
+        let mut backend = PaintedBackend::blank();
+        backend.paint(rect(100, 100, 120, 500), 5.0);
+        backend.paint(rect(125, 120, 132, 220), 5.0);
+        backend
+    }
+
+    #[test]
+    fn exclude_ruby_lines_drops_adjacent_thin_line_only_when_enabled() {
+        let image = DynamicImage::new_rgb8(1024, 1024);
+        let mut default_ocr = engine(painted_ruby_backend());
+        let default_lines = default_ocr.detect(&image).unwrap();
+        assert_eq!(default_lines.len(), 2);
+
+        let config = OronoConfig::default().with_exclude_ruby_lines(true);
+        let mut filtered_ocr = engine_with_config(painted_ruby_backend(), config);
+        let filtered_lines = filtered_ocr.detect(&image).unwrap();
+        assert_eq!(filtered_lines.len(), 1);
+        assert_eq!(filtered_lines[0].orientation, Orientation::Vertical);
     }
 
     fn rect(x0: usize, y0: usize, x1: usize, y1: usize) -> Vec<(usize, usize)> {

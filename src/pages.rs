@@ -1,0 +1,555 @@
+//! Concurrent page processing (`recognize_pages` / `recognize_pages_with`).
+//!
+//! Each worker pulls at most one page from the shared iterator and waits for
+//! the sink to accept its previous result before pulling the next one, so a
+//! `ControlFlow::Break` cannot race with a new page starting and in-flight
+//! pages finish before the call returns.
+
+use std::borrow::Borrow;
+use std::ops::ControlFlow;
+use std::sync::mpsc;
+use std::sync::Mutex;
+
+use image::DynamicImage;
+
+use crate::error::OronoError;
+use crate::types::TextLine;
+use crate::OronoOcr;
+
+/// Shared page supply. The stop flag lives under the same mutex as the
+/// iterator so a `Break` cannot race with a worker that has not pulled its
+/// first page yet.
+struct PageSource<I> {
+    iter: I,
+    next_index: usize,
+    stopped: bool,
+}
+
+/// Result of polling the shared page supply.
+enum PagePull<T> {
+    Page(usize, T),
+    Stopped,
+    Panic(usize, Box<dyn std::any::Any + Send>),
+}
+
+impl<I: Iterator> PageSource<I> {
+    fn new(iter: I) -> Self {
+        Self {
+            iter,
+            next_index: 0,
+            stopped: false,
+        }
+    }
+
+    fn next_page(source: &Mutex<Self>) -> PagePull<I::Item> {
+        let mut source = source
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if source.stopped {
+            return PagePull::Stopped;
+        }
+        let index = source.next_index;
+        // AssertUnwindSafe: a panicking iterator stops the supply, and the
+        // iterator is never polled again after the panic.
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.iter.next())) {
+            Ok(Some(item)) => {
+                source.next_index += 1;
+                PagePull::Page(index, item)
+            }
+            Ok(None) => {
+                source.stopped = true;
+                PagePull::Stopped
+            }
+            Err(payload) => {
+                source.stopped = true;
+                PagePull::Panic(index, payload)
+            }
+        }
+    }
+
+    fn stop(source: &Mutex<Self>) {
+        source
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stopped = true;
+    }
+}
+
+/// Default number of pages kept in flight by [`OronoOcr::recognize_pages`].
+///
+/// The detector's pool (up to 4 threads by default) is shared across pages and
+/// each in-flight page can use up to 4 recognizer workers; two pages matched
+/// the measured sweet spot on an 8-core host.
+pub(crate) const DEFAULT_PAGE_CONCURRENCY: usize = 2;
+
+/// Clamps a requested page concurrency to `1..=available`.
+///
+/// `0` means `1`, and the host's available parallelism is the upper bound so
+/// an accidental huge value cannot try to spawn an unbounded thread count.
+fn effective_page_concurrency(requested: usize, available: usize) -> usize {
+    requested.max(1).min(available.max(1))
+}
+
+/// Options for [`OronoOcr::recognize_pages`] and [`OronoOcr::recognize_pages_with`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PagesOptions {
+    /// Maximum number of page images held in flight at once.
+    ///
+    /// Defaults to `2`. A value of `0` is treated as `1`, and the effective
+    /// value is clamped to the host's available parallelism so a large value
+    /// cannot spawn an unbounded number of threads. Pages share the detector's
+    /// thread pool while each in-flight page can use up to four recognizer
+    /// workers, so keep this close to the host's core count divided by the
+    /// recognizer worker count. Builds with the `ort` feature process pages one
+    /// at a time regardless of this value.
+    ///
+    /// The limit applies to page images held in flight by the call itself. An
+    /// eagerly materialized collection (for example `Vec<DynamicImage>`) already
+    /// holds all of its images in memory regardless of this value.
+    pub concurrency: usize,
+}
+
+impl Default for PagesOptions {
+    fn default() -> Self {
+        Self {
+            concurrency: DEFAULT_PAGE_CONCURRENCY,
+        }
+    }
+}
+
+impl PagesOptions {
+    /// Returns the default options (`concurrency: 2`).
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the maximum number of pages held in flight (`0` is treated as `1`,
+    /// and the effective value is clamped to the host's available parallelism).
+    #[must_use]
+    pub fn with_concurrency(mut self, concurrency: usize) -> Self {
+        self.concurrency = concurrency;
+        self
+    }
+}
+
+impl OronoOcr {
+    /// Recognizes every page concurrently and returns one result per page in
+    /// input order.
+    ///
+    /// Each page is processed with [`OronoOcr::recognize_shared`]. A failure on
+    /// one page (including `InputTooLarge` or a backend panic) is returned in
+    /// that page's slot and does not stop the other pages. An empty input
+    /// returns an empty vector.
+    ///
+    /// The concurrency bound applies to page images held in flight by this
+    /// call. An eagerly materialized collection (for example
+    /// `Vec<DynamicImage>`) already holds all of its images in memory
+    /// regardless of [`PagesOptions::concurrency`].
+    pub fn recognize_pages<P, I>(
+        &self,
+        pages: I,
+        options: &PagesOptions,
+    ) -> Vec<Result<Vec<TextLine>, OronoError>>
+    where
+        P: Borrow<DynamicImage> + Send,
+        I: IntoIterator<Item = P>,
+        I::IntoIter: Send,
+    {
+        let mut ordered = Vec::new();
+        self.recognize_pages_with(pages, options, |index, result| {
+            ordered.push((index, result));
+            ControlFlow::Continue(())
+        });
+        ordered.sort_by_key(|(index, _)| *index);
+        ordered.into_iter().map(|(_, result)| result).collect()
+    }
+
+    /// Recognizes pages concurrently and passes each finished page to `sink`.
+    ///
+    /// `sink` runs on the calling thread in completion order and receives
+    /// `(index, result)` where `index` is the page's position in the input
+    /// iterator. Returning [`ControlFlow::Break`] stops new pages from
+    /// starting; pages already in flight finish before this call returns and
+    /// their results are not passed to the sink. At most
+    /// [`PagesOptions::concurrency`] page images are held at once, and the
+    /// call does not require `'static` inputs.
+    ///
+    /// A panic from the page iterator is reported as
+    /// [`OronoError::Inference`] for the index that was being fetched, and no
+    /// further pages are pulled from the iterator.
+    ///
+    /// Builds with the `ort` feature process one page at a time and ignore
+    /// `options.concurrency`.
+    pub fn recognize_pages_with<P, I, F>(&self, pages: I, options: &PagesOptions, mut sink: F)
+    where
+        P: Borrow<DynamicImage> + Send,
+        I: IntoIterator<Item = P>,
+        I::IntoIter: Send,
+        F: FnMut(usize, Result<Vec<TextLine>, OronoError>) -> ControlFlow<()>,
+    {
+        let concurrency = if cfg!(feature = "ort") {
+            1
+        } else {
+            let available =
+                std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+            effective_page_concurrency(options.concurrency, available)
+        };
+        let source = Mutex::new(PageSource::new(pages.into_iter()));
+        let (result_tx, result_rx) =
+            mpsc::channel::<(usize, usize, Result<Vec<TextLine>, OronoError>)>();
+        let (go_txs, go_rxs): (Vec<_>, Vec<_>) =
+            (0..concurrency).map(|_| mpsc::channel::<()>()).unzip();
+
+        std::thread::scope(|scope| {
+            for (worker, go_rx) in go_rxs.into_iter().enumerate() {
+                let result_tx = result_tx.clone();
+                let source = &source;
+                scope.spawn(move || loop {
+                    let (index, page) = match PageSource::next_page(source) {
+                        PagePull::Page(index, page) => (index, page),
+                        PagePull::Stopped => break,
+                        PagePull::Panic(index, payload) => {
+                            let result = Err(OronoError::Inference(format!(
+                                "{}: {}",
+                                crate::parallel::WORKER_PANIC_PREFIX,
+                                crate::parallel::panic_message(payload.as_ref())
+                            )));
+                            let _ = result_tx.send((worker, index, result));
+                            break;
+                        }
+                    };
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        self.recognize_shared(page.borrow())
+                    }))
+                    .unwrap_or_else(|payload| {
+                        Err(OronoError::Inference(format!(
+                            "{}: {}",
+                            crate::parallel::WORKER_PANIC_PREFIX,
+                            crate::parallel::panic_message(payload.as_ref())
+                        )))
+                    });
+                    if result_tx.send((worker, index, result)).is_err() {
+                        break;
+                    }
+                    if go_rx.recv().is_err() {
+                        break;
+                    }
+                });
+            }
+            drop(result_tx);
+            let mut go_txs = go_txs;
+            let mut stopped = false;
+            while let Ok((worker, index, result)) = result_rx.recv() {
+                if stopped {
+                    continue;
+                }
+                match sink(index, result) {
+                    ControlFlow::Continue(()) => {
+                        if let Some(go_tx) = go_txs.get_mut(worker) {
+                            let _ = go_tx.send(());
+                        }
+                    }
+                    ControlFlow::Break(()) => {
+                        stopped = true;
+                        PageSource::stop(&source);
+                        // Dropping the senders wakes workers waiting for their
+                        // next permit and makes them exit.
+                        go_txs.clear();
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use crate::backend::{InferenceBackend, VOCAB_SIZE};
+    use crate::config::OronoConfig;
+    use crate::types::Orientation;
+
+    fn engine(calls: &Arc<AtomicUsize>) -> OronoOcr {
+        struct SharedBackend(Arc<AtomicUsize>);
+        impl InferenceBackend for SharedBackend {
+            fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![0.0; 2 * 1024 * 1024])
+            }
+
+            fn run_recognizer(
+                &self,
+                _orientation: Orientation,
+                batch: usize,
+                frames: usize,
+                _x: &[f32],
+            ) -> Result<(usize, Vec<f32>), OronoError> {
+                Ok((frames, vec![0.0; batch * frames * VOCAB_SIZE]))
+            }
+        }
+        OronoOcr::from_backend(
+            Box::new(SharedBackend(Arc::clone(calls))),
+            OronoConfig::default(),
+        )
+        .expect("valid config must construct")
+    }
+
+    fn page() -> DynamicImage {
+        DynamicImage::new_rgb8(64, 64)
+    }
+
+    #[test]
+    fn effective_concurrency_is_clamped_to_one_and_available_parallelism() {
+        for (requested, available, expected) in [
+            (0usize, 8usize, 1usize),
+            (1, 8, 1),
+            (2, 8, 2),
+            (4, 4, 4),
+            (8, 4, 4),
+            (usize::MAX, 8, 8),
+            (usize::MAX, 1, 1),
+            (2, 0, 1),
+        ] {
+            assert_eq!(
+                effective_page_concurrency(requested, available),
+                expected,
+                "requested={requested} available={available}"
+            );
+        }
+    }
+
+    #[test]
+    fn huge_concurrency_processes_all_pages_without_panicking() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = engine(&calls);
+        let pages: Vec<DynamicImage> = (0..4).map(|_| page()).collect();
+        let options = PagesOptions::default().with_concurrency(usize::MAX);
+        let results = engine.recognize_pages(pages, &options);
+        assert_eq!(results.len(), 4);
+        assert!(results.iter().all(Result::is_ok));
+    }
+
+    struct PanickingBorrowPage {
+        panic: bool,
+        image: DynamicImage,
+    }
+
+    impl Borrow<DynamicImage> for PanickingBorrowPage {
+        fn borrow(&self) -> &DynamicImage {
+            assert!(!self.panic, "simulated borrow panic");
+            &self.image
+        }
+    }
+
+    #[test]
+    fn panicking_borrow_becomes_page_error_without_stopping_others() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = engine(&calls);
+        let pages = vec![
+            PanickingBorrowPage {
+                panic: false,
+                image: page(),
+            },
+            PanickingBorrowPage {
+                panic: true,
+                image: page(),
+            },
+            PanickingBorrowPage {
+                panic: false,
+                image: page(),
+            },
+        ];
+        let results = engine.recognize_pages(pages, &PagesOptions::default().with_concurrency(2));
+        assert_eq!(results.len(), 3);
+        assert!(results[0].is_ok(), "page 0 must succeed");
+        match &results[1] {
+            Err(OronoError::Inference(message)) => {
+                assert!(message.contains("simulated borrow panic"), "{message}");
+                assert!(
+                    message.contains(crate::parallel::WORKER_PANIC_PREFIX),
+                    "{message}"
+                );
+            }
+            other => panic!("expected a worker panic error, got {other:?}"),
+        }
+        assert!(results[2].is_ok(), "page 2 must succeed");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn stopped_source_yields_no_more_pages() {
+        let source = Mutex::new(PageSource::new(0..3));
+        assert!(matches!(
+            PageSource::next_page(&source),
+            PagePull::Page(0, 0)
+        ));
+        PageSource::stop(&source);
+        assert!(matches!(PageSource::next_page(&source), PagePull::Stopped));
+        assert!(matches!(PageSource::next_page(&source), PagePull::Stopped));
+    }
+
+    #[test]
+    fn worker_starting_after_stop_takes_no_page() {
+        let source = Mutex::new(PageSource::new(0..3));
+        PageSource::stop(&source);
+        let taken = std::thread::scope(|scope| {
+            scope
+                .spawn(|| PageSource::next_page(&source))
+                .join()
+                .expect("worker must not panic")
+        });
+        assert!(matches!(taken, PagePull::Stopped));
+    }
+
+    struct PanickingIter {
+        nexts: usize,
+    }
+
+    impl Iterator for PanickingIter {
+        type Item = DynamicImage;
+
+        fn next(&mut self) -> Option<DynamicImage> {
+            self.nexts += 1;
+            assert!(self.nexts != 2, "iterator boom");
+            Some(page())
+        }
+    }
+
+    #[test]
+    fn iterator_panic_becomes_page_error_and_stops_supply() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = engine(&calls);
+        let pages = PanickingIter { nexts: 0 };
+        let results = engine.recognize_pages(pages, &PagesOptions::default().with_concurrency(2));
+        assert_eq!(results.len(), 2);
+        assert!(results[0].is_ok(), "page 0 must still succeed");
+        match &results[1] {
+            Err(OronoError::Inference(message)) => {
+                assert!(message.contains("iterator boom"), "{message}");
+                assert!(
+                    message.contains(crate::parallel::WORKER_PANIC_PREFIX),
+                    "{message}"
+                );
+            }
+            other => panic!("expected an iterator panic error, got {other:?}"),
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "no page pulled after panic"
+        );
+    }
+
+    #[test]
+    fn empty_input_returns_empty_results() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = engine(&calls);
+        let pages: Vec<DynamicImage> = Vec::new();
+        let results = engine.recognize_pages(pages, &PagesOptions::default());
+        assert!(results.is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn results_preserve_input_order_and_match_serial() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = engine(&calls);
+        let pages: Vec<DynamicImage> = (0..5).map(|_| page()).collect();
+        let serial: Vec<_> = pages
+            .iter()
+            .map(|page| engine.recognize_shared(page))
+            .collect();
+        let results =
+            engine.recognize_pages(pages.iter(), &PagesOptions::default().with_concurrency(3));
+        assert_eq!(results.len(), serial.len());
+        for (index, (result, expected)) in results.iter().zip(&serial).enumerate() {
+            let result = result
+                .as_ref()
+                .unwrap_or_else(|err| panic!("page {index}: {err}"));
+            let expected = expected.as_ref().expect("serial page must succeed");
+            assert_eq!(result, expected, "page {index}");
+        }
+    }
+
+    #[test]
+    fn oversized_page_fails_without_stopping_the_others() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = engine(&calls);
+        let pages = vec![page(), DynamicImage::new_rgb8(65_536, 1), page()];
+        let results = engine.recognize_pages(pages, &PagesOptions::default());
+        assert_eq!(results.len(), 3);
+        assert!(results[0].is_ok());
+        assert!(matches!(results[1], Err(OronoError::InputTooLarge { .. })));
+        assert!(results[2].is_ok());
+    }
+
+    #[test]
+    fn break_stops_new_pages_and_waits_for_in_flight_ones() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = engine(&calls);
+        let pages: Vec<DynamicImage> = (0..6).map(|_| page()).collect();
+        let mut seen = Vec::new();
+        let options = PagesOptions::default().with_concurrency(2);
+        engine.recognize_pages_with(pages.iter(), &options, |index, result| {
+            result.expect("page must succeed");
+            seen.push(index);
+            ControlFlow::Break(())
+        });
+        assert_eq!(seen.len(), 1, "sink must stop after Break");
+        let processed = calls.load(Ordering::SeqCst);
+        assert!(
+            (1..=2).contains(&processed),
+            "only in-flight pages may complete, got {processed}"
+        );
+    }
+
+    struct TrackedPage {
+        image: DynamicImage,
+        live: Arc<AtomicUsize>,
+    }
+
+    impl Borrow<DynamicImage> for TrackedPage {
+        fn borrow(&self) -> &DynamicImage {
+            &self.image
+        }
+    }
+
+    impl Drop for TrackedPage {
+        fn drop(&mut self) {
+            self.live.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn held_images_never_exceed_concurrency() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = engine(&calls);
+        let live = Arc::new(AtomicUsize::new(0));
+        let max_live = Arc::new(AtomicUsize::new(0));
+        let live_iter = Arc::clone(&live);
+        let max_iter = Arc::clone(&max_live);
+        let pages = (0..8).map(move |_| {
+            let current = live_iter.fetch_add(1, Ordering::SeqCst) + 1;
+            max_iter.fetch_max(current, Ordering::SeqCst);
+            TrackedPage {
+                image: page(),
+                live: Arc::clone(&live_iter),
+            }
+        });
+        let options = PagesOptions::default().with_concurrency(2);
+        let results = engine.recognize_pages(pages, &options);
+        assert_eq!(results.len(), 8);
+        assert!(results.iter().all(Result::is_ok));
+        assert!(
+            max_live.load(Ordering::SeqCst) <= 2,
+            "held pages exceeded concurrency: {}",
+            max_live.load(Ordering::SeqCst)
+        );
+        assert_eq!(live.load(Ordering::SeqCst), 0);
+    }
+}

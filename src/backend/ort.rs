@@ -13,7 +13,7 @@ use ort::value::Tensor;
 
 use crate::backend::{
     require_output_names, validate_kibinago_logits_shape, validate_koume_text_logits_shape,
-    validate_recognizer_input, InferenceBackend, KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE,
+    validate_recognizer_input, ExclusiveInferenceBackend, KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE,
 };
 use crate::error::OronoError;
 use crate::loader::ModelBundle;
@@ -121,7 +121,7 @@ impl OrtBackend {
     }
 }
 
-impl InferenceBackend for OrtBackend {
+impl ExclusiveInferenceBackend for OrtBackend {
     fn run_detector(&mut self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError> {
         let size = KOUME_INPUT_SIZE;
         if x.len() != 3 * size * size {
@@ -299,6 +299,7 @@ mod tests {
     #[test]
     #[ignore = "requires ORT_DYLIB_PATH and local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
     fn real_models_agree_with_tract_backend() {
+        use crate::backend::InferenceBackend;
         use crate::backend::{TractBackend, VOCAB_SIZE};
         use crate::backend::{KIBINAGO_FRAME_WIDTH, KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE};
         use crate::types::Orientation;
@@ -318,7 +319,7 @@ mod tests {
         let bundle =
             ModelBundle::from_dir(&dir, true).expect("verified bundle must load from models dir");
         let mut ort = OrtBackend::from_bundle(&bundle, Some(2)).expect("ORT backend must build");
-        let mut tract = TractBackend::from_bundle(&bundle, crate::backend::MAX_PLAN_CACHE_ENTRIES)
+        let tract = TractBackend::from_bundle(&bundle, crate::backend::MAX_PLAN_CACHE_ENTRIES)
             .expect("tract backend must build");
 
         // Koume detector agreement on identical input.

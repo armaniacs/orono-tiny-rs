@@ -39,3 +39,15 @@ tract は出力 1 要素ごとにリダクションのカーネル呼び出し�
 - NaN を含む入力では、`Reduce<Max>`（`acc > v` による畳み込み）と要素ごとの `Max` で選ばれる値が異なる可能性がある。検出器の入力は letterbox で正規化した有限値で、上記の一致検証では出力が完全に一致しており、NaN による差は観測されていない（中間値の NaN の有無は直接検査していない）。
 - `OronoOcr` のインスタンスごとに最大 4 スレッドのプールを持つ。多数のインスタンスを同時に動かす利用者では、スレッド数がその分増える。
 - tract を更新するときは、`Reduce<Max>` の実装と `RunOptions::executor` の扱いを再確認する。
+
+## 追補: DyReLU 型活性化の行列積分割（PBI-72）
+
+`ReduceMax` の書き換え後も、検出器の時間の約 29% は活性化ブロック（`act1` / `act2`）の `Slice` 24 ノード（1 ノード約 4 ms）に使われていた。活性化は、行列積の出力 `[1,N,64]` を `[1,N,16,4]` に reshape し、最後の軸を `0..2` と `2..4` に切り出して計算する。切り出しは stride 4 の 1M 要素コピーになる。
+
+`rewrite::split_dyrelu_matmuls`（`src/backend/tract/rewrite.rs`）は、declutter の後、`rewrite_pairwise_max_reduces` の前に、このブロックの行列積を出力列ごとの 4 本（重み `[1,8,64]` を `[1,8,16]` × 4 に分割）へ置き換える。
+
+- 照合はグラフ構造で行う（`EinSum bmk,akn->amn` → `Reshape(2, [64], [16,4])` → 最後の軸の `Slice` 0..2 と 2..4 → `Add` / `Mul` → 長さ 2 の `Reduce<Max>`、定数は f32 の `[1,1,1,2]`）。一致しない形は書き換えない。
+- 要素ごとの演算の順序は元のまま（`(y_k + a_k) * t + y_{k+2} * s_k` の後に最大値）。融合乗算加算には置き換えない。
+- 書き換え後の不要ノードは `Graph::compact` で取り除く。グラフ全体の declutter はかけ直さない。
+
+検証: `real_detector_tuning_keeps_logits_bit_identical` が、書き換えなしの単一スレッド plan との間で、書き換え後の単一スレッド / 4 スレッド plan のロジットのビット一致を確認する。`real_detector_has_six_splittable_dyrelu_activations` は公式モデルで 6 ブロックが書き換えられることを確認する。tract の更新で declutter 後の形が変わると、後者が失敗する。計測は `docs/eval/2026-12-15-perf-round2-spike.md` と同じ手順で、結果は `docs/eval/2026-12-15-perf-round2-results.md` にある。
