@@ -19,9 +19,9 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use tract_onnx::prelude::*;
 
 use crate::backend::{
-    require_output_names, validate_kibinago_logits_shape, validate_koume_text_logits_shape,
-    validate_recognizer_input, InferenceBackend, RecognizerBatch, KIBINAGO_FRAME_WIDTH,
-    KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE,
+    extract_detector_logits, extract_recognizer_logits, recognizer_shape4, require_output_names,
+    validate_detector_inputs, validate_recognizer_input, InferenceBackend, RecognizerBatch,
+    DETECTOR_OUTPUT, DETECTOR_OUTPUTS, KIBINAGO_FRAME_WIDTH, KOUME_INPUT_SIZE, RECOGNIZER_OUTPUT,
 };
 use crate::error::OronoError;
 use crate::loader::ModelBundle;
@@ -29,13 +29,6 @@ use crate::parallel::{default_worker_count, map_ordered};
 use crate::types::Orientation;
 
 mod rewrite;
-
-/// Koume detector output kept for the OCR pipeline.
-const DETECTOR_OUTPUT: &str = "text_logits";
-/// Canonical Koume outputs; all four must exist so swapped model bytes fail fast.
-const DETECTOR_OUTPUTS: [&str; 4] = ["lem", "page_tokens", "text_logits", "image_logits"];
-/// Kibinago recognizer output carrying CTC logits.
-const RECOGNIZER_OUTPUT: &str = "logits";
 
 /// Cache key for concretized recognizer plans.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -424,20 +417,7 @@ impl TractBackend {
 impl InferenceBackend for TractBackend {
     fn run_detector(&self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError> {
         let size = KOUME_INPUT_SIZE;
-        if x.len() != 3 * size * size {
-            return Err(OronoError::Inference(format!(
-                "unexpected koume input length: expected {}, got {}",
-                3 * size * size,
-                x.len()
-            )));
-        }
-        if valid.len() != size * size {
-            return Err(OronoError::Inference(format!(
-                "unexpected koume valid-mask length: expected {}, got {}",
-                size * size,
-                valid.len()
-            )));
-        }
+        validate_detector_inputs(x.len(), valid.len())?;
         let x_tensor = Tensor::from_shape(&[1, 3, size, size], x)
             .map_err(|err| OronoError::Inference(format!("invalid koume input shape: {err}")))?;
         let valid_tensor = Tensor::from_shape(&[1, size, size], valid)
@@ -449,8 +429,7 @@ impl InferenceBackend for TractBackend {
         let view = outputs[0]
             .to_plain_array_view::<f32>()
             .map_err(|err| OronoError::Inference(format!("invalid koume output: {err:?}")))?;
-        validate_koume_text_logits_shape(view.shape())?;
-        Ok(plain_view_slice(&view)?.to_vec())
+        extract_detector_logits(view.shape(), plain_view_slice(&view)?)
     }
 
     fn run_recognizer(
@@ -652,11 +631,7 @@ fn run_recognizer_with_plans(
     x: &[f32],
 ) -> Result<(usize, Vec<f32>), OronoError> {
     let length = validate_recognizer_input(batch, frames, x.len())?;
-    let shape4: [usize; 4] = if orientation == Orientation::Vertical {
-        [batch, 1, length, KIBINAGO_SHORT_SIDE]
-    } else {
-        [batch, 1, KIBINAGO_SHORT_SIDE, length]
-    };
+    let shape4 = recognizer_shape4(orientation, batch, length);
     let build_tensor = || {
         Tensor::from_shape(&shape4, x)
             .map_err(|err| OronoError::Inference(format!("invalid recognizer input: {err}")))
@@ -914,8 +889,7 @@ fn decode_logits(
         .ok_or_else(|| OronoError::Inference("recognizer returned no outputs".to_string()))?
         .to_plain_array_view::<f32>()
         .map_err(|err| OronoError::Inference(format!("invalid recognizer output: {err:?}")))?;
-    let steps = validate_kibinago_logits_shape(view.shape(), batch, length)?;
-    Ok((steps, plain_view_slice(&view)?.to_vec()))
+    extract_recognizer_logits(view.shape(), plain_view_slice(&view)?, batch, length)
 }
 
 /// Collects ONNX output names in outlet order for contract validation.
@@ -970,7 +944,7 @@ mod profile;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{MAX_PLAN_CACHE_ENTRIES, VOCAB_SIZE};
+    use crate::backend::{KIBINAGO_SHORT_SIDE, MAX_PLAN_CACHE_ENTRIES, VOCAB_SIZE};
     use std::path::{Path, PathBuf};
 
     #[test]
