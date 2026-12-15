@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-15
+
+No breaking API changes: all additions are backwards-compatible (`OronoOcr` is now `Send + Sync` with `&self` methods, `recognize_pages` / `recognize_pages_with` and `PagesOptions`, `OronoConfig::detector_threads`, and opt-in `OronoConfig::exclude_ruby_lines`). With the default configuration, recognized text and per-orientation line counts matched 0.2.1 on all 46 evaluated pages. The single-page default path stayed within noise; the shared-engine and concurrent-page APIs and ruby exclusion are opt-in.
+
 ### Added
 
 - **Optional ruby (furigana) line exclusion**: `OronoConfig::exclude_ruby_lines` / `with_exclude_ruby_lines(bool)` (default `false`) drops lines only by geometry: a thin, short line running parallel and adjacent to a clearly wider body line and overlapping it along the reading axis. Detection scores and areas are not used. On the four local evaluation datasets (46 pages, Apple M1, release), the synthetic `vertical_ruby` CER dropped from 0.6757 to 0.0000 (overall synthetic mean CER 0.1383 to 0.0032; lines 16 to 4 per page) while the other 44 pages (other synthetic categories, long_lines, drill) produced identical text and line counts. The heuristic may drop real body lines on unusual layouts, so it stays opt-in. `eval_bench` gained `--exclude-ruby`. See `docs/eval/2026-12-15-perf-round2-results.md` (PBI-69).
