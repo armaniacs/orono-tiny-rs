@@ -22,6 +22,8 @@ fn bdd_public_api_types_are_accessible_in_default_pure_rust_build() {
     assert!(config.verify_sha256);
     assert_eq!(config.intra_threads, None);
     assert_eq!(config.plan_cache_capacity, None);
+    assert!(!config.exclude_ruby_lines);
+    assert!(!config.exact_frame_width);
     assert!(config.validate().is_ok());
 
     let detected = DetectedLine {
@@ -191,6 +193,33 @@ fn bdd_plan_cache_capacity_override_is_a_valid_tract_config() {
             .validate()
             .is_ok());
     }
+}
+
+#[test]
+fn bdd_exact_frame_width_accepts_default_and_zero_cache_but_rejects_nonzero_cache() {
+    assert!(OronoConfig::default()
+        .with_exact_frame_width(true)
+        .validate()
+        .is_ok());
+    assert!(OronoConfig::default()
+        .with_exact_frame_width(true)
+        .with_plan_cache_capacity(Some(0))
+        .validate()
+        .is_ok());
+    assert!(matches!(
+        OronoConfig::default()
+            .with_exact_frame_width(true)
+            .with_plan_cache_capacity(Some(4))
+            .validate(),
+        Err(OronoError::InvalidConfig(_))
+    ));
+    let cfg = OronoConfig::default()
+        .with_exact_frame_width(true)
+        .with_plan_cache_capacity(Some(4));
+    assert!(matches!(
+        OronoOcr::from_dir("/nonexistent", cfg),
+        Err(OronoError::InvalidConfig(_))
+    ));
 }
 
 #[test]

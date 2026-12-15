@@ -120,17 +120,15 @@ fn inflight_window(parallelism: usize, max_request_bytes: usize, budget: usize) 
 
 /// Internal grouping strategy for recognizer batches.
 ///
-/// Production always uses [`Grouping::Bucket`]. [`Grouping::Exact`] keeps every
-/// line at its true frame count and exists only so tests can compare bucketed
-/// and exact inference on the same input; it is not part of the public API.
+/// Production selects [`Grouping::Exact`] when
+/// [`OronoConfig::exact_frame_width`] is enabled and [`Grouping::Bucket`]
+/// otherwise. [`Grouping::Exact`] keeps every line at its true frame count so
+/// tests and the opt-in setting can compare bucketed and exact inference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Grouping {
     /// Round each line up to [`FRAME_BUCKET_SIZE`] frames so nearby lengths batch.
     Bucket,
     /// Keep each line's rectified frame count unchanged.
-    ///
-    /// Only constructed from `#[cfg(test)]` parity tests.
-    #[cfg_attr(not(test), allow(dead_code))]
     Exact,
 }
 
@@ -215,7 +213,12 @@ pub(crate) fn recognize_lines(
     lines: &[DetectedLine],
     config: &OronoConfig,
 ) -> Result<Vec<TextLine>, OronoError> {
-    recognize_lines_with(backend, vocab, image, lines, config, Grouping::Bucket)
+    let grouping = if config.exact_frame_width {
+        Grouping::Exact
+    } else {
+        Grouping::Bucket
+    };
+    recognize_lines_with(backend, vocab, image, lines, config, grouping)
 }
 
 /// Implementation of [`recognize_lines`] with an explicit grouping strategy.
@@ -1702,6 +1705,55 @@ mod tests {
     }
 
     #[test]
+    fn exact_frame_width_config_uses_true_frame_counts_and_default_stays_bucketed() {
+        let vocab = test_vocab();
+        let image = page();
+        let lines = [
+            horizontal_width(100.0, 121.0),
+            horizontal_width(150.0, 126.0),
+            horizontal_width(200.0, 135.0),
+        ];
+
+        let default_backend = RecordingBackend {
+            parallelism: 4,
+            ..RecordingBackend::default()
+        };
+        let default_calls = default_backend.calls.clone();
+        recognize_lines(
+            &default_backend,
+            &vocab,
+            &image,
+            &lines,
+            &OronoConfig::default(),
+        )
+        .unwrap();
+        let default_calls = default_calls.lock().unwrap().clone();
+        assert_eq!(default_calls.len(), 1);
+        assert_eq!(default_calls[0].1, 3);
+        assert_eq!(default_calls[0].2, 32);
+
+        let exact_backend = RecordingBackend {
+            parallelism: 4,
+            ..RecordingBackend::default()
+        };
+        let exact_calls = exact_backend.calls.clone();
+        let config = OronoConfig::default().with_exact_frame_width(true);
+        recognize_lines(&exact_backend, &vocab, &image, &lines, &config).unwrap();
+        let exact_calls = exact_calls.lock().unwrap().clone();
+        assert_eq!(
+            exact_calls
+                .iter()
+                .map(|call| (call.0, call.1, call.2))
+                .collect::<Vec<_>>(),
+            vec![
+                (Orientation::Horizontal, 1, 25),
+                (Orientation::Horizontal, 1, 26),
+                (Orientation::Horizontal, 1, 27),
+            ]
+        );
+    }
+
+    #[test]
     fn exact_grouping_matches_recognizing_each_line_alone() {
         let vocab = test_vocab();
         let image = page();
@@ -1882,43 +1934,48 @@ mod tests {
             "fixture page must yield detected lines"
         );
 
-        let mut baseline: Option<Vec<String>> = None;
-        let mut diffs = Vec::new();
-        for workers in [1, 2, 4] {
-            backend.set_recognizer_workers(Some(workers));
-            for max_batch_size in [1, 4, 16] {
-                let config = OronoConfig::default().with_max_batch_size(max_batch_size);
-                let out = recognize_lines(&backend, &bundle.vocab, &image, &detected, &config)
-                    .expect("recognition must succeed");
-                let texts: Vec<String> = out.into_iter().map(|line| line.text).collect();
-                match &baseline {
-                    None => baseline = Some(texts),
-                    Some(base) => {
-                        assert_eq!(
-                            texts.len(),
-                            base.len(),
-                            "line count (workers={workers}, max_batch_size={max_batch_size})"
-                        );
-                        for (index, (expected, actual)) in base.iter().zip(&texts).enumerate() {
-                            if expected != actual {
-                                diffs.push(format!(
-                                    "workers={workers} max_batch_size={max_batch_size} \
-                                     line={index}: {expected:?} vs {actual:?}"
-                                ));
+        for exact_frame_width in [false, true] {
+            let mut baseline: Option<Vec<String>> = None;
+            let mut diffs = Vec::new();
+            for workers in [1, 2, 4] {
+                backend.set_recognizer_workers(Some(workers));
+                for max_batch_size in [1, 4, 16] {
+                    let config = OronoConfig::default()
+                        .with_max_batch_size(max_batch_size)
+                        .with_exact_frame_width(exact_frame_width);
+                    let out = recognize_lines(&backend, &bundle.vocab, &image, &detected, &config)
+                        .expect("recognition must succeed");
+                    let texts: Vec<String> = out.into_iter().map(|line| line.text).collect();
+                    match &baseline {
+                        None => baseline = Some(texts),
+                        Some(base) => {
+                            assert_eq!(
+                                texts.len(),
+                                base.len(),
+                                "line count (exact={exact_frame_width}, workers={workers}, max_batch_size={max_batch_size})"
+                            );
+                            for (index, (expected, actual)) in base.iter().zip(&texts).enumerate() {
+                                if expected != actual {
+                                    diffs.push(format!(
+                                        "exact={exact_frame_width} workers={workers} \
+                                         max_batch_size={max_batch_size} line={index}: \
+                                         {expected:?} vs {actual:?}"
+                                    ));
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-        println!(
-            "{} lines on {}: {} text differences vs workers=1, max_batch_size=1",
-            detected.len(),
-            page.display(),
-            diffs.len()
-        );
-        for diff in &diffs {
-            println!("{diff}");
+            println!(
+                "{} lines on {} (exact={exact_frame_width}): {} text differences vs workers=1, max_batch_size=1",
+                detected.len(),
+                page.display(),
+                diffs.len()
+            );
+            for diff in &diffs {
+                println!("{diff}");
+            }
         }
     }
 
