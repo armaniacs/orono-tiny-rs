@@ -99,6 +99,22 @@ pub struct OronoConfig {
     /// 7.4% and whole-page time by 6.4% on the synthetic evaluation set; see
     /// `docs/eval/2026-12-15-perf-round2-spike.md` (H2).
     pub detector_threads: Option<usize>,
+    /// Whether to exclude ruby (furigana) lines from detection and recognition.
+    ///
+    /// The default is `false`, which keeps the existing output. When `true`,
+    /// lines are excluded only by geometric relation to a body line: parallel
+    /// and adjacent to a clearly wider body line, overlapping along the body
+    /// line's reading axis, and shorter than the body line. Detection scores
+    /// and areas are not used because body lines on dense pages can be as small
+    /// as ruby lines.
+    ///
+    /// This is a heuristic: it was evaluated on the four local evaluation
+    /// datasets (46 pages), where it removed the ruby lines of the two
+    /// synthetic `vertical_ruby` pages without changing the other 44 pages.
+    /// Pages with unusual layout (for example side notes closer to body lines
+    /// than ruby is) may lose lines. The option applies to the detected line
+    /// list and to `recognize_detected` input; `recognize_pages` inherits it.
+    pub exclude_ruby_lines: bool,
 }
 
 impl Default for OronoConfig {
@@ -112,6 +128,7 @@ impl Default for OronoConfig {
             intra_threads: None,
             plan_cache_capacity: None,
             detector_threads: None,
+            exclude_ruby_lines: false,
         }
     }
 }
@@ -172,6 +189,13 @@ impl OronoConfig {
     #[must_use]
     pub fn with_detector_threads(mut self, threads: Option<usize>) -> Self {
         self.detector_threads = threads;
+        self
+    }
+
+    /// Enables or disables the geometric ruby-line exclusion (default `false`).
+    #[must_use]
+    pub fn with_exclude_ruby_lines(mut self, exclude: bool) -> Self {
+        self.exclude_ruby_lines = exclude;
         self
     }
 
@@ -248,6 +272,19 @@ mod tests {
         assert!(!cfg.verify_sha256);
         assert_eq!(cfg.intra_threads, Some(2));
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn exclude_ruby_lines_defaults_to_false_and_builder_sets_it() {
+        assert!(!OronoConfig::default().exclude_ruby_lines);
+        let cfg = OronoConfig::default().with_exclude_ruby_lines(true);
+        assert!(cfg.exclude_ruby_lines);
+        assert!(cfg.validate().is_ok());
+        assert!(OronoConfig::default()
+            .with_runtime(RuntimeKind::Ort)
+            .with_exclude_ruby_lines(true)
+            .validate()
+            .is_ok());
     }
 
     #[test]
@@ -339,6 +376,7 @@ mod tests {
         assert!(cfg.verify_sha256);
         assert_eq!(cfg.intra_threads, None);
         assert_eq!(cfg.detector_threads, None);
+        assert!(!cfg.exclude_ruby_lines);
         assert!(cfg.validate().is_ok());
     }
 

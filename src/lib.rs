@@ -121,6 +121,7 @@ mod manifest;
 mod pages;
 mod parallel;
 mod recognize;
+mod ruby;
 mod types;
 mod vocab;
 

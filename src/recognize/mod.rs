@@ -281,6 +281,21 @@ fn recognize_lines_with_budget(
             retained_budget,
         )?;
     }
+    let filtered_lines;
+    let lines = if config.exclude_ruby_lines {
+        let keep = crate::ruby::keep_flags(lines);
+        filtered_lines = lines
+            .iter()
+            .zip(keep)
+            .filter_map(|(line, keep)| if keep { Some(line.clone()) } else { None })
+            .collect::<Vec<_>>();
+        &filtered_lines[..]
+    } else {
+        lines
+    };
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
     let gray = rectify::to_gray(image.to_rgb8().as_raw());
     let parallelism = backend.recognizer_parallelism().max(1);
 
@@ -670,6 +685,36 @@ mod tests {
 
     fn page() -> DynamicImage {
         DynamicImage::new_rgb8(300, 300)
+    }
+
+    #[test]
+    fn exclude_ruby_lines_drops_ruby_before_recognition() {
+        let lines = [
+            line(
+                [[100.0, 10.0], [140.0, 10.0], [140.0, 290.0], [100.0, 290.0]],
+                Orientation::Vertical,
+            ),
+            line(
+                [[140.0, 20.0], [160.0, 20.0], [160.0, 80.0], [140.0, 80.0]],
+                Orientation::Vertical,
+            ),
+        ];
+        let mut default_ocr = engine(RecordingBackend::default(), 32);
+        assert_eq!(
+            default_ocr
+                .recognize_detected(&page(), &lines)
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let config = OronoConfig::default().with_exclude_ruby_lines(true);
+        let mut ocr = OronoOcr::from_backend(Box::new(RecordingBackend::default()), config)
+            .unwrap()
+            .with_vocab(test_vocab());
+        let out = ocr.recognize_detected(&page(), &lines).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].quad, lines[0].quad);
     }
 
     #[test]

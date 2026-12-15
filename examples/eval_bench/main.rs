@@ -44,6 +44,7 @@ struct CliArgs {
     intra_threads: Option<usize>,
     plan_cache_capacity: Option<usize>,
     detector_threads: Option<usize>,
+    exclude_ruby_lines: bool,
     det_score_threshold: Option<f32>,
     det_min_area: Option<usize>,
     warmup: usize,
@@ -65,6 +66,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut intra_threads: Option<usize> = None;
     let mut plan_cache_capacity: Option<usize> = None;
     let mut detector_threads: Option<usize> = None;
+    let mut exclude_ruby_lines = false;
     let mut det_score_threshold: Option<f32> = None;
     let mut det_min_area: Option<usize> = None;
     let mut warmup = 1usize;
@@ -143,6 +145,7 @@ fn parse_args() -> Result<CliArgs, String> {
             }
             "--redact-text" => redact_text = true,
             "--include-text" => redact_text = false,
+            "--exclude-ruby" => exclude_ruby_lines = true,
             "--require-ground-truth" => require_ground_truth = true,
             "--exact-whitespace" => normalization = Normalization::None,
             "--help" | "-h" => {
@@ -165,6 +168,7 @@ fn parse_args() -> Result<CliArgs, String> {
         intra_threads,
         plan_cache_capacity,
         detector_threads,
+        exclude_ruby_lines,
         det_score_threshold,
         det_min_area,
         warmup,
@@ -199,6 +203,7 @@ fn print_usage() {
            --runs <N>                Timed runs per page (median reported, default: 1)\n\
            --redact-text             Omit raw page text from reports (DEFAULT)\n\
            --include-text            Include raw text in JSON output (only for non-sensitive data)\n\
+           --exclude-ruby            Exclude ruby (furigana) lines by geometry (default: off)\n\
            --require-ground-truth    Fail if any evaluated page lacks a .txt ground truth\n\
            --exact-whitespace        Do not strip whitespace/newlines before CER\n\
            --output-json <FILE>      Write JSON report\n\
@@ -406,7 +411,8 @@ fn main() {
             .with_runtime(cli.runtime)
             .with_intra_threads(cli.intra_threads)
             .with_plan_cache_capacity(cli.plan_cache_capacity)
-            .with_detector_threads(cli.detector_threads);
+            .with_detector_threads(cli.detector_threads)
+            .with_exclude_ruby_lines(cli.exclude_ruby_lines);
         if let Some(t) = cli.det_score_threshold {
             cfg = cfg.with_det_score_threshold(t);
         }
