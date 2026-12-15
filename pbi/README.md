@@ -4,26 +4,37 @@
 
 ## アクティブバックログ
 
-完了済みの PBI は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。2026-12-15 のチューニングラウンド（公開 API と純 Rust を維持したまま速度・メモリ・ロード時間・精度を改善）は PBI-63〜68 で（PBI-69 はその調査から生まれた後続バックログ）、計測記録は [docs/eval/2026-12-15-tuning-round.md](../docs/eval/2026-12-15-tuning-round.md) にあります。同日の第 2 チューニングラウンド（0.2.1 からさらに高速化する仮説の検証）から生まれた PBI は PBI-71〜80 で、仮説検証の記録は [docs/eval/2026-12-15-perf-round2-spike.md](../docs/eval/2026-12-15-perf-round2-spike.md) にあります。その実装（PBI-75 / 76 / 80 / 77）のコードレビュー指摘は PBI-81〜89 として追加しています。PBI-69・71〜86・88〜90 は実装済みのためアーカイブ済みです。表の順序は推奨する着手順です。
+完了済みの PBI は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。2026-12-15 のチューニングラウンド（公開 API と純 Rust を維持したまま速度・メモリ・ロード時間・精度を改善）は PBI-63〜68 で（PBI-69 はその調査から生まれた後続バックログ）、計測記録は [docs/eval/2026-12-15-tuning-round.md](../docs/eval/2026-12-15-tuning-round.md) にあります。同日の第 2 チューニングラウンド（0.2.1 からさらに高速化する仮説の検証）から生まれた PBI は PBI-71〜80 で、仮説検証の記録は [docs/eval/2026-12-15-perf-round2-spike.md](../docs/eval/2026-12-15-perf-round2-spike.md) にあります。その実装（PBI-75 / 76 / 80 / 77）のコードレビュー指摘は PBI-81〜89 として追加しています。PBI-69・71〜86・88〜90 は実装済みのためアーカイブ済みです。2026-12-15 の大局的コードレビュー（`holistic-code-review`）の指摘は PBI-91〜96 として追加しています（PBI-95 は公開エラー型の判断待ちの backlog）。表の順序は推奨する着手順です。
 
 | 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
 |---|---|---|---|---|---|---|---|
+| 93 | [2026-12-15-93-fix-pages-concurrency-runtime-capability.md](2026-12-15-93-fix-pages-concurrency-runtime-capability.md) | ページ並列化の可否をビルド feature ではなく実行時バックエンド能力で判定する | fix | なし | High | 2 | 未着手 |
+| 96 | [2026-12-15-96-fix-worker-panic-conversion-consolidation.md](2026-12-15-96-fix-worker-panic-conversion-consolidation.md) | 並列 worker の panic→エラー変換を共通ヘルパへ集約する | fix | なし | High | 1 | 未着手 |
+| 91 | [2026-12-15-91-fix-backend-contract-single-source.md](2026-12-15-91-fix-backend-contract-single-source.md) | tract/ort 間で重複するモデル入出力契約を 1 箇所に集約する | fix | なし | Medium | 3 | 未着手 |
+| 94 | [2026-12-15-94-fix-from-pretrained-error-classification.md](2026-12-15-94-fix-from-pretrained-error-classification.md) | `from_pretrained` のフォールバックを再取得で直る失敗だけに限定し、元のエラーを保持する | fix | なし | Medium | 2 | 未着手 |
 | 87 | [2026-12-15-87-backlog-pages-default-concurrency.md](2026-12-15-87-backlog-pages-default-concurrency.md) | `PagesOptions` の既定 concurrency を小コア数ホストで再検討する | backlog | 80 | Low | 2 | 未着手（再開条件あり） |
+| 92 | [2026-12-15-92-fix-recognizer-batch-planner-separation.md](2026-12-15-92-fix-recognizer-batch-planner-separation.md) | 認識バッチ計画を純関数へ切り出し、ルビ除外の適用を共有する | fix | なし | Low | 5 | 未着手 |
 | 62 | [2026-12-14-62-backlog-map-ordered-work-queue.md](2026-12-14-62-backlog-map-ordered-work-queue.md) | map_ordered の待ち合わせ解消 | backlog | なし | Low | 2 | 計測済み・改善なしのため未実装（再開条件あり） |
 | 53 | [2026-12-13-53-backlog-relative-redirect-resolution.md](2026-12-13-53-backlog-relative-redirect-resolution.md) | redirect の相対 Location 解決 | backlog | 52 | Low | 3 | 未着手 |
+| 95 | [2026-12-15-95-backlog-structured-error-context.md](2026-12-15-95-backlog-structured-error-context.md) | 公開エラー型で失敗種別と行文脈を構造化する | backlog | なし | Low | 5 | 未着手（再開条件あり） |
 | 61 | [2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md](2026-12-14-61-backlog-negative-cache-plan-concretize-failure.md) | plan concretize 失敗の再試行コスト抑制 | backlog | 45 | Low | 2 | 調査済み・前提不成立のため未実装（再開条件あり） |
 
 ### バックログ優先度（RICE 再採点、2026-12-15）
 
-Reach は 1〜5 の相対指標、Impact は 3 / 2 / 1 / 0.5 / 0.25、Confidence は推定の確信度、Effort は SP。RICE スコア = (Reach × Impact × Confidence) / Effort。全候補が Low 相当の backlog で、多くは再開条件待ちのため、再開条件が満たされたときの着手順を下記の順位とする。
+Reach は 1〜5 の相対指標、Impact は 3 / 2 / 1 / 0.5 / 0.25、Confidence は推定の確信度、Effort は SP。RICE スコア = (Reach × Impact × Confidence) / Effort。PBI-91〜96 は大局的コードレビュー指摘の採点結果で、修正 5 件（91〜94・96）は着手可能、PBI-95 と既存 backlog（53・61・62・87）は再開条件待ちのため、下記の順位を推奨する。
 
 | 順位 | PBI | RICE | Reach | Impact | Confidence | Effort (SP) | 依存 | 根拠 |
 |---|---:|---:|---:|---:|---:|---:|---|---|
-| 1 | 78 | 0.67 | 2 | 2 | 50% | 3 | なし | 認識 -8.5〜49.8%、RSS 最大 -28.7% の余地。drill でテキストが変わるため正解付き実ページが必要 |
-| 2 | 87 | 0.50 | 2 | 1 | 50% | 2 | 80（完了） | 小コア数ホストでの過剰割り当て防止。4 コア以下での計測環境が必要 |
-| 3 | 62 | 0.20 | 1 | 0.5 | 80% | 2 | なし | 実パイプラインでは改善なしを計測済み。小粒度の map_ordered 多用ワークロードの観測が必要 |
-| 4 | 53 | 0.17 | 1 | 1 | 50% | 3 | 52（完了） | download 利用者で CDN が相対 Location を返した場合の防御。実例が未観測 |
-| 5 | 61 | 0.13 | 1 | 0.5 | 50% | 2 | 45（完了） | 実モデル 1000 形状の探索で失敗は 0 件。失敗形状の観測が必要 |
+| 1 | 93 | 3.40 | 4 | 2 | 85% | 2 | なし | 両 feature 有効の tract でページ並列が失われる実害。モックで機能組み合わせを検証できる |
+| 2 | 96 | 1.80 | 2 | 1 | 90% | 1 | なし | 5 箇所の panic 変換重複を 1 箇所へ集約する Quick Win |
+| 3 | 91 | 0.80 | 3 | 1 | 80% | 3 | なし | tract/ort 間のモデル契約二重管理を解消し、契約変更コストを下げる |
+| 4 | 94 | 0.70 | 2 | 1 | 70% | 2 | なし | download 利用時のローカルエラー握りつぶしと不要なネットワークを防ぐ |
+| 5 | 87 | 0.50 | 2 | 1 | 50% | 2 | 80（完了） | 小コア数ホストでの過剰割り当て防止。4 コア以下での計測環境が必要 |
+| 6 | 92 | 0.28 | 2 | 1 | 70% | 5 | なし | 認識バッチ計画の純関数化とルビ除外の共有。緊急の不具合ではない |
+| 7 | 62 | 0.20 | 1 | 0.5 | 80% | 2 | なし | 実パイプラインでは改善なしを計測済み。小粒度の map_ordered 多用ワークロードの観測が必要 |
+| 8 | 53 | 0.17 | 1 | 1 | 50% | 3 | 52（完了） | download 利用者で CDN が相対 Location を返した場合の防御。実例が未観測 |
+| 9 | 95 | 0.16 | 2 | 1 | 40% | 5 | なし | 公開エラー型の分類・文脈構造化。利用側の分類要件または 0.3.0 待ち |
+| 10 | 61 | 0.13 | 1 | 0.5 | 50% | 2 | 45（完了） | 実モデル 1000 形状の探索で失敗は 0 件。失敗形状の観測が必要 |
 
 ## コードレビュー指摘のトレーサビリティ（2026-12-13）
 
