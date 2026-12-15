@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-16
+
+No breaking API changes. Internal refactors keep public APIs, normal output, and CER unchanged; the `recognize_pages` concurrency fix applies to builds with both `tract` and `ort` features enabled, and `from_pretrained` now returns non-recoverable local errors unchanged.
+
 ### Fixed
 
 - **tract/ort 間のモデル入出力契約を 1 箇所に集約**: モデルの入出力テンソル名・検出器入力長検証・認識器 `shape4` 選択・検出器/認識器ロジットの形状検証とフラット化を `src/backend/mod.rs` の共有定数・関数にまとめました。エラー種別・文言、正常時の出力、公開 API は変更していません（PBI-91）。
@@ -14,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`recognize_pages` の並列判定を実行時バックエンド能力へ変更**: `ort` feature を有効にしたビルドでも、実行時に `RuntimeKind::Tract` を選択していれば `PagesOptions::concurrency` に従って複数ページを並列処理するようになりました。これまでは `cfg!(feature = "ort")` により tract でも常に 1 ページずつ直列処理されていました。`ort` バックエンドは従来どおり直列化されます（PBI-93）。
 - **`OronoOcr::from_pretrained` のフォールバックを再取得可能な失敗だけに限定**: キャッシュ読み込みの失敗が `MissingModelFile` / `ChecksumMismatch` / `ModelFormat` のときだけダウンロードと再ロードを試み、`Io` や `InvalidVocab` は元のエラーをそのまま返すようにしました（PBI-94）。
 - 認識バッチ計画を純粋な計画ロジックへ分離し、ルビ除外フィルタの適用を検出・認識の両経路で共有しました（PBI-92）。
+
+### Changed
+
+- **aarch64 向け検出器 `ReduceMax` の NEON 高速化 (tract、出力不変)**: 検出器の軸 2・軸 3 方向 `Reduce<Max>` を aarch64 NEON で実装し、スカラー実装と同じ NaN・`-0.0` の比較規則を保ちました。全 46 評価ページで認識テキストと縦横別行数が一致し、CER は不変でした。Apple M1 での v0.2.3 → v0.2.4 比較（interleaved A/B、3 ラウンド）では、synthetic でページ中央値 -2.2%・検出中央値 -2.9%、long_lines/set で -1.1%・-1.9%、set127_10 で +0.1%・-2.9% でした。詳細は `docs/eval/2026-12-16-release-baseline-comparison.md` を参照してください。
 
 ## [0.2.3] - 2026-12-15
 
