@@ -141,7 +141,28 @@ PBI-76 の実装（`recognize_shared` と既定の容量 0 経路）で、spike 
 | drill/kokugo | 2（既定） | 2.054 | +61.7% | 811.3 | 同上 |
 
 - 全ケースで出力ハッシュが一致した。実モデルの `#[ignore]` テストでも、4 データセット全 46 ページのテキストと縦横別行数が `recognize` の繰り返しと一致した
-- `PagesOptions::concurrency` は同時に保持するページ画像の上限で、2 のときのピーク RSS は 1 より synthetic で +141.1 MiB、drill で +129.6 MiB 増える（処理中のテンソルとページごとの認識ワーカー分）。既定は 2、1 ページの失敗はそのページの `Err` になり他ページは続行する
+## PBI-79: 第 2 ラウンドで残った演算ホットスポットの調査
+
+PBI-71 のプロファイラを v0.2.2 の構成（PBI-72、73、74 適用後）で測り直し、4 候補を試作・評価した。条件は Apple M1、`--release`、検出器 4 スレッド、疑似乱数入力、ウォームアップ 1 回の後に 4 回平均（プロファイル）、A/B は `scripts/bench_ab.py` の interleaved。
+
+### 測り直した内訳
+
+検出器は wall 266.0 ms。内訳の上位は `OptMatMul` 114.48 ms（158 ノード）、`Reduce<Max>` 26.58 ms（6 ノード）、`MoveAxis` 15.64 ms（6 ノード）、`OptBinChain(Add+Max)` 14.57 ms、`OptMatMulPack` 14.26 ms、`GeluExact` 11.32 ms。`Reduce<Max>` のうち軸 2 方向の 3 ノードが 7.31 / 7.29 / 7.14 ms、軸 3 方向の 3 ノードが計約 5 ms、`MoveAxis` のうち `restore_out` 3 ノードが各約 4.75 ms だった。
+
+認識器の縦 batch 4 × frames 40 は、シンボリック plan が wall 44.9 ms、固定形状 plan が 35.5 ms。`OptMatMul` は 18.94 ms 対 11.29 ms、`QuantizeLinearI8` は 6.02 ms 対 5.78 ms、`DequantizeLinearF32` は 1.07 ms 対 1.07 ms だった（横 4 × 40 は 31.8 ms 対 24.0 ms、`OptMatMul` 15.64 ms 対 8.60 ms）。
+
+### 候補ごとの結果
+
+| 候補 | 試作と結果 | 判定 |
+|---|---|---|
+| 検出器: 軸 2 方向の `Reduce<Max>`（3 ノード） | 転置して末尾軸で Reduce する案はロジット 0/2,097,152 不一致、wall 248.7 → 244.4 ms、Reduce は 25.26 → 25.30 ms で効果なし。二分木の `Max` 分割はロジット 0/2,097,152 不一致、検出 wall 250.8 → 231.9 ms（-7.5%）だがロードが 305.6 → 851.1 ms（+178.5%）、ピーク RSS +6.5% で不採用。最適化後の専用演算 `ReduceMaxAxis2`（行を連続で畳み込む）はロジット 0/2,097,152 不一致、演算プロファイル 7.84 ms（3 ノード計、元は約 25〜27 ms）、synthetic A/B でページ中央値 365.4 → 350.4 ms（-4.1%）、p95 -7.6%、検出中央値 -3.8%、出力一致 10/10。4 データセット全 46 ページの出力一致も確認 | **採用（PBI-90）** |
+| 検出器: `MoveAxis`（`restore_out`、3 ノード） | 各ノードは `Conv.einsum` の NHWC 出力 `[1,256,256,64]` を NCHW `[1,64,256,256]` に戻し、NCHW の残差側と加算する直前に置かれている。crate 側のグラフ書き換えだけでは下流の残差経路と形状が合わず、tract 内部のレイアウト選択を変える必要がある。試作・A/B は行っていない | 不採用（上流の構造変更が必要） |
+| 認識器: `QuantizeLinearI8` / `DequantizeLinearF32` の対 | 最適化後に直接隣接する 18 対を 1 パスの `FakeQuantI8`（quantize と同じ丸め・clamp 後に dequantize）へ融合。ロジット 0/1,393,280 不一致。プロファイル wall 36.1 → 38.5 ms（`QuantizeLinearI8` 5.39 → 4.92 ms + `FakeQuantI8` 2.79 ms で、元の Q+DQ 6.29 ms より遅い） | 不採用（悪化） |
+| 認識器: シンボリック plan の行列積 | tract 0.23.11 の `kernel_selection.rs` では `query.n` がシンボリック（`None`）だと `preferred` の形状考慮選択を通らず、シンボリック plan は多数のノードで `apple_amx_mmm_f32_32x1` / `32x32`（`ModePicker::VecVsMat`）が選ばれていた。固定形状 4 × 40 では `Mul_2` / `Mul_5` / `stem.3/pointwise` が `arm64simd_mmm_f32_12x8_gen` になる。crate 内の回避策は形状の具体化（既存の `plan_cache_capacity: Some(n)`、プランごとに約 20 MiB）に限られ、既定のメモリ優先方針と衝突するため試作せず | 不採用（tract 上流のカーネル選択待ち） |
+
+- PBI-90 の A/B の各ラウンドのページ中央値は base 354.8 / 365.4 / 397.6 ms、候補 335.2 / 350.4 / 413.1 ms で、3 ラウンド目はホスト負荷で両側とも遅くなった。中央値で -4.1%。ロードは 357.0 → 337.1 ms（-5.6%）、認識 83.6 → 81.6 ms（-2.3%）、ピーク RSS 330.1 → 337.2 MiB（+2.1%）でノイズ幅内
+- PBI-90 の出力一致は eval_bench の JSON 比較で synthetic 10/10、long_lines/set 10/10、long_lines/set127_10 10/10、drill/kokugo 16/16 の合計 46/46 ページ。検出ロジットは無作為入力 2,097,152 値で全値ビット一致した（実モデル `#[ignore]` テスト）
+- 候補 2 と 4 は crate 内で安全な試作が成立しなかったため、試作・A/B の数値は記録していない。推測で効果を主張しない
 
 ## PBI-69: ルビ（振り仮名）行の任意除外
 

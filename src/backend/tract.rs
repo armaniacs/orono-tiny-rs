@@ -770,11 +770,16 @@ fn load_detector_with(
         }
         typed.into_optimized()
     };
-    let optimized = match &executor {
+    let mut optimized = match &executor {
         Some(pool) => tract_linalg::multithread::multithread_tract_scope(pool.clone(), optimize),
         None => optimize(),
     }
     .map_err(|err| OronoError::BackendInit(format!("failed to optimize koume: {err:?}")))?;
+    if rewrite_reduces {
+        rewrite::reduce_max_axis2(&mut optimized).map_err(|err| {
+            OronoError::BackendInit(format!("failed to rewrite koume reduces: {err:?}"))
+        })?;
+    }
     optimized
         .into_runnable_with_options(&RunOptions {
             executor,
