@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster detection (tract)**: each of the detector's six DyReLU-style activations now computes its matmul as four per-group matmuls instead of slicing a stride-4 reshape, which removes 24 one-megaelement `Slice` copies per page. Detection median is -25% to -27% and the page median -6% to -21% depending on how much recognition the page needs. Logits are bit-identical and recognized text matched on all 46 evaluated pages. See `docs/adr/0004-detector-inference-tuning.md`.
+
 ## [0.2.1] - 2026-12-15
 
 No breaking API changes: `cargo semver-checks` against 0.2.0 passes (208 checks). The default recognizer behavior changed, trading some speed on repeated or dense layouts for much lower memory (see Changed).
