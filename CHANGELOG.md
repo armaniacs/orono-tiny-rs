@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`OronoConfig::detector_threads` / `with_detector_threads` (tract only)**: sets the detector's private thread-pool size. `None` (the default) keeps the previous automatic setting, the host's available parallelism clamped to 1..=4; `Some(n)` uses exactly `n` threads (`1` runs single-threaded without a pool), and values above the host core count are allowed. `Some(0)` and combining it with `RuntimeKind::Ort` are rejected as `InvalidConfig` (the `ort` backend takes `intra_threads`). On an Apple M1, 8 threads shortened detection by 7.4% and whole-page time by 6.4% on the synthetic set, with identical output. `eval_bench` gained `--detector-threads <N>`.
+
 ### Changed
 
 - **Faster detection (tract)**: each of the detector's six DyReLU-style activations now computes its matmul as four per-group matmuls instead of slicing a stride-4 reshape, which removes 24 one-megaelement `Slice` copies per page. Detection median is -25% to -27% and the page median -6% to -21% depending on how much recognition the page needs. Logits are bit-identical and recognized text matched on all 46 evaluated pages. See `docs/adr/0004-detector-inference-tuning.md`.

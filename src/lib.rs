@@ -267,6 +267,7 @@ impl OronoOcr {
             &bundle,
             config.intra_threads,
             config.plan_cache_capacity,
+            config.detector_threads,
         )?;
         Ok(Self {
             backend,

@@ -43,6 +43,7 @@ struct CliArgs {
     runtime: RuntimeKind,
     intra_threads: Option<usize>,
     plan_cache_capacity: Option<usize>,
+    detector_threads: Option<usize>,
     det_score_threshold: Option<f32>,
     det_min_area: Option<usize>,
     warmup: usize,
@@ -63,6 +64,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut runtime = RuntimeKind::default();
     let mut intra_threads: Option<usize> = None;
     let mut plan_cache_capacity: Option<usize> = None;
+    let mut detector_threads: Option<usize> = None;
     let mut det_score_threshold: Option<f32> = None;
     let mut det_min_area: Option<usize> = None;
     let mut warmup = 1usize;
@@ -103,6 +105,13 @@ fn parse_args() -> Result<CliArgs, String> {
                 plan_cache_capacity = Some(
                     v.parse::<usize>()
                         .map_err(|_| format!("invalid --plan-cache-capacity `{v}`"))?,
+                );
+            }
+            "--detector-threads" => {
+                let v = next_val(&mut args, &arg)?;
+                detector_threads = Some(
+                    v.parse::<usize>()
+                        .map_err(|_| format!("invalid --detector-threads `{v}`"))?,
                 );
             }
             "--det-score-threshold" => {
@@ -155,6 +164,7 @@ fn parse_args() -> Result<CliArgs, String> {
         runtime,
         intra_threads,
         plan_cache_capacity,
+        detector_threads,
         det_score_threshold,
         det_min_area,
         warmup,
@@ -182,6 +192,7 @@ fn print_usage() {
            --runtime tract|ort       Inference runtime (default: crate default)\n\
            --threads <N>             Intra-op thread count\n\
            --plan-cache-capacity <N> tract fixed-shape plan cache size (0: shape-generic plan only)\n\
+           --detector-threads <N>   Detector thread count (tract only; default: auto 1..=4)\n\
            --det-score-threshold <F> Detection score threshold (default: crate default)\n\
            --det-min-area <N>        Minimum detected region area in pixels (default: crate default)\n\
            --warmup <N>              Warmup runs (default: 1)\n\
@@ -394,7 +405,8 @@ fn main() {
         let mut cfg = OronoConfig::default()
             .with_runtime(cli.runtime)
             .with_intra_threads(cli.intra_threads)
-            .with_plan_cache_capacity(cli.plan_cache_capacity);
+            .with_plan_cache_capacity(cli.plan_cache_capacity)
+            .with_detector_threads(cli.detector_threads);
         if let Some(t) = cli.det_score_threshold {
             cfg = cfg.with_det_score_threshold(t);
         }

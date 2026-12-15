@@ -57,6 +57,7 @@ Apple M1 (`macos` / `aarch64`) における権利クリアな合成 10 頁（`12
 - ランタイム選定の経緯と INT8 ONNX 演算子検査結果は [ADR 0001](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/adr/0001-runtime-selection.md) を参照してください。
 - 上の表は 2026-12-12 時点の計測です。現行の `tract` の速度・メモリ・ロード時間は [チューニング計測記録](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-15-tuning-round.md) にあります。
 - `tract` の既定はメモリ優先で、認識器の固定形状 plan をキャッシュしません。同じレイアウトのページを大量に処理するなど速度を優先する場合は、`OronoConfig::default().with_plan_cache_capacity(Some(32))` を指定してください。メモリ消費は増えます。
+- 検出器のスレッド数は既定で、ホストの並列度を 1〜4 に収めた値です。空いているコアがある場合は `OronoConfig::default().with_detector_threads(Some(8))` のように指定できます（`tract` のみ、`1` はプールなしの単一スレッド）。Apple M1 では 8 スレッドで検出が約 7%、ページ全体が約 6% 短くなりました。複数のエンジンを同時に動かすときは、スレッドの合計がコアを超えないようにしてください。
 
 ## モデルの入手と検証
 

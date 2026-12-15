@@ -153,13 +153,26 @@ struct PlanCacheStats {
 }
 
 impl TractBackend {
+    /// Test helper: [`TractBackend::from_bundle_with_threads`] with the default
+    /// detector thread setting.
+    #[cfg(test)]
+    pub(crate) fn from_bundle(
+        bundle: &ModelBundle,
+        plan_cache_capacity: usize,
+    ) -> Result<Self, OronoError> {
+        Self::from_bundle_with_threads(bundle, plan_cache_capacity, None)
+    }
+
     /// Parses and optimizes all three models from an already verified bundle.
     ///
     /// `plan_cache_capacity` bounds the concretized recognizer plans; `0` runs
     /// every recognizer request on the native-symbolic plan instead.
-    pub(crate) fn from_bundle(
+    /// `detector_threads` overrides the detector pool size (`None` keeps the
+    /// automatic 1..=4 clamp).
+    pub(crate) fn from_bundle_with_threads(
         bundle: &ModelBundle,
         plan_cache_capacity: usize,
+        detector_threads: Option<usize>,
     ) -> Result<Self, OronoError> {
         let recognizer_fallback = [OnceLock::new(), OnceLock::new()];
         // With no fixed-shape plans every request runs on the symbolic plan, so
@@ -177,7 +190,7 @@ impl TractBackend {
             std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) > 1;
         let (detector, base_v, base_h) = load_models(
             parallel,
-            || load_detector(&bundle.detector_onnx),
+            || load_detector(&bundle.detector_onnx, detector_threads),
             || {
                 load_recognizer_for(
                     &bundle.recognizer_vertical_onnx,
@@ -557,8 +570,13 @@ fn orientation_index(vertical: bool) -> usize {
 /// parallel would oversubscribe cores without a cap.
 const DETECTOR_MAX_THREADS: usize = 4;
 
-fn detector_thread_count(available: usize) -> usize {
-    available.clamp(1, DETECTOR_MAX_THREADS)
+fn detector_thread_count(available: usize, configured: Option<usize>) -> usize {
+    match configured {
+        // `OronoConfig::validate` rejects `Some(0)`; clamping here keeps the
+        // backend usable when it is constructed directly in tests.
+        Some(threads) => threads.max(1),
+        None => available.clamp(1, DETECTOR_MAX_THREADS),
+    }
 }
 
 /// Builds the detector executor, or `None` to stay single-threaded.
@@ -579,9 +597,10 @@ fn detector_executor(threads: usize) -> Option<tract_linalg::multithread::Execut
 }
 
 /// Loads the Koume detector, keeping only the `text_logits` output outlet.
-fn load_detector(bytes: &[u8]) -> Result<SharedPlan, OronoError> {
+fn load_detector(bytes: &[u8], detector_threads: Option<usize>) -> Result<SharedPlan, OronoError> {
     let threads = detector_thread_count(
         std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+        detector_threads,
     );
     load_detector_with(bytes, detector_executor(threads), true)
 }
@@ -1040,7 +1059,7 @@ mod tests {
 
     #[test]
     fn load_detector_rejects_garbage_bytes() {
-        let err = load_detector(b"not-an-onnx-model").unwrap_err();
+        let err = load_detector(b"not-an-onnx-model", None).unwrap_err();
         assert!(matches!(err, OronoError::BackendInit(_)));
     }
 
@@ -1367,14 +1386,18 @@ mod tests {
 
     #[test]
     fn detector_thread_count_is_clamped_to_one_and_the_cap() {
-        assert_eq!(detector_thread_count(0), 1);
-        assert_eq!(detector_thread_count(1), 1);
-        assert_eq!(detector_thread_count(3), 3);
-        assert_eq!(
-            detector_thread_count(DETECTOR_MAX_THREADS),
-            DETECTOR_MAX_THREADS
-        );
-        assert_eq!(detector_thread_count(64), DETECTOR_MAX_THREADS);
+        for available in [0usize, 1, 3, DETECTOR_MAX_THREADS, 64] {
+            assert_eq!(
+                detector_thread_count(available, None),
+                available.clamp(1, DETECTOR_MAX_THREADS),
+                "available={available}"
+            );
+        }
+        // An explicit value bypasses both the cap and the host count; only
+        // zero is clamped (it is rejected earlier by OronoConfig::validate).
+        for threads in [0usize, 1, 4, 8, 64] {
+            assert_eq!(detector_thread_count(8, Some(threads)), threads.max(1));
+        }
     }
 
     #[test]
@@ -1528,6 +1551,16 @@ mod tests {
             &koume_logits(&shipped, &x, &valid),
             &expected,
         );
+
+        for threads in [1usize, 8] {
+            let plan = load_detector_with(&bundle.detector_onnx, detector_executor(threads), true)
+                .unwrap();
+            assert_bit_identical(
+                &format!("rewrite + {threads} threads"),
+                &koume_logits(&plan, &x, &valid),
+                &expected,
+            );
+        }
     }
 
     /// Koume has three blocks with two DyReLU activations each; a tract upgrade

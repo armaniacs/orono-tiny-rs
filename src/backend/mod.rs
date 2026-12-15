@@ -192,32 +192,35 @@ pub(crate) fn create_backend(
     bundle: &ModelBundle,
     intra_threads: Option<usize>,
     plan_cache_capacity: Option<usize>,
+    detector_threads: Option<usize>,
 ) -> Result<Box<dyn InferenceBackend>, OronoError> {
     match runtime {
         RuntimeKind::Tract => {
             #[cfg(feature = "tract")]
             {
-                TractBackend::from_bundle(
+                TractBackend::from_bundle_with_threads(
                     bundle,
                     plan_cache_capacity.unwrap_or(DEFAULT_PLAN_CACHE_CAPACITY),
+                    detector_threads,
                 )
                 .map(|backend| Box::new(backend) as Box<dyn InferenceBackend>)
             }
             #[cfg(not(feature = "tract"))]
             {
-                let _ = (bundle, plan_cache_capacity);
+                let _ = (bundle, plan_cache_capacity, detector_threads);
                 Err(OronoError::UnsupportedRuntime(RuntimeKind::Tract))
             }
         }
         RuntimeKind::Ort => {
             #[cfg(feature = "ort")]
             {
+                let _ = detector_threads;
                 OrtBackend::from_bundle(bundle, intra_threads)
                     .map(|backend| Box::new(backend) as Box<dyn InferenceBackend>)
             }
             #[cfg(not(feature = "ort"))]
             {
-                let _ = (bundle, intra_threads);
+                let _ = (bundle, intra_threads, detector_threads);
                 Err(OronoError::UnsupportedRuntime(RuntimeKind::Ort))
             }
         }

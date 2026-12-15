@@ -36,11 +36,11 @@ Scenario: ort ランタイムでは拒否する
 ```
 
 ## 受け入れ基準
-- [ ] `OronoConfig` に `detector_threads: Option<usize>` と `with_detector_threads` を追加する（`#[non_exhaustive]` なので非破壊）
-- [ ] `None` は現行の自動設定（上限 4）、`Some(n)` は n スレッドとする。`available_parallelism` を超える値を許すかを決めて doc に書く
-- [ ] `Some(0)` と、ort との組み合わせは `InvalidConfig` にする（`plan_cache_capacity` と同じ方針）
-- [ ] doc に計測値と、複数のエンジンを並べるときの注意（コアの過剰割り当て）を書く
-- [ ] CHANGELOG と README の設定一覧を更新する
+- [x] `OronoConfig` に `detector_threads: Option<usize>` と `with_detector_threads` を追加する（`#[non_exhaustive]` なので非破壊）
+- [x] `None` は現行の自動設定（上限 4）、`Some(n)` は n スレッドとする。`available_parallelism` を超える値を許すかを決めて doc に書く
+- [x] `Some(0)` と、ort との組み合わせは `InvalidConfig` にする（`plan_cache_capacity` と同じ方針）
+- [x] doc に計測値と、複数のエンジンを並べるときの注意（コアの過剰割り当て）を書く
+- [x] CHANGELOG と README の設定一覧を更新する
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -78,5 +78,5 @@ grep -n "intra_threads\|plan_cache_capacity" src/config.rs
 `docs/eval/2026-12-15-perf-round2-spike.md` の H2: 単体ベンチで 4 → 8 スレッドが 340.1 → 316.8 ms（DyReLU 書き換え後は 243.4 → 219.7 ms）。synthetic の A/B でページ中央値 -6.4%、検出中央値 -7.4%、出力一致 10/10。
 
 ## Definition of Done
-- [ ] CHANGELOG と README を更新する
+- [x] CHANGELOG と README を更新する
 - [ ] CI が通り main にマージされる
