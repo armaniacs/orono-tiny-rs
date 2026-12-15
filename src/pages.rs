@@ -16,6 +16,40 @@ use crate::error::OronoError;
 use crate::types::TextLine;
 use crate::OronoOcr;
 
+/// Shared page supply. The stop flag lives under the same mutex as the
+/// iterator so a `Break` cannot race with a worker that has not pulled its
+/// first page yet.
+struct PageSource<I> {
+    iter: I,
+    stopped: bool,
+}
+
+impl<I: Iterator> PageSource<I> {
+    fn new(iter: I) -> Self {
+        Self {
+            iter,
+            stopped: false,
+        }
+    }
+
+    fn next_page(source: &Mutex<Self>) -> Option<I::Item> {
+        let mut source = source
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if source.stopped {
+            return None;
+        }
+        source.iter.next()
+    }
+
+    fn stop(source: &Mutex<Self>) {
+        source
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stopped = true;
+    }
+}
+
 /// Default number of pages kept in flight by [`OronoOcr::recognize_pages`].
 ///
 /// The detector's pool (up to 4 threads by default) is shared across pages and
@@ -110,7 +144,7 @@ impl OronoOcr {
         } else {
             options.concurrency.max(1)
         };
-        let source = Mutex::new(pages.into_iter().enumerate());
+        let source = Mutex::new(PageSource::new(pages.into_iter().enumerate()));
         let (result_tx, result_rx) =
             mpsc::channel::<(usize, usize, Result<Vec<TextLine>, OronoError>)>();
         let (go_txs, go_rxs): (Vec<_>, Vec<_>) =
@@ -121,13 +155,7 @@ impl OronoOcr {
                 let result_tx = result_tx.clone();
                 let source = &source;
                 scope.spawn(move || loop {
-                    let next = {
-                        let mut iter = source
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        iter.next()
-                    };
-                    let Some((index, page)) = next else {
+                    let Some((index, page)) = PageSource::next_page(source) else {
                         break;
                     };
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -163,6 +191,7 @@ impl OronoOcr {
                     }
                     ControlFlow::Break(()) => {
                         stopped = true;
+                        PageSource::stop(&source);
                         // Dropping the senders wakes workers waiting for their
                         // next permit and makes them exit.
                         go_txs.clear();
@@ -210,6 +239,28 @@ mod tests {
 
     fn page() -> DynamicImage {
         DynamicImage::new_rgb8(64, 64)
+    }
+
+    #[test]
+    fn stopped_source_yields_no_more_pages() {
+        let source = Mutex::new(PageSource::new(0..3));
+        assert_eq!(PageSource::next_page(&source), Some(0));
+        PageSource::stop(&source);
+        assert_eq!(PageSource::next_page(&source), None);
+        assert_eq!(PageSource::next_page(&source), None);
+    }
+
+    #[test]
+    fn worker_starting_after_stop_takes_no_page() {
+        let source = Mutex::new(PageSource::new(0..3));
+        PageSource::stop(&source);
+        let taken = std::thread::scope(|scope| {
+            scope
+                .spawn(|| PageSource::next_page(&source))
+                .join()
+                .expect("worker must not panic")
+        });
+        assert_eq!(taken, None);
     }
 
     #[test]

@@ -22,11 +22,11 @@ Scenario: Break しないときは全ページを処理する
 ```
 
 ## 受け入れ基準
-- [ ] 停止状態をページ供給元のロックと同じ排他で管理し、`Break` が記録された後にワーカーが `iter.next()` で新しいページを取り出さない
-- [ ] `Break` 時点で処理中のページは完了を待ち、その結果は sink に渡さない（現行 doc の契約を維持する）
-- [ ] 遅れて起動したワーカーが `Break` 後にページを取らないことを固定する自動テストを `src/pages.rs` に追加する
-- [ ] 既存の `Break` のテスト（`break_stops_new_pages_and_waits_for_in_flight_ones`）と保持ページ数テストが引き続き通る
-- [ ] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る
+- [x] 停止状態をページ供給元のロックと同じ排他で管理し、`Break` が記録された後にワーカーが `iter.next()` で新しいページを取り出さない
+- [x] `Break` 時点で処理中のページは完了を待ち、その結果は sink に渡さない（現行 doc の契約を維持する）
+- [x] 遅れて起動したワーカーが `Break` 後にページを取らないことを固定する自動テストを `src/pages.rs` に追加する
+- [x] 既存の `Break` のテスト（`break_stops_new_pages_and_waits_for_in_flight_ones`）と保持ページ数テストが引き続き通る
+- [x] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -70,6 +70,6 @@ grep -n "go_txs.clear\|iter.next()\|stopped\|recv()" src/pages.rs
 - `Break` 後に処理中のページの結果を drain して捨てる現行ループを変えず、二重に sink を呼ばないこと。
 
 ## Definition of Done
-- [ ] 追加した自動テストと既存テストが通り、必須チェックが通る
-- [ ] README の `Break` の説明と実装が一致している
+- [x] 追加した自動テストと既存テストが通り、必須チェックが通る
+- [x] README の `Break` の説明と実装が一致している
 - [ ] CI が通り main にマージされる
