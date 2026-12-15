@@ -22,10 +22,10 @@ Scenario: README のリンク形式が周囲と揃っている
 ```
 
 ## 受け入れ基準
-- [ ] `docs/pbi-77-build-profile-guidance` ブランチの `README.md` 99 行目の相対リンクを、既存のリンクと同じ `https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-15-perf-round2-spike.md` 形式にする
-- [ ] 周囲の README のリンク形式（絶対 GitHub URL）と整合させる
-- [ ] Markdown の文字は SHIFT-JIS（CP932）で表現できる文字だけを使う
-- [ ] ドキュメントのみの変更で、ビルドやテストに影響しない
+- [x] `docs/pbi-77-build-profile-guidance` ブランチの `README.md` 99 行目の相対リンクを、既存のリンクと同じ `https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-15-perf-round2-spike.md` 形式にする
+- [x] 周囲の README のリンク形式（絶対 GitHub URL）と整合させる
+- [x] Markdown の文字は SHIFT-JIS（CP932）で表現できる文字だけを使う
+- [x] ドキュメントのみの変更で、ビルドやテストに影響しない
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -65,6 +65,6 @@ git show docs/pbi-77-build-profile-guidance:README.md | grep -n "perf-round2-spi
 - `docs/eval/2026-12-15-perf-round2-spike.md` のファイル名を変更しない。
 
 ## Definition of Done
-- [ ] README の相対リンクが絶対 URL に修正されている
-- [ ] PBI-77 の取り込み時にリンクが解決できる
+- [x] README の相対リンクが絶対 URL に修正されている
+- [x] PBI-77 の取り込み時にリンクが解決できる
 - [ ] CI が通り main にマージされる（PBI-77 と一緒でもよい）

@@ -155,7 +155,7 @@ opt-level = 3
 | `cargo build`（dev） | 5030 ms | 5568 ms | 3455 ms | 9023 ms |
 | dev + 依存クレートを最適化 | 531 ms | 668 ms | 470 ms | 1137 ms |
 
-計測の詳細は [`docs/eval/2026-12-15-perf-round2-spike.md`](docs/eval/2026-12-15-perf-round2-spike.md) の H8 を参照してください。
+計測の詳細は [`docs/eval/2026-12-15-perf-round2-spike.md`](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-15-perf-round2-spike.md) の H8 を参照してください。
 
 ## モデルの入手と検証
 
