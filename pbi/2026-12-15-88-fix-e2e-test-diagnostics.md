@@ -22,10 +22,10 @@ Scenario: ページ数が変わっても前提チェックが明確である
 ```
 
 ## 受け入れ基準
-- [ ] `tests/e2e_real_models.rs` の `assert_shared_parity` の不一致メッセージから `pages[index].width()` をやめ、ページの index（と可能ならファイルパス）を出す
-- [ ] `paths.len() >= 46` の固定値（2 箇所）をやめ、期待ページ数を `ORONO_E2E_PAGE_DIRS` と一緒に指定できる環境変数、またはテスト内の単一の定数とコメントで管理する。いずれの場合も、少なくとも 1 ページあることと、環境変数で明示された期待件数との比較が分かるようにする
-- [ ] 既存の ignored テストの実行方法（`ORONO_MODELS_DIR`、`ORONO_E2E_PAGE_DIRS`）と検証内容は変えない
-- [ ] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る
+- [x] `tests/e2e_real_models.rs` の `assert_shared_parity` の不一致メッセージから `pages[index].width()` をやめ、ページの index（と可能ならファイルパス）を出す
+- [x] `paths.len() >= 46` の固定値（2 箇所）をやめ、期待ページ数を `ORONO_E2E_PAGE_DIRS` と一緒に指定できる環境変数、またはテスト内の単一の定数とコメントで管理する。いずれの場合も、少なくとも 1 ページあることと、環境変数で明示された期待件数との比較が分かるようにする
+- [x] 既存の ignored テストの実行方法（`ORONO_MODELS_DIR`、`ORONO_E2E_PAGE_DIRS`）と検証内容は変えない
+- [x] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -66,6 +66,6 @@ grep -n "pages\[index\].width()\|paths.len() >= 46" tests/e2e_real_models.rs
 - 期待件数を環境変数で必須にすると既存の実行手順が壊れるので、未指定時は従来どおり実行できるようにする。
 
 ## Definition of Done
-- [ ] 診断メッセージと前提チェックが修正され、必須チェックが通る
-- [ ] 実モデル ignored テストが同じ手順で通る
+- [x] 診断メッセージと前提チェックが修正され、必須チェックが通る
+- [x] 実モデル ignored テストが同じ手順で通る
 - [ ] CI が通り main にマージされる

@@ -287,7 +287,38 @@ fn page_signature(lines: &[orono_tiny::TextLine]) -> PageSignature {
     }
 }
 
-fn assert_shared_parity(engine: OronoOcr, pages: &[image::DynamicImage], label: &str) {
+fn checked_page_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for dataset in dataset_dirs() {
+        collect_pngs(&dataset, &mut paths);
+    }
+    match std::env::var("ORONO_E2E_EXPECTED_PAGES") {
+        Ok(value) if !value.trim().is_empty() => {
+            let expected: usize = value
+                .trim()
+                .parse()
+                .expect("ORONO_E2E_EXPECTED_PAGES must be a number");
+            assert_eq!(
+                paths.len(),
+                expected,
+                "expected {expected} pages from ORONO_E2E_PAGE_DIRS, found {}",
+                paths.len()
+            );
+        }
+        _ => assert!(
+            !paths.is_empty(),
+            "no PNG pages found under ORONO_E2E_PAGE_DIRS"
+        ),
+    }
+    paths
+}
+
+fn assert_shared_parity(
+    engine: OronoOcr,
+    pages: &[image::DynamicImage],
+    paths: &[PathBuf],
+    label: &str,
+) {
     let mut engine = engine;
     let serial: Vec<PageSignature> = pages
         .iter()
@@ -320,8 +351,8 @@ fn assert_shared_parity(engine: OronoOcr, pages: &[image::DynamicImage], label: 
         assert_eq!(
             &concurrent,
             serial,
-            "{label}: page {} differs between serial and concurrent runs",
-            pages[index].width()
+            "{label}: page {index} ({}) differs between serial and concurrent runs",
+            paths[index].display()
         );
     }
     println!("{label}: {} pages match serial output", pages.len());
@@ -332,15 +363,7 @@ fn assert_shared_parity(engine: OronoOcr, pages: &[image::DynamicImage], label: 
 fn shared_engine_concurrent_pages_match_serial() {
     let dir = models_dir();
     assert!(dir.exists(), "models dir not found: {}", dir.display());
-    let mut paths = Vec::new();
-    for dataset in dataset_dirs() {
-        collect_pngs(&dataset, &mut paths);
-    }
-    assert!(
-        paths.len() >= 46,
-        "expected all 46 evaluated pages, got {}",
-        paths.len()
-    );
+    let paths = checked_page_paths();
     let pages: Vec<image::DynamicImage> = paths
         .iter()
         .map(|path| image::open(path).expect("page must decode"))
@@ -349,13 +372,13 @@ fn shared_engine_concurrent_pages_match_serial() {
     let mut default_engine =
         OronoOcr::from_dir(&dir, OronoConfig::default()).expect("engine must load");
     default_engine.warmup().expect("warmup must succeed");
-    assert_shared_parity(default_engine, &pages, "default");
+    assert_shared_parity(default_engine, &pages, &paths, "default");
 
     let cached_config = OronoConfig::default().with_plan_cache_capacity(Some(4));
     let mut cached_engine =
         OronoOcr::from_dir(&dir, cached_config).expect("cached engine must load");
     cached_engine.warmup().expect("warmup must succeed");
-    assert_shared_parity(cached_engine, &pages, "plan_cache_capacity=Some(4)");
+    assert_shared_parity(cached_engine, &pages, &paths, "plan_cache_capacity=Some(4)");
 }
 
 #[test]
@@ -363,15 +386,7 @@ fn shared_engine_concurrent_pages_match_serial() {
 fn recognize_pages_matches_serial_recognize_on_all_datasets() {
     let dir = models_dir();
     assert!(dir.exists(), "models dir not found: {}", dir.display());
-    let mut paths = Vec::new();
-    for dataset in dataset_dirs() {
-        collect_pngs(&dataset, &mut paths);
-    }
-    assert!(
-        paths.len() >= 46,
-        "expected all 46 evaluated pages, got {}",
-        paths.len()
-    );
+    let paths = checked_page_paths();
     let pages: Vec<image::DynamicImage> = paths
         .iter()
         .map(|path| image::open(path).expect("page must decode"))
