@@ -16,7 +16,7 @@
 
 use std::path::PathBuf;
 
-use orono_tiny::{ModelBytes, OronoConfig, OronoError, OronoOcr, RuntimeKind};
+use orono_tiny::{ModelBytes, OronoConfig, OronoError, OronoOcr, PagesOptions, RuntimeKind};
 
 fn synthetic_vocab_json() -> Vec<u8> {
     let mut entries = vec![String::new(), "あ".to_string()];
@@ -356,4 +356,44 @@ fn shared_engine_concurrent_pages_match_serial() {
         OronoOcr::from_dir(&dir, cached_config).expect("cached engine must load");
     cached_engine.warmup().expect("warmup must succeed");
     assert_shared_parity(cached_engine, &pages, "plan_cache_capacity=Some(4)");
+}
+
+#[test]
+#[ignore = "requires ORONO_MODELS_DIR and eval-local datasets via ORONO_E2E_PAGE_DIRS"]
+fn recognize_pages_matches_serial_recognize_on_all_datasets() {
+    let dir = models_dir();
+    assert!(dir.exists(), "models dir not found: {}", dir.display());
+    let mut paths = Vec::new();
+    for dataset in dataset_dirs() {
+        collect_pngs(&dataset, &mut paths);
+    }
+    assert!(
+        paths.len() >= 46,
+        "expected all 46 evaluated pages, got {}",
+        paths.len()
+    );
+    let pages: Vec<image::DynamicImage> = paths
+        .iter()
+        .map(|path| image::open(path).expect("page must decode"))
+        .collect();
+
+    let mut engine = OronoOcr::from_dir(&dir, OronoConfig::default()).expect("engine must load");
+    engine.warmup().expect("warmup must succeed");
+    let serial: Vec<PageSignature> = pages
+        .iter()
+        .map(|page| page_signature(&engine.recognize(page).expect("serial recognize")))
+        .collect();
+    let results = engine.recognize_pages(pages.iter(), &PagesOptions::default());
+    assert_eq!(results.len(), pages.len());
+    for (index, (result, expected)) in results.iter().zip(&serial).enumerate() {
+        let lines = result
+            .as_ref()
+            .unwrap_or_else(|err| panic!("page {index} failed: {err}"));
+        assert_eq!(
+            &page_signature(lines),
+            expected,
+            "page {index} differs from recognize()"
+        );
+    }
+    println!("recognize_pages: {} pages match recognize()", pages.len());
 }

@@ -39,16 +39,16 @@ Scenario: 同時保持ページ数の上限
 ```
 
 ## 受け入れ基準
-- [ ] 追加 API の案（設計で確定し doc に書く）
+- [x] 追加 API の案（設計で確定し doc に書く）
   - `recognize_pages_with(&self, pages, &PagesOptions, sink)`。`sink` は完了ごとに `(index, Result<Vec<TextLine>, OronoError>)` を受け取り `ControlFlow` を返す
   - `recognize_pages(&self, pages, &PagesOptions) -> Vec<Result<Vec<TextLine>, OronoError>>`
   - `pages` は `IntoIterator<Item: Borrow<DynamicImage> + Send>`
   - `PagesOptions { concurrency, .. }` は `#[non_exhaustive]`。`concurrency` の既定値は PBI-76 / 75 のスレッド予算で決める
-- [ ] `std::thread::scope` で実装する（`'static` を要求しない）
-- [ ] 1 ページの失敗で全体を止めない。ワーカーの panic は `OronoError` に変換する
-- [ ] 同時に保持するページ数が `concurrency` を超えない。ピーク RSS を記録する
-- [ ] 4 データセット全ページで、`recognize` の繰り返しとテキスト・行数が一致する。スループットを記録する
-- [ ] `cargo test` / `clippy -D warnings` / `fmt` / `check --no-default-features` が通る
+- [x] `std::thread::scope` で実装する（`'static` を要求しない）
+- [x] 1 ページの失敗で全体を止めない。ワーカーの panic は `OronoError` に変換する
+- [x] 同時に保持するページ数が `concurrency` を超えない。ピーク RSS を記録する
+- [x] 4 データセット全ページで、`recognize` の繰り返しとテキスト・行数が一致する。スループットを記録する
+- [x] `cargo test` / `clippy -D warnings` / `fmt` / `check --no-default-features` が通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -71,5 +71,5 @@ Scenario: 同時保持ページ数の上限
 - 検出と認識を重ねる案（旧 PBI-76）は、同時処理を入れた後の上積みが小さいと考え、今回は含めない（効果は未測定）。必要なら再計測して別 PBI にする。
 
 ## Definition of Done
-- [ ] README の使い方に追記し、CHANGELOG を更新する
+- [x] README の使い方に追記し、CHANGELOG を更新する
 - [ ] CI が通り main にマージされる

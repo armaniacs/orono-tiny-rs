@@ -72,8 +72,25 @@ let results: Vec<_> = std::thread::scope(|scope| {
 });
 ```
 
-- 複数ページを同時に処理するための便利 API（`recognize_pages` / `recognize_pages_with`）もあります。ページ数とスレッド予算の関係は次の節を参照してください。
+- 複数ページを同時に処理するための便利 API（`recognize_pages` / `recognize_pages_with`）もあります。`std::thread::scope` で実装しているので `'static` な入力を要求せず、結果は入力順に返ります。既定の同時数は 2 です（`PagesOptions::default().with_concurrency(n)` で変更、`0` は `1` 扱い）。1 ページの失敗（サイズ超過やバックエンドの panic）はそのページの `Err` になり、他のページは続行します。`recognize_pages_with` のコールバックが `ControlFlow::Break` を返すと新しいページの着手を止め、処理中のページの完了を待って戻ります。
+
+```rust
+use orono_tiny::{OronoConfig, OronoOcr, PagesOptions};
+
+let mut ocr = OronoOcr::from_dir("./orono-tiny-models", OronoConfig::default())?;
+ocr.warmup()?;
+let pages = vec![image::open("page1.png")?, image::open("page2.png")?];
+let options = PagesOptions::default().with_concurrency(2);
+for (index, result) in ocr.recognize_pages(pages.iter(), &options).into_iter().enumerate() {
+    match result {
+        Ok(lines) => println!("page {index}: {} lines", lines.len()),
+        Err(err) => eprintln!("page {index}: {err}"),
+    }
+}
+```
+
 - `plan_cache_capacity` を `Some(n)`（n > 0）にした場合は、従来どおり認識器の呼び出しが内部 Mutex で直列化されます。並列化の対象は既定の容量 0 の経路です。
+- `ort` feature を有効にしたビルドでは、`recognize_pages` は `concurrency` の値に関係なく 1 ページずつ順に処理します。
 
 ### スレッド予算
 

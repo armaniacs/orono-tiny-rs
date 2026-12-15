@@ -118,6 +118,7 @@ mod download;
 mod error;
 mod loader;
 mod manifest;
+mod pages;
 mod parallel;
 mod recognize;
 mod types;
@@ -134,6 +135,7 @@ use crate::backend::{create_backend, InferenceBackend, WARMUP_FRAMES};
 pub use crate::config::OronoConfig;
 pub use crate::error::OronoError;
 use crate::loader::ModelBundle;
+pub use crate::pages::PagesOptions;
 pub use crate::types::{DetectedLine, ModelBytes, Orientation, RuntimeKind, TextLine};
 use crate::vocab::Vocab;
 
