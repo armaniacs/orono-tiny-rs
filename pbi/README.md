@@ -139,7 +139,7 @@ Reach は 1〜5 の相対指標、Impact は 3 / 2 / 1 / 0.5 / 0.25、Confidence
 | 92 | [2026-12-15-92-fix-recognizer-batch-planner-separation.md](archive/2026-12-15-92-fix-recognizer-batch-planner-separation.md) | 認識バッチ計画を純関数へ切り出し、ルビ除外の適用を共有する | fix | なし | Low | 5 | #101 | ARCHIVED |
 | 93 | [2026-12-15-93-fix-pages-concurrency-runtime-capability.md](archive/2026-12-15-93-fix-pages-concurrency-runtime-capability.md) | ページ並列化の可否をビルド feature ではなく実行時バックエンド能力で判定する | fix | なし | High | 2 | #100 | ARCHIVED |
 | 94 | [2026-12-15-94-fix-from-pretrained-error-classification.md](archive/2026-12-15-94-fix-from-pretrained-error-classification.md) | `from_pretrained` のフォールバックを再取得で直る失敗だけに限定し、元のエラーを保持する | fix | なし | Medium | 2 | #99 | ARCHIVED |
-| 91 | [2026-12-15-91-fix-backend-contract-single-source.md](archive/2026-12-15-91-fix-backend-contract-single-source.md) | tract/ort 間で重複するモデル入出力契約を 1 箇所に集約する | fix | なし | Medium | 3 | #TBD | ARCHIVED |
+| 91 | [2026-12-15-91-fix-backend-contract-single-source.md](archive/2026-12-15-91-fix-backend-contract-single-source.md) | tract/ort 間で重複するモデル入出力契約を 1 箇所に集約する | fix | なし | Medium | 3 | #104 | ARCHIVED |
 | 96 | [2026-12-15-96-fix-worker-panic-conversion-consolidation.md](archive/2026-12-15-96-fix-worker-panic-conversion-consolidation.md) | 並列 worker の panic→エラー変換を共通ヘルパへ集約する | fix | なし | High | 1 | #103 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
