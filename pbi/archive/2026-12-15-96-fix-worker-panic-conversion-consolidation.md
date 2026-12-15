@@ -107,5 +107,5 @@ grep -n "fn run_recognizer_batches" -A28 src/backend/mod.rs
 - [x] `run_recognizer_batches` を含む worker panic 変換の重複が共通ヘルパに集約されている（`grep` で共通ヘルパ・テストの期待値以外に整形コードなし）
 - [x] 既存のエラー種別・文言が変わっていない（`parallel worker panicked: ...` / `detector panicked: ...` / `model loading thread panicked: ...` と `Inference` / `BackendInit` を維持）
 - [x] 必須チェックが通る（fmt / clippy / test / `--no-default-features` check すべて成功）
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] リファクタリング完了
