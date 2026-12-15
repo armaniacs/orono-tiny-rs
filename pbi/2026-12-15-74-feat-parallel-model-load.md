@@ -28,12 +28,12 @@ Scenario: どれか 1 つのモデルが壊れていればロードは失敗す�
 ```
 
 ## 受け入れ基準
-- [ ] `TractBackend::from_bundle` で、検出器と認識器 2 つの解析・最適化を `std::thread::scope` で並列に行う
-- [ ] `plan_cache_capacity` が 0 のときは、各認識器のスレッドで続けてシンボリック plan（`fallback_plan`）を構築する。0 より大きいときは現行どおり遅延構築にする
-- [ ] エラーの種類と内容は直列のときと同じにする。複数のモデルが失敗したときにどれを返すかを決め、テストで固定する（例: 検出器、縦、横の順で最初の失敗）
-- [ ] スレッドの panic は `OronoError` に変換する（既存の panic 変換の方針に合わせる）
-- [ ] ピーク RSS の増加を記録し、CHANGELOG に書く（試作では +6.7%、約 20 MiB）
-- [ ] `available_parallelism` が 1 のときは直列で読み込む
+- [x] `TractBackend::from_bundle` で、検出器と認識器 2 つの解析・最適化を `std::thread::scope` で並列に行う
+- [x] `plan_cache_capacity` が 0 のときは、各認識器のスレッドで続けてシンボリック plan（`fallback_plan`）を構築する。0 より大きいときは現行どおり遅延構築にする
+- [x] エラーの種類と内容は直列のときと同じにする。複数のモデルが失敗したときにどれを返すかを決め、テストで固定する（例: 検出器、縦、横の順で最初の失敗）
+- [x] スレッドの panic は `OronoError` に変換する（既存の panic 変換の方針に合わせる）
+- [x] ピーク RSS の増加を記録し、CHANGELOG に書く（試作では +6.7%、約 20 MiB）
+- [x] `available_parallelism` が 1 のときは直列で読み込む
 
 ## テスト戦略（t_wadaスタイル）
 
