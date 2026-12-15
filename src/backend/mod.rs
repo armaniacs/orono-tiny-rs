@@ -150,15 +150,8 @@ pub(crate) fn run_detector_guarded(
 ) -> Result<Vec<f32>, OronoError> {
     // AssertUnwindSafe: after a panic the caller propagates the Err and never
     // relies on backend-internal state of this call; inputs are shared slices.
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        backend.run_detector(x, valid)
-    }))
-    .unwrap_or_else(|payload| {
-        Err(OronoError::Inference(format!(
-            "detector panicked: {}",
-            crate::parallel::panic_message(payload.as_ref())
-        )))
-    })
+    crate::parallel::catch_with("detector panicked", || backend.run_detector(x, valid))
+        .unwrap_or_else(Err)
 }
 
 /// Checks that a loaded ONNX model exposes every required output name.
@@ -284,29 +277,34 @@ pub(crate) trait InferenceBackend: Send + Sync {
         &self,
         batches: Vec<RecognizerBatch>,
     ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
-        batches
-            .into_iter()
-            .map(|request| {
-                // AssertUnwindSafe: a panicking backend only yields Err for this
-                // request; callers treat the whole page as failed.
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.run_recognizer(
-                        request.orientation,
-                        request.batch,
-                        request.frames,
-                        &request.input,
-                    )
-                }))
-                .unwrap_or_else(|payload| {
-                    Err(OronoError::Inference(format!(
-                        "{}: {}",
-                        crate::parallel::WORKER_PANIC_PREFIX,
-                        crate::parallel::panic_message(payload.as_ref())
-                    )))
-                })
-            })
-            .collect()
+        run_recognizer_batches_serial(batches, |request| {
+            self.run_recognizer(
+                request.orientation,
+                request.batch,
+                request.frames,
+                &request.input,
+            )
+        })
     }
+}
+
+/// Runs recognizer requests serially in order, converting each request's panic
+/// into [`OronoError::Inference`] without failing the other requests.
+fn run_recognizer_batches_serial<F>(
+    batches: Vec<RecognizerBatch>,
+    mut run: F,
+) -> Vec<Result<(usize, Vec<f32>), OronoError>>
+where
+    F: FnMut(&RecognizerBatch) -> Result<(usize, Vec<f32>), OronoError>,
+{
+    batches
+        .into_iter()
+        .map(|request| {
+            // AssertUnwindSafe: a panicking backend only yields Err for this
+            // request; callers treat the whole page as failed.
+            crate::parallel::catch_worker(|| run(&request)).unwrap_or_else(Err)
+        })
+        .collect()
 }
 
 /// Exclusive inference surface for runtimes that cannot provide `&self` sharing.
@@ -334,26 +332,14 @@ pub(crate) trait ExclusiveInferenceBackend: Send {
         &mut self,
         batches: Vec<RecognizerBatch>,
     ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
-        batches
-            .into_iter()
-            .map(|request| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.run_recognizer(
-                        request.orientation,
-                        request.batch,
-                        request.frames,
-                        &request.input,
-                    )
-                }))
-                .unwrap_or_else(|payload| {
-                    Err(OronoError::Inference(format!(
-                        "{}: {}",
-                        crate::parallel::WORKER_PANIC_PREFIX,
-                        crate::parallel::panic_message(payload.as_ref())
-                    )))
-                })
-            })
-            .collect()
+        run_recognizer_batches_serial(batches, |request| {
+            self.run_recognizer(
+                request.orientation,
+                request.batch,
+                request.frames,
+                &request.input,
+            )
+        })
     }
 }
 
@@ -550,6 +536,44 @@ mod tests {
             results[0],
             Err(OronoError::Inference(ref m)) if m == "parallel worker panicked: mock recognizer crash"
         ));
+    }
+
+    #[test]
+    fn serial_batch_runner_preserves_order_and_isolates_panic() {
+        let requests = vec![
+            RecognizerBatch {
+                orientation: Orientation::Horizontal,
+                batch: 1,
+                frames: 1,
+                input: vec![1.0],
+            },
+            RecognizerBatch {
+                orientation: Orientation::Vertical,
+                batch: 1,
+                frames: 2,
+                input: vec![2.0],
+            },
+            RecognizerBatch {
+                orientation: Orientation::Horizontal,
+                batch: 2,
+                frames: 3,
+                input: vec![3.0],
+            },
+        ];
+        let results = run_recognizer_batches_serial(requests, |request| {
+            if request.input == [2.0] {
+                panic!("simulated batch panic");
+            }
+            Ok((request.frames, request.input.clone()))
+        });
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].as_ref().unwrap(), &(1, vec![1.0]));
+        assert!(matches!(
+            results[1],
+            Err(OronoError::Inference(ref message))
+                if message == "parallel worker panicked: simulated batch panic"
+        ));
+        assert_eq!(results[2].as_ref().unwrap(), &(3, vec![3.0]));
     }
 
     #[cfg(any(feature = "tract", feature = "ort"))]

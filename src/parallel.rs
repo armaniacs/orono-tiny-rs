@@ -19,8 +19,28 @@ pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-fn worker_panic(payload: &(dyn std::any::Any + Send)) -> OronoError {
-    OronoError::Inference(format!("{WORKER_PANIC_PREFIX}: {}", panic_message(payload)))
+/// Formats `label: <panic message>` for panic-to-error conversions.
+pub(crate) fn labelled_panic_message(label: &str, payload: &(dyn std::any::Any + Send)) -> String {
+    format!("{label}: {}", panic_message(payload))
+}
+
+/// Converts a panic payload into the standard parallel worker error.
+pub(crate) fn worker_panic(payload: &(dyn std::any::Any + Send)) -> OronoError {
+    OronoError::Inference(labelled_panic_message(WORKER_PANIC_PREFIX, payload))
+}
+
+/// Runs `f`, converting a panic into [`OronoError::Inference`] prefixed with `label`.
+pub(crate) fn catch_with<T>(label: &str, f: impl FnOnce() -> T) -> Result<T, OronoError> {
+    // AssertUnwindSafe: on panic the caller receives Err and must discard any
+    // state the closure may have left partially written (for example backend
+    // state or output chunks).
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .map_err(|payload| OronoError::Inference(labelled_panic_message(label, payload.as_ref())))
+}
+
+/// Runs a worker closure, converting a panic into the standard worker error.
+pub(crate) fn catch_worker<T>(f: impl FnOnce() -> T) -> Result<T, OronoError> {
+    catch_with(WORKER_PANIC_PREFIX, f)
 }
 
 pub(crate) fn default_worker_count() -> usize {
@@ -86,8 +106,7 @@ where
     if items.len() <= chunk_size {
         // AssertUnwindSafe: on panic the caller receives Err and must discard
         // `items`, which may be partially written.
-        return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(0, items)))
-            .map_err(|payload| worker_panic(payload.as_ref()));
+        return catch_worker(|| f(0, items));
     }
 
     let panics = std::thread::scope(|scope| {
@@ -285,5 +304,98 @@ mod tests {
         assert_eq!(panic_message(&"literal"), "literal");
         assert_eq!(panic_message(&String::from("owned")), "owned");
         assert_eq!(panic_message(&42u8), "non-string panic payload");
+    }
+
+    #[test]
+    fn labelled_panic_message_formats_str_string_and_opaque_payloads() {
+        assert_eq!(
+            labelled_panic_message("model loading thread panicked", &"literal"),
+            "model loading thread panicked: literal"
+        );
+        assert_eq!(
+            labelled_panic_message("model loading thread panicked", &String::from("owned")),
+            "model loading thread panicked: owned"
+        );
+        assert_eq!(
+            labelled_panic_message("model loading thread panicked", &42u8),
+            "model loading thread panicked: non-string panic payload"
+        );
+    }
+
+    #[test]
+    fn catch_with_converts_str_string_and_opaque_payloads() {
+        let str_err = catch_with("detector panicked", || -> Result<(), OronoError> {
+            panic!("str boom");
+        })
+        .unwrap_err();
+        assert!(matches!(
+            str_err,
+            OronoError::Inference(ref message) if message == "detector panicked: str boom"
+        ));
+
+        let string_err = catch_with("detector panicked", || -> Result<(), OronoError> {
+            std::panic::panic_any(String::from("owned boom"));
+        })
+        .unwrap_err();
+        assert!(matches!(
+            string_err,
+            OronoError::Inference(ref message) if message == "detector panicked: owned boom"
+        ));
+
+        let opaque_err = catch_with("detector panicked", || -> Result<(), OronoError> {
+            std::panic::panic_any(42u8);
+        })
+        .unwrap_err();
+        assert!(matches!(
+            opaque_err,
+            OronoError::Inference(ref message)
+                if message == "detector panicked: non-string panic payload"
+        ));
+    }
+
+    #[test]
+    fn catch_with_passes_through_non_panicking_values() {
+        assert_eq!(catch_with("detector panicked", || 7).unwrap(), 7);
+        assert_eq!(
+            catch_with("detector panicked", || Ok::<_, OronoError>(9))
+                .unwrap()
+                .unwrap(),
+            9
+        );
+    }
+
+    #[test]
+    fn catch_worker_uses_the_parallel_worker_prefix() {
+        let str_err =
+            catch_worker(|| -> Result<(), OronoError> { panic!("str boom") }).unwrap_err();
+        assert!(matches!(
+            str_err,
+            OronoError::Inference(ref message)
+                if message == "parallel worker panicked: str boom"
+        ));
+
+        let string_err = catch_worker(|| -> Result<(), OronoError> {
+            std::panic::panic_any(String::from("owned boom"));
+        })
+        .unwrap_err();
+        assert!(matches!(
+            string_err,
+            OronoError::Inference(ref message)
+                if message == "parallel worker panicked: owned boom"
+        ));
+
+        let opaque_err = catch_worker(|| -> Result<(), OronoError> {
+            std::panic::panic_any(42u8);
+        })
+        .unwrap_err();
+        assert!(matches!(
+            opaque_err,
+            OronoError::Inference(ref message)
+                if message == "parallel worker panicked: non-string panic payload"
+        ));
+        assert_eq!(
+            catch_worker(|| Ok::<_, OronoError>(11)).unwrap().unwrap(),
+            11
+        );
     }
 }

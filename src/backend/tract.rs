@@ -595,10 +595,12 @@ where
 fn loader_result<T>(result: std::thread::Result<Result<T, OronoError>>) -> Result<T, OronoError> {
     match result {
         Ok(loaded) => loaded,
-        Err(payload) => Err(OronoError::BackendInit(format!(
-            "model loading thread panicked: {}",
-            crate::parallel::panic_message(payload.as_ref())
-        ))),
+        Err(payload) => Err(OronoError::BackendInit(
+            crate::parallel::labelled_panic_message(
+                "model loading thread panicked",
+                payload.as_ref(),
+            ),
+        )),
     }
 }
 

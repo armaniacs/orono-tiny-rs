@@ -217,25 +217,14 @@ impl OronoOcr {
                         PagePull::Page(index, page) => (index, page),
                         PagePull::Stopped => break,
                         PagePull::Panic(index, payload) => {
-                            let result = Err(OronoError::Inference(format!(
-                                "{}: {}",
-                                crate::parallel::WORKER_PANIC_PREFIX,
-                                crate::parallel::panic_message(payload.as_ref())
-                            )));
+                            let result = Err(crate::parallel::worker_panic(payload.as_ref()));
                             let _ = result_tx.send((worker, index, result));
                             break;
                         }
                     };
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        self.recognize_shared(page.borrow())
-                    }))
-                    .unwrap_or_else(|payload| {
-                        Err(OronoError::Inference(format!(
-                            "{}: {}",
-                            crate::parallel::WORKER_PANIC_PREFIX,
-                            crate::parallel::panic_message(payload.as_ref())
-                        )))
-                    });
+                    let result =
+                        crate::parallel::catch_worker(|| self.recognize_shared(page.borrow()))
+                            .unwrap_or_else(Err);
                     if result_tx.send((worker, index, result)).is_err() {
                         break;
                     }
