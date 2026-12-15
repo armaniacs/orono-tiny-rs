@@ -638,16 +638,27 @@ fn rewrite_pairwise_max_reduces(model: &mut TypedModel) -> TractResult<usize> {
 /// fallback plan is optimized from a clone of it on first use
 /// (`fallback_plan`), so the ONNX bytes are parsed exactly once.
 fn load_recognizer(bytes: &[u8], tag: &str) -> Result<TypedModel, OronoError> {
+    load_recognizer_with(bytes, tag, true)
+}
+
+/// `rewrite` is only `false` in parity tests that compare against the graph
+/// exactly as tract declutters it.
+fn load_recognizer_with(bytes: &[u8], tag: &str, rewrite: bool) -> Result<TypedModel, OronoError> {
     let fail = |what: &str, err: String| OronoError::BackendInit(format!("{tag}: {what}: {err}"));
     let mut model = tract_onnx::onnx()
         .model_for_read(&mut &bytes[..])
         .map_err(|err| fail("failed to parse model", format!("{err:?}")))?;
     select_output_by_label(&mut model, tag, RECOGNIZER_OUTPUT)?;
-    model
+    let mut typed = model
         .into_typed()
         .map_err(|err| fail("failed to type model", format!("{err:?}")))?
         .into_decluttered()
-        .map_err(|err| fail("failed to declutter model", format!("{err:?}")))
+        .map_err(|err| fail("failed to declutter model", format!("{err:?}")))?;
+    if rewrite {
+        rewrite::relu_to_unary(&mut typed)
+            .map_err(|err| fail("failed to rewrite relu", format!("{err:?}")))?;
+    }
+    Ok(typed)
 }
 
 /// Builds a concretized plan for one `(batch, frames)` bucket.
@@ -1466,6 +1477,65 @@ mod tests {
             .unwrap();
         let mut typed = model.into_typed().unwrap().into_decluttered().unwrap();
         assert_eq!(rewrite::split_dyrelu_matmuls(&mut typed).unwrap(), 6);
+    }
+
+    /// Relu as a unary op must not change a single logit bit, in the symbolic
+    /// plan (where it is the speedup) or in fixed-shape plans (which share the
+    /// rewritten base).
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn real_recognizer_relu_rewrite_keeps_logits_bit_identical() {
+        let bundle = ModelBundle::from_dir(&models_dir(), true).expect("set ORONO_MODELS_DIR");
+        for (vertical, bytes) in [
+            (true, &bundle.recognizer_vertical_onnx),
+            (false, &bundle.recognizer_horizontal_onnx),
+        ] {
+            let plain = load_recognizer_with(bytes, "plain", false).unwrap();
+            let mut rewritten_model = plain.clone();
+            assert_eq!(rewrite::relu_to_unary(&mut rewritten_model).unwrap(), 15);
+            let rewritten = load_recognizer_with(bytes, "rewritten", true).unwrap();
+            let symbolic = |model: &TypedModel| -> SharedPlan {
+                model
+                    .clone()
+                    .into_optimized()
+                    .unwrap()
+                    .into_runnable()
+                    .unwrap()
+            };
+            let (plain_symbolic, rewritten_symbolic) = (symbolic(&plain), symbolic(&rewritten));
+            for (batch, frames) in [(1usize, 1usize), (1, 32), (3, 16), (4, 40), (8, 24)] {
+                let length = frames * KIBINAGO_FRAME_WIDTH;
+                let shape = if vertical {
+                    [batch, 1, length, KIBINAGO_SHORT_SIDE]
+                } else {
+                    [batch, 1, KIBINAGO_SHORT_SIDE, length]
+                };
+                let x: Vec<f32> = pseudo_random(
+                    batch * length * KIBINAGO_SHORT_SIDE,
+                    (batch * 131 + frames) as u64,
+                )
+                .into_iter()
+                .map(f32::abs)
+                .collect();
+                let logits = |plan: &SharedPlan| -> Vec<f32> {
+                    let out = plan
+                        .run(tvec!(Tensor::from_shape(&shape, &x).unwrap().into()))
+                        .unwrap();
+                    let view = out[0].to_plain_array_view::<f32>().unwrap();
+                    plain_view_slice(&view).unwrap().to_vec()
+                };
+                assert_bit_identical(
+                    &format!("symbolic vertical={vertical} b={batch} f={frames}"),
+                    &logits(&rewritten_symbolic),
+                    &logits(&plain_symbolic),
+                );
+                assert_bit_identical(
+                    &format!("fixed vertical={vertical} b={batch} f={frames}"),
+                    &logits(&concretize(&rewritten, batch, frames).unwrap()),
+                    &logits(&concretize(&plain, batch, frames).unwrap()),
+                );
+            }
+        }
     }
 
     #[test]

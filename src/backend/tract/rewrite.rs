@@ -264,6 +264,78 @@ pub(super) fn split_dyrelu_matmuls(model: &mut TypedModel) -> TractResult<usize>
     Ok(matches.len())
 }
 
+/// Element-wise `max(x, 0.0)`, evaluated as `f32::max` exactly like `Max`.
+///
+/// tract only picks its by-scalar `Max` kernel when it can prove the tensor has
+/// more than 32 elements, which it cannot for the recognizer's symbolic
+/// `batch` / `length` dimensions. A unary op needs no such proof, and tract
+/// still fuses it with the surrounding quantize/dequantize pair.
+mod relu_op {
+    use tract_onnx::tract_core::internal::*;
+
+    tract_onnx::tract_core::element_wise!(relu, Relu,
+        [f32] => |_, values| {
+            for value in values.iter_mut() {
+                *value = value.max(0.0);
+            }
+            Ok(())
+        }
+    );
+}
+
+/// `outlet` is an f32 constant with a single element equal to `+0.0` (bits 0).
+fn is_positive_zero_scalar(model: &TypedModel, outlet: OutletId) -> bool {
+    model.node(outlet.node).op_as::<Const>().is_some_and(|c| {
+        let value = c.val();
+        value.datum_type() == f32::datum_type()
+            && value.len() == 1
+            && value
+                .cast_to_scalar::<f32>()
+                .is_ok_and(|scalar| scalar.to_bits() == 0)
+    })
+}
+
+/// Replaces `Max(x, +0.0)` (ONNX `Relu`) with a shape-agnostic unary op.
+///
+/// Only the operand order `(x, 0)` is rewritten: it is the one `f32::max(x, 0.0)`
+/// computes, so the result is bit-identical to what tract evaluates. Returns how
+/// many nodes were rewritten.
+pub(super) fn relu_to_unary(model: &mut TypedModel) -> TractResult<usize> {
+    use tract_onnx::tract_core::ops::element_wise::ElementWiseOp;
+
+    let candidates: Vec<usize> = model
+        .nodes()
+        .iter()
+        .filter(|node| {
+            node.inputs.len() == 2
+                && bin_op_name(model, node.id).as_deref() == Some("Max")
+                && !is_positive_zero_scalar(model, node.inputs[0])
+                && is_positive_zero_scalar(model, node.inputs[1])
+                && model.outlet_fact(node.inputs[0]).is_ok_and(|fact| {
+                    fact.datum_type == f32::datum_type()
+                        && fact.rank() == node.outputs[0].fact.rank()
+                })
+        })
+        .map(|node| node.id)
+        .collect();
+    for &id in &candidates {
+        let node = model.node(id).clone();
+        let mut patch = TypedModelPatch::default();
+        let x = patch.tap_model(model, node.inputs[0])?;
+        let y = patch.wire_node(
+            format!("{}.relu", node.name),
+            ElementWiseOp(Box::new(relu_op::Relu {}), None),
+            &[x],
+        )?[0];
+        patch.shunt_outside(model, id.into(), y)?;
+        patch.apply(model)?;
+    }
+    if !candidates.is_empty() {
+        model.compact()?;
+    }
+    Ok(candidates.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,6 +513,79 @@ mod tests {
             assert_eq!(split_dyrelu_matmuls(&mut model).unwrap(), 0);
             assert_eq!(op_count(&model, "Reduce<Max>"), 1);
             assert_eq!(op_count(&model, "EinSum"), 1);
+        }
+    }
+
+    /// `Max(a, b)` over a `[1, 7]` source; `a` / `b` pick the operand shapes.
+    fn max_model(source_first: bool, constant: Option<f32>) -> TypedModel {
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact([1, 7])).unwrap();
+        let other = match constant {
+            Some(c) => model
+                .add_const("c", Tensor::from_shape(&[1, 1], &[c]).unwrap())
+                .unwrap(),
+            None => model.add_source("y", f32::fact([1, 7])).unwrap(),
+        };
+        let inputs = if source_first { [x, other] } else { [other, x] };
+        let out = model.wire_node("max", math::max(), &inputs).unwrap();
+        model.select_output_outlets(&out).unwrap();
+        model
+    }
+
+    fn run_max(model: TypedModel, x: &[f32]) -> Vec<u32> {
+        let mut inputs = tvec!(Tensor::from_shape(&[1, 7], x).unwrap().into());
+        if model.input_outlets().unwrap().len() == 2 {
+            inputs.push(Tensor::from_shape(&[1, 7], x).unwrap().into());
+        }
+        let out = model
+            .into_optimized()
+            .unwrap()
+            .into_runnable()
+            .unwrap()
+            .run(inputs)
+            .unwrap();
+        out[0]
+            .to_plain_array_view::<f32>()
+            .unwrap()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect()
+    }
+
+    #[test]
+    fn relu_rewrite_matches_max_with_zero_bit_for_bit() {
+        // Includes signed zeros and subnormals; NaN is excluded because the
+        // detector and recognizer reject non-finite activations upstream.
+        let x = [
+            -1.5,
+            2.25,
+            -0.0,
+            0.0,
+            f32::MIN_POSITIVE / 4.0,
+            -f32::MIN_POSITIVE / 4.0,
+            f32::INFINITY,
+        ];
+        let reference = run_max(max_model(true, Some(0.0)), &x);
+        let mut model = max_model(true, Some(0.0));
+        assert_eq!(relu_to_unary(&mut model).unwrap(), 1);
+        assert_eq!(run_max(model, &x), reference);
+    }
+
+    #[test]
+    fn relu_rewrite_skips_other_max_forms() {
+        for (source_first, constant) in [
+            (true, Some(0.5)),
+            (true, Some(-0.0)),
+            (false, Some(0.0)),
+            (true, None),
+        ] {
+            let mut model = max_model(source_first, constant);
+            assert_eq!(
+                relu_to_unary(&mut model).unwrap(),
+                0,
+                "source_first={source_first} constant={constant:?}"
+            );
+            assert_eq!(op_count(&model, "Max"), 1);
         }
     }
 }
