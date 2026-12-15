@@ -1346,3 +1346,69 @@ figcaption {
     outline-offset: 2px;
   }
 }
+
+/* tract vs ort comparison */
+
+.ort-compare {
+  background: var(--paper);
+}
+
+.ort-verdict-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  margin-top: clamp(2rem, 4vw, 3rem);
+  background: var(--line-strong);
+  border: 1px solid var(--line-strong);
+}
+
+.ort-verdict {
+  padding: clamp(1.25rem, 3vw, 2rem);
+  background: var(--paper-raised);
+}
+
+.ort-big {
+  margin-top: 0.5rem;
+  font-family: var(--serif);
+  font-size: clamp(1.8rem, 3.6vw, 2.8rem);
+  font-weight: 700;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.ort-big span {
+  color: var(--ink-soft);
+  font-family: var(--sans);
+  font-size: 0.38em;
+  font-weight: 500;
+}
+
+.ort-verdict > p:not(.meta):not(.ort-big):not(.version-note) {
+  margin-top: 0.75rem;
+  color: var(--ink-soft);
+  font-size: var(--fs-sm);
+}
+
+.ort-compare .table-scroll {
+  margin-top: 1.75rem;
+}
+
+.ort-compare .paper-table {
+  min-width: 760px;
+}
+
+.ort-compare .paper-table thead th,
+.ort-compare .paper-table tbody th {
+  background: var(--paper);
+}
+
+.ort-compare .version-note a {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+@media (max-width: 900px) {
+  .ort-verdict-grid {
+    grid-template-columns: 1fr;
+  }
+}
