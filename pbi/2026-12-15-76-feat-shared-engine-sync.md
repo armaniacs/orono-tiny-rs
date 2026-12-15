@@ -59,6 +59,10 @@ Scenario: ワーカーの panic
 - **Green**: backend を検出器側と認識器側に分け、内部可変は認識器の plan cache だけに閉じ込める。
 - **Refactor**: 既存の `&mut self` メソッドを `&self` 版へ委譲する。
 
+## 受け入れ基準の確認（spike）
+
+- [x] 実装前 spike: 共有モデル構成の同時 1 / 2 / 3 / 4 のスループットとピーク RSS を `docs/eval/2026-12-15-perf-round2-results.md` に記録（synthetic 2 並列 +35.8%、drill +60.4% で +30% 基準を満たす）
+
 ## 見積もり
 5 ストーリーポイント
 
