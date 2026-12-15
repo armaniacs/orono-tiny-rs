@@ -105,23 +105,23 @@
 | 67 | [2026-12-15-67-feat-parallel-plan-build-and-detect-postprocess.md](archive/2026-12-15-67-feat-parallel-plan-build-and-detect-postprocess.md) | 未構築の固定形状 plan の並列構築（検出後処理の直列化は効果が計れず見送り） | feat | 63, 65 | Medium | 3 | #83 | ARCHIVED |
 | 68 | [2026-12-15-68-backlog-accuracy-spike.md](archive/2026-12-15-68-backlog-accuracy-spike.md) | 精度改善の調査（ルビの内訳特定、閾値スイープは不採用） | backlog | 63 | Medium | 3 | #84 | ARCHIVED |
 | 70 | [2026-12-15-70-feat-memory-first-default.md](archive/2026-12-15-70-feat-memory-first-default.md) | 認識器の既定をメモリ優先（plan cache 容量 0）にする | feat | 66 | High | 2 | #86 | ARCHIVED |
-| 71 | [2026-12-15-71-feat-op-profiler-harness.md](archive/2026-12-15-71-feat-op-profiler-harness.md) | tract の演算別プロファイラを ignored テストとして残す | feat | なし | High (基盤) | 2 | 未PR | ARCHIVED |
-| 72 | [2026-12-15-72-feat-detector-dyrelu-matmul-split.md](archive/2026-12-15-72-feat-detector-dyrelu-matmul-split.md) | 検出器の DyReLU 型活性化の行列積分割（検出 -27%、ビット一致） | feat | 71 | High | 3 | 未PR | ARCHIVED |
-| 73 | [2026-12-15-73-feat-symbolic-recognizer-relu-unary.md](archive/2026-12-15-73-feat-symbolic-recognizer-relu-unary.md) | 認識器の Relu を単項演算化しシンボリック plan を高速化（認識 -21%、ビット一致） | feat | 71 | High | 3 | 未PR | ARCHIVED |
-| 74 | [2026-12-15-74-feat-parallel-model-load.md](archive/2026-12-15-74-feat-parallel-model-load.md) | 3 モデルの並列ロードとシンボリック plan の事前構築（ロード -28%） | feat | なし | Medium | 2 | 未PR | ARCHIVED |
-| 75 | [2026-12-15-75-feat-detector-threads-config.md](archive/2026-12-15-75-feat-detector-threads-config.md) | 検出器のスレッド数を設定できるようにする（追加 API） | feat | なし | Medium | 2 | 未PR | ARCHIVED |
-| 76 | [2026-12-15-76-feat-shared-engine-sync.md](archive/2026-12-15-76-feat-shared-engine-sync.md) | 1 つのエンジンを複数スレッドで共有できるようにする（第 1 層、追加 API、同時処理で +50% 以上の見込み。ort は対象外） | feat | 72, 73, 74 | High | 5 | 未PR | ARCHIVED |
-| 80 | [2026-12-15-80-feat-recognize-pages-api.md](archive/2026-12-15-80-feat-recognize-pages-api.md) | 複数ページを同時に処理する便利 API（第 2 層、コールバック形式。ort は対象外） | feat | 76, 75 | Medium | 3 | 未PR | ARCHIVED |
-| 81 | [2026-12-15-81-fix-pages-break-race.md](archive/2026-12-15-81-fix-pages-break-race.md) | `recognize_pages_with` の `Break` 後に新しいページが開始される競合を修正する | fix | 80 | High | 2 | 未PR | ARCHIVED |
-| 82 | [2026-12-15-82-fix-recognizer-lock-scope.md](archive/2026-12-15-82-fix-recognizer-lock-scope.md) | plan cache 有効時の `run_recognizer` で推論中もロックを保持する | fix | 76 | High | 2 | 未PR | ARCHIVED |
-| 83 | [2026-12-15-83-fix-pages-concurrency-bound.md](archive/2026-12-15-83-fix-pages-concurrency-bound.md) | `PagesOptions::concurrency` の過大値でスレッド生成 panic しないようにする | fix | 80 | Medium | 1 | 未PR | ARCHIVED |
-| 84 | [2026-12-15-84-fix-pages-iterator-panic.md](archive/2026-12-15-84-fix-pages-iterator-panic.md) | `recognize_pages_with` でページ供給イテレータの panic を `OronoError` に変換する | fix | 80, 81 | Medium | 2 | 未PR | ARCHIVED |
-| 85 | [2026-12-15-85-fix-ort-test-unused-mut.md](archive/2026-12-15-85-fix-ort-test-unused-mut.md) | `ort` feature のテストで出る `unused mut` 警告を解消する | fix | 76 | Low | 1 | 未PR | ARCHIVED |
-| 86 | [2026-12-15-86-docs-pages-rustdoc-and-panic-test.md](archive/2026-12-15-86-docs-pages-rustdoc-and-panic-test.md) | `recognize_pages` 系の rustdoc を明確にし、ページ処理 panic のテストを追加する | docs | 80 | Low | 1 | 未PR | ARCHIVED |
-| 88 | [2026-12-15-88-fix-e2e-test-diagnostics.md](archive/2026-12-15-88-fix-e2e-test-diagnostics.md) | 実モデル e2e テストの不一致メッセージと固定ページ数チェックを直す | fix | 76, 80 | Low | 1 | 未PR | ARCHIVED |
-| 69 | [2026-12-15-69-backlog-optional-ruby-filter.md](archive/2026-12-15-69-backlog-optional-ruby-filter.md) | ルビ行を任意で除外する後処理（既定は無効） | backlog | 68 | Low | 5 | 未PR | ARCHIVED |
-| 77 | [2026-12-15-77-docs-build-profile-guidance.md](archive/2026-12-15-77-docs-build-profile-guidance.md) | README に推奨ビルド設定（LTO、dev での依存最適化）を書く | docs | なし | Medium | 1 | 未PR | ARCHIVED |
-| 89 | [2026-12-15-89-fix-readme-relative-link.md](archive/2026-12-15-89-fix-readme-relative-link.md) | README の計測記録への相対リンクを絶対 URL に揃える | fix | 77 | Low | 1 | 未PR | ARCHIVED |
+| 71 | [2026-12-15-71-feat-op-profiler-harness.md](archive/2026-12-15-71-feat-op-profiler-harness.md) | tract の演算別プロファイラを ignored テストとして残す | feat | なし | High (基盤) | 2 | #90 | ARCHIVED |
+| 72 | [2026-12-15-72-feat-detector-dyrelu-matmul-split.md](archive/2026-12-15-72-feat-detector-dyrelu-matmul-split.md) | 検出器の DyReLU 型活性化の行列積分割（検出 -27%、ビット一致） | feat | 71 | High | 3 | #90 | ARCHIVED |
+| 73 | [2026-12-15-73-feat-symbolic-recognizer-relu-unary.md](archive/2026-12-15-73-feat-symbolic-recognizer-relu-unary.md) | 認識器の Relu を単項演算化しシンボリック plan を高速化（認識 -21%、ビット一致） | feat | 71 | High | 3 | #90 | ARCHIVED |
+| 74 | [2026-12-15-74-feat-parallel-model-load.md](archive/2026-12-15-74-feat-parallel-model-load.md) | 3 モデルの並列ロードとシンボリック plan の事前構築（ロード -28%） | feat | なし | Medium | 2 | #90 | ARCHIVED |
+| 75 | [2026-12-15-75-feat-detector-threads-config.md](archive/2026-12-15-75-feat-detector-threads-config.md) | 検出器のスレッド数を設定できるようにする（追加 API） | feat | なし | Medium | 2 | #90 | ARCHIVED |
+| 76 | [2026-12-15-76-feat-shared-engine-sync.md](archive/2026-12-15-76-feat-shared-engine-sync.md) | 1 つのエンジンを複数スレッドで共有できるようにする（第 1 層、追加 API、同時処理で +50% 以上の見込み。ort は対象外） | feat | 72, 73, 74 | High | 5 | #90 | ARCHIVED |
+| 80 | [2026-12-15-80-feat-recognize-pages-api.md](archive/2026-12-15-80-feat-recognize-pages-api.md) | 複数ページを同時に処理する便利 API（第 2 層、コールバック形式。ort は対象外） | feat | 76, 75 | Medium | 3 | #90 | ARCHIVED |
+| 81 | [2026-12-15-81-fix-pages-break-race.md](archive/2026-12-15-81-fix-pages-break-race.md) | `recognize_pages_with` の `Break` 後に新しいページが開始される競合を修正する | fix | 80 | High | 2 | #90 | ARCHIVED |
+| 82 | [2026-12-15-82-fix-recognizer-lock-scope.md](archive/2026-12-15-82-fix-recognizer-lock-scope.md) | plan cache 有効時の `run_recognizer` で推論中もロックを保持する | fix | 76 | High | 2 | #90 | ARCHIVED |
+| 83 | [2026-12-15-83-fix-pages-concurrency-bound.md](archive/2026-12-15-83-fix-pages-concurrency-bound.md) | `PagesOptions::concurrency` の過大値でスレッド生成 panic しないようにする | fix | 80 | Medium | 1 | #90 | ARCHIVED |
+| 84 | [2026-12-15-84-fix-pages-iterator-panic.md](archive/2026-12-15-84-fix-pages-iterator-panic.md) | `recognize_pages_with` でページ供給イテレータの panic を `OronoError` に変換する | fix | 80, 81 | Medium | 2 | #90 | ARCHIVED |
+| 85 | [2026-12-15-85-fix-ort-test-unused-mut.md](archive/2026-12-15-85-fix-ort-test-unused-mut.md) | `ort` feature のテストで出る `unused mut` 警告を解消する | fix | 76 | Low | 1 | #90 | ARCHIVED |
+| 86 | [2026-12-15-86-docs-pages-rustdoc-and-panic-test.md](archive/2026-12-15-86-docs-pages-rustdoc-and-panic-test.md) | `recognize_pages` 系の rustdoc を明確にし、ページ処理 panic のテストを追加する | docs | 80 | Low | 1 | #90 | ARCHIVED |
+| 88 | [2026-12-15-88-fix-e2e-test-diagnostics.md](archive/2026-12-15-88-fix-e2e-test-diagnostics.md) | 実モデル e2e テストの不一致メッセージと固定ページ数チェックを直す | fix | 76, 80 | Low | 1 | #90 | ARCHIVED |
+| 69 | [2026-12-15-69-backlog-optional-ruby-filter.md](archive/2026-12-15-69-backlog-optional-ruby-filter.md) | ルビ行を任意で除外する後処理（既定は無効） | backlog | 68 | Low | 5 | #90 | ARCHIVED |
+| 77 | [2026-12-15-77-docs-build-profile-guidance.md](archive/2026-12-15-77-docs-build-profile-guidance.md) | README に推奨ビルド設定（LTO、dev での依存最適化）を書く | docs | なし | Medium | 1 | #90 | ARCHIVED |
+| 89 | [2026-12-15-89-fix-readme-relative-link.md](archive/2026-12-15-89-fix-readme-relative-link.md) | README の計測記録への相対リンクを絶対 URL に揃える | fix | 77 | Low | 1 | #90 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 
