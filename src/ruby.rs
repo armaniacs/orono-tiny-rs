@@ -138,6 +138,19 @@ pub(crate) fn keep_flags(lines: &[DetectedLine]) -> Vec<bool> {
     keep
 }
 
+/// Removes ruby lines from `lines`, preserving the order of retained lines.
+///
+/// Detection and recognition both apply the filter through this function so
+/// the same geometric rule filters the same rows on either path.
+pub(crate) fn retain_non_ruby(lines: &[DetectedLine]) -> Vec<DetectedLine> {
+    let keep = keep_flags(lines);
+    lines
+        .iter()
+        .zip(keep)
+        .filter_map(|(line, keep)| keep.then_some(line.clone()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,5 +241,31 @@ mod tests {
             .filter_map(|(line, keep)| keep.then_some(line))
             .collect();
         assert_eq!(keep_flags(&remaining), vec![true]);
+    }
+
+    #[test]
+    fn retain_non_ruby_drops_ruby_lines_preserving_order() {
+        let first = vertical(100.0, 145.0, 100.0, 1000.0);
+        let ruby = vertical(145.0, 169.0, 150.0, 250.0);
+        let last = horizontal(100.0, 700.0, 100.0, 145.0);
+        let lines = vec![first.clone(), ruby, last.clone()];
+        assert_eq!(retain_non_ruby(&lines), vec![first, last]);
+    }
+
+    #[test]
+    fn retain_non_ruby_keeps_all_lines_when_none_are_ruby() {
+        let body = vertical(100.0, 145.0, 100.0, 1000.0);
+        let neighbor = vertical(100.0, 133.0, 1010.0, 1090.0);
+        let lines = vec![body.clone(), neighbor.clone()];
+        assert_eq!(retain_non_ruby(&lines), vec![body, neighbor]);
+    }
+
+    #[test]
+    fn retain_non_ruby_is_idempotent() {
+        let body = vertical(100.0, 145.0, 100.0, 1000.0);
+        let ruby = vertical(145.0, 169.0, 150.0, 250.0);
+        let lines = vec![body, ruby];
+        let once = retain_non_ruby(&lines);
+        assert_eq!(retain_non_ruby(&once), once);
     }
 }

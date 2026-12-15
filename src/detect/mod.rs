@@ -111,12 +111,7 @@ pub(crate) fn detect_lines(
     .flatten()
     .collect();
     let lines = if config.exclude_ruby_lines {
-        let keep = crate::ruby::keep_flags(&lines);
-        lines
-            .into_iter()
-            .zip(keep)
-            .filter_map(|(line, keep)| keep.then_some(line))
-            .collect()
+        crate::ruby::retain_non_ruby(&lines)
     } else {
         lines
     };
