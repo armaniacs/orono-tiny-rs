@@ -161,13 +161,42 @@ impl TractBackend {
         bundle: &ModelBundle,
         plan_cache_capacity: usize,
     ) -> Result<Self, OronoError> {
-        let detector = load_detector(&bundle.detector_onnx)?;
-        let base_v = load_recognizer(&bundle.recognizer_vertical_onnx, "kibinago_v")?;
-        let base_h = load_recognizer(&bundle.recognizer_horizontal_onnx, "kibinago_h")?;
+        let recognizer_fallback = [OnceLock::new(), OnceLock::new()];
+        // With no fixed-shape plans every request runs on the symbolic plan, so
+        // building it while the other models load takes it off the first page.
+        let eager_fallback = plan_cache_capacity == 0;
+        let load_recognizer_for = |bytes: &[u8], tag: &str, cell: &OnceLock<_>| {
+            let base = load_recognizer(bytes, tag)?;
+            if eager_fallback {
+                // A build failure stays in the cell and is reported on use.
+                let _ = fallback_plan(&base, cell);
+            }
+            Ok(base)
+        };
+        let parallel =
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) > 1;
+        let (detector, base_v, base_h) = load_models(
+            parallel,
+            || load_detector(&bundle.detector_onnx),
+            || {
+                load_recognizer_for(
+                    &bundle.recognizer_vertical_onnx,
+                    "kibinago_v",
+                    &recognizer_fallback[0],
+                )
+            },
+            || {
+                load_recognizer_for(
+                    &bundle.recognizer_horizontal_onnx,
+                    "kibinago_h",
+                    &recognizer_fallback[1],
+                )
+            },
+        )?;
         Ok(Self {
             detector,
             recognizer_base: [base_v, base_h],
-            recognizer_fallback: [OnceLock::new(), OnceLock::new()],
+            recognizer_fallback,
             plans: BoundedCache::new(plan_cache_capacity),
             plan_cache_capacity,
             recognizer_workers: None,
@@ -397,6 +426,49 @@ impl InferenceBackend for TractBackend {
                 &request.input,
             )
         })
+    }
+}
+
+/// Runs the three model loads, on separate threads when `parallel`.
+///
+/// The detector's optimization dominates, so the recognizers load in its shadow.
+/// The result is the same as loading serially: when several loads fail, the
+/// first failure in detector, vertical, horizontal order is returned, and a
+/// panicking loader becomes a `BackendInit` error instead of unwinding.
+fn load_models<D, V, H>(
+    parallel: bool,
+    detector: impl FnOnce() -> Result<D, OronoError> + Send,
+    vertical: impl FnOnce() -> Result<V, OronoError> + Send,
+    horizontal: impl FnOnce() -> Result<H, OronoError> + Send,
+) -> Result<(D, V, H), OronoError>
+where
+    D: Send,
+    V: Send,
+    H: Send,
+{
+    if !parallel {
+        return Ok((detector()?, vertical()?, horizontal()?));
+    }
+    let joined = std::thread::scope(|scope| {
+        let detector = scope.spawn(detector);
+        let vertical = scope.spawn(vertical);
+        let horizontal = scope.spawn(horizontal);
+        (detector.join(), vertical.join(), horizontal.join())
+    });
+    Ok((
+        loader_result(joined.0)?,
+        loader_result(joined.1)?,
+        loader_result(joined.2)?,
+    ))
+}
+
+fn loader_result<T>(result: std::thread::Result<Result<T, OronoError>>) -> Result<T, OronoError> {
+    match result {
+        Ok(loaded) => loaded,
+        Err(payload) => Err(OronoError::BackendInit(format!(
+            "model loading thread panicked: {}",
+            crate::parallel::panic_message(payload.as_ref())
+        ))),
     }
 }
 
@@ -1536,6 +1608,103 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn load_err(tag: &str) -> OronoError {
+        OronoError::BackendInit(tag.to_string())
+    }
+
+    #[test]
+    fn load_models_returns_every_result_in_either_mode() {
+        for parallel in [false, true] {
+            let (d, v, h) = load_models(parallel, || Ok(1), || Ok("v"), || Ok(2.5)).unwrap();
+            assert_eq!((d, v, h), (1, "v", 2.5), "parallel={parallel}");
+        }
+    }
+
+    #[test]
+    fn load_models_reports_the_first_failure_in_detector_vertical_horizontal_order() {
+        for parallel in [false, true] {
+            let all = load_models(
+                parallel,
+                || Err::<(), _>(load_err("detector")),
+                || Err::<(), _>(load_err("vertical")),
+                || Err::<(), _>(load_err("horizontal")),
+            );
+            assert!(matches!(all, Err(OronoError::BackendInit(m)) if m == "detector"));
+            let later = load_models(
+                parallel,
+                || Ok(()),
+                || Err::<(), _>(load_err("vertical")),
+                || Err::<(), _>(load_err("horizontal")),
+            );
+            assert!(matches!(later, Err(OronoError::BackendInit(m)) if m == "vertical"));
+            let last = load_models(
+                parallel,
+                || Ok(()),
+                || Ok(()),
+                || Err::<(), _>(load_err("horizontal")),
+            );
+            assert!(matches!(last, Err(OronoError::BackendInit(m)) if m == "horizontal"));
+        }
+    }
+
+    #[test]
+    fn load_models_turns_a_panicking_loader_into_a_backend_error() {
+        let result = load_models(
+            true,
+            || Ok(()),
+            || -> Result<(), OronoError> { panic!("boom") },
+            || Ok(()),
+        );
+        match result {
+            Err(OronoError::BackendInit(message)) => {
+                assert!(
+                    message.contains("panicked") && message.contains("boom"),
+                    "{message}"
+                )
+            }
+            other => panic!("expected BackendInit, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn garbage_models_fail_with_the_detector_error_first() {
+        let mut entries = vec![String::new(), "あ".to_string()];
+        entries.extend((2..VOCAB_SIZE).map(|index| format!("v{index}")));
+        let json = serde_json::to_vec(&entries).unwrap();
+        let bundle = ModelBundle {
+            detector_onnx: b"not-an-onnx-model".to_vec().into(),
+            recognizer_vertical_onnx: b"not-an-onnx-model".to_vec().into(),
+            recognizer_horizontal_onnx: b"not-an-onnx-model".to_vec().into(),
+            vocab: crate::vocab::Vocab::from_json_bytes(&json).unwrap(),
+        };
+        let err = match TractBackend::from_bundle(&bundle, 0) {
+            Ok(_) => panic!("garbage bytes must not build a tract backend"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(&err, OronoError::BackendInit(m) if m.contains("koume")),
+            "{err:?}"
+        );
+    }
+
+    /// The symbolic plans are built during `from_bundle` only when no
+    /// fixed-shape plan cache exists, so the first page does not pay for them.
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn symbolic_plans_are_prebuilt_only_without_a_plan_cache() {
+        let bundle = ModelBundle::from_dir(&models_dir(), true).expect("set ORONO_MODELS_DIR");
+        let none = TractBackend::from_bundle(&bundle, 0).unwrap();
+        assert!(none
+            .recognizer_fallback
+            .iter()
+            .all(|cell| cell.get().is_some()));
+        let cached = TractBackend::from_bundle(&bundle, 2).unwrap();
+        assert!(cached
+            .recognizer_fallback
+            .iter()
+            .all(|cell| cell.get().is_none()));
     }
 
     #[test]
