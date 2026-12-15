@@ -4,7 +4,7 @@
 
 ## アクティブバックログ
 
-完了済みの PBI は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。2026-12-15 のチューニングラウンド（公開 API と純 Rust を維持したまま速度・メモリ・ロード時間・精度を改善）は PBI-63〜68 で（PBI-69 はその調査から生まれた後続バックログ）、計測記録は [docs/eval/2026-12-15-tuning-round.md](../docs/eval/2026-12-15-tuning-round.md) にあります。同日の第 2 チューニングラウンド（0.2.1 からさらに高速化する仮説の検証）から生まれた PBI は PBI-71〜80 で、仮説検証の記録は [docs/eval/2026-12-15-perf-round2-spike.md](../docs/eval/2026-12-15-perf-round2-spike.md) にあります。表の順序は推奨する着手順です。
+完了済みの PBI は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。2026-12-15 のチューニングラウンド（公開 API と純 Rust を維持したまま速度・メモリ・ロード時間・精度を改善）は PBI-63〜68 で（PBI-69 はその調査から生まれた後続バックログ）、計測記録は [docs/eval/2026-12-15-tuning-round.md](../docs/eval/2026-12-15-tuning-round.md) にあります。同日の第 2 チューニングラウンド（0.2.1 からさらに高速化する仮説の検証）から生まれた PBI は PBI-71〜80 で、仮説検証の記録は [docs/eval/2026-12-15-perf-round2-spike.md](../docs/eval/2026-12-15-perf-round2-spike.md) にあります。その実装（PBI-75 / 76 / 80 / 77）のコードレビュー指摘は PBI-81〜89 として追加しています。表の順序は推奨する着手順です。
 
 | 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
 |---|---|---|---|---|---|---|---|
@@ -16,6 +16,15 @@
 | 75 | [2026-12-15-75-feat-detector-threads-config.md](2026-12-15-75-feat-detector-threads-config.md) | 検出器のスレッド数を設定できるようにする（追加 API） | feat | なし | Medium | 2 | 未着手 |
 | 76 | [2026-12-15-76-feat-shared-engine-sync.md](2026-12-15-76-feat-shared-engine-sync.md) | 1 つのエンジンを複数スレッドで共有できるようにする（第 1 層、追加 API、同時処理で +50% 以上の見込み。ort は対象外） | feat | 72, 73, 74 | High | 5 | 未着手 |
 | 80 | [2026-12-15-80-feat-recognize-pages-api.md](2026-12-15-80-feat-recognize-pages-api.md) | 複数ページを同時に処理する便利 API（第 2 層、コールバック形式。ort は対象外） | feat | 76, 75 | Medium | 3 | 未着手 |
+| 81 | [2026-12-15-81-fix-pages-break-race.md](2026-12-15-81-fix-pages-break-race.md) | `recognize_pages_with` の `Break` 後に新しいページが開始される競合を修正する | fix | 80 | High | 2 | 未着手 |
+| 82 | [2026-12-15-82-fix-recognizer-lock-scope.md](2026-12-15-82-fix-recognizer-lock-scope.md) | plan cache 有効時の `run_recognizer` で推論中もロックを保持する | fix | 76 | High | 2 | 未着手 |
+| 83 | [2026-12-15-83-fix-pages-concurrency-bound.md](2026-12-15-83-fix-pages-concurrency-bound.md) | `PagesOptions::concurrency` の過大値でスレッド生成 panic しないようにする | fix | 80 | Medium | 1 | 未着手 |
+| 84 | [2026-12-15-84-fix-pages-iterator-panic.md](2026-12-15-84-fix-pages-iterator-panic.md) | `recognize_pages_with` でページ供給イテレータの panic を `OronoError` に変換する | fix | 80, 81 | Medium | 2 | 未着手 |
+| 85 | [2026-12-15-85-fix-ort-test-unused-mut.md](2026-12-15-85-fix-ort-test-unused-mut.md) | `ort` feature のテストで出る `unused mut` 警告を解消する | fix | 76 | Low | 1 | 未着手 |
+| 86 | [2026-12-15-86-docs-pages-rustdoc-and-panic-test.md](2026-12-15-86-docs-pages-rustdoc-and-panic-test.md) | `recognize_pages` 系の rustdoc を明確にし、ページ処理 panic のテストを追加する | docs | 80 | Low | 1 | 未着手 |
+| 88 | [2026-12-15-88-fix-e2e-test-diagnostics.md](2026-12-15-88-fix-e2e-test-diagnostics.md) | 実モデル e2e テストの不一致メッセージと固定ページ数チェックを直す | fix | 76, 80 | Low | 1 | 未着手 |
+| 89 | [2026-12-15-89-fix-readme-relative-link.md](2026-12-15-89-fix-readme-relative-link.md) | README の計測記録への相対リンクを絶対 URL に揃える | fix | 77 | Low | 1 | 未着手 |
+| 87 | [2026-12-15-87-backlog-pages-default-concurrency.md](2026-12-15-87-backlog-pages-default-concurrency.md) | `PagesOptions` の既定 concurrency を小コア数ホストで再検討する | backlog | 80 | Low | 2 | 未着手（再開条件あり） |
 | 78 | [2026-12-15-78-backlog-optional-exact-frame-width.md](2026-12-15-78-backlog-optional-exact-frame-width.md) | 認識器のパディング幅を任意で狭くする設定（精度評価が先） | backlog | なし | Low | 3 | 検証済み・テキストが変わるため未実装（再開条件あり） |
 | 79 | [2026-12-15-79-backlog-remaining-op-hotspots.md](2026-12-15-79-backlog-remaining-op-hotspots.md) | 第 2 ラウンドで残った演算のホットスポットの調査 | backlog | 71, 72, 73 | Low | 2 | 未着手（再開条件あり） |
 | 69 | [2026-12-15-69-backlog-optional-ruby-filter.md](2026-12-15-69-backlog-optional-ruby-filter.md) | ルビ行を任意で除外する後処理（既定は無効） | backlog | 68 | Low | 5 | 未着手 |
