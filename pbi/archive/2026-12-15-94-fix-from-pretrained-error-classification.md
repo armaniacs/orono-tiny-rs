@@ -92,5 +92,5 @@ grep -n "MissingModelFile\|ChecksumMismatch\|ModelFormat\|InvalidVocab\|OronoErr
 - [x] 全 BDD シナリオが自動テストで固定されパスする
 - [x] 非再取得エラーでダウンロードが呼ばれず元のエラーが返る
 - [x] 既存の `download_flow` テストとキャッシュ成功パスが通る
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] ドキュメント（必要なら rustdoc の `from_pretrained` 説明）更新済み
