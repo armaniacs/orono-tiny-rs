@@ -310,16 +310,86 @@ mod reduce_max_axis2_op {
                     dst_row.fill(f32::MIN);
                     for y in 0..h {
                         let src_row = &src[base + y * w..base + (y + 1) * w];
-                        for (acc, value) in dst_row.iter_mut().zip(src_row) {
-                            if *acc > *value {
-                                continue;
-                            }
-                            *acc = *value;
-                        }
+                        max_row_in_place(dst_row, src_row);
                     }
                 }
             }
             Ok(tvec!(output.into_tvalue()))
+        }
+    }
+
+    #[inline]
+    fn max_row_in_place(dst: &mut [f32], src: &[f32]) {
+        #[cfg(target_arch = "aarch64")]
+        {
+            // SAFETY: NEON is mandatory on aarch64. Both slices have identical length
+            // and we only access in-bounds 4-element chunks.
+            unsafe {
+                max_row_in_place_neon(dst, src);
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        max_row_in_place_scalar(dst, src);
+    }
+
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    #[inline]
+    fn max_row_in_place_scalar(dst: &mut [f32], src: &[f32]) {
+        for (acc, value) in dst.iter_mut().zip(src) {
+            if *acc > *value {
+                continue;
+            }
+            *acc = *value;
+        }
+    }
+
+    /// NEON equivalent of `if acc > val { acc } else { val }`.
+    ///
+    /// Uses `vcgtq_f32` + `vbslq_f32` rather than `vmaxq_f32` so NaN and `-0.0`
+    /// tie-breaking stay bit-identical to the scalar comparison.
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    unsafe fn max_row_in_place_neon(dst: &mut [f32], src: &[f32]) {
+        use std::arch::aarch64::{vbslq_f32, vcgtq_f32, vld1q_f32, vst1q_f32};
+
+        let len = dst.len().min(src.len());
+        let mut i = 0;
+        while i + 16 <= len {
+            let d0 = vld1q_f32(dst.as_ptr().add(i));
+            let s0 = vld1q_f32(src.as_ptr().add(i));
+            let d1 = vld1q_f32(dst.as_ptr().add(i + 4));
+            let s1 = vld1q_f32(src.as_ptr().add(i + 4));
+            let d2 = vld1q_f32(dst.as_ptr().add(i + 8));
+            let s2 = vld1q_f32(src.as_ptr().add(i + 8));
+            let d3 = vld1q_f32(dst.as_ptr().add(i + 12));
+            let s3 = vld1q_f32(src.as_ptr().add(i + 12));
+
+            vst1q_f32(
+                dst.as_mut_ptr().add(i),
+                vbslq_f32(vcgtq_f32(d0, s0), d0, s0),
+            );
+            vst1q_f32(
+                dst.as_mut_ptr().add(i + 4),
+                vbslq_f32(vcgtq_f32(d1, s1), d1, s1),
+            );
+            vst1q_f32(
+                dst.as_mut_ptr().add(i + 8),
+                vbslq_f32(vcgtq_f32(d2, s2), d2, s2),
+            );
+            vst1q_f32(
+                dst.as_mut_ptr().add(i + 12),
+                vbslq_f32(vcgtq_f32(d3, s3), d3, s3),
+            );
+            i += 16;
+        }
+        while i + 4 <= len {
+            let d = vld1q_f32(dst.as_ptr().add(i));
+            let s = vld1q_f32(src.as_ptr().add(i));
+            vst1q_f32(dst.as_mut_ptr().add(i), vbslq_f32(vcgtq_f32(d, s), d, s));
+            i += 4;
+        }
+        if i < len {
+            max_row_in_place_scalar(&mut dst[i..len], &src[i..len]);
         }
     }
 
@@ -359,6 +429,150 @@ pub(super) fn reduce_max_axis2(model: &mut TypedModel) -> TractResult<usize> {
         let out = patch.wire_node(
             format!("{name}.axis2_max"),
             reduce_max_axis2_op::ReduceMaxAxis2,
+            &[input],
+        )?[0];
+        patch.shunt_outside(model, (*id).into(), out)?;
+        patch.apply(model)?;
+    }
+    Ok(candidates.len())
+}
+
+/// Fast `ReduceMax` over axis 3 (innermost contiguous axis) of a rank-4 f32 tensor.
+mod reduce_max_axis3_op {
+    use tract_onnx::tract_core::internal::*;
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ReduceMaxAxis3;
+
+    impl Eq for ReduceMaxAxis3 {}
+
+    impl Op for ReduceMaxAxis3 {
+        fn name(&self) -> StaticName {
+            "ReduceMaxAxis3".into()
+        }
+
+        tract_onnx::tract_core::op_as_typed_op!();
+    }
+
+    impl EvalOp for ReduceMaxAxis3 {
+        tract_onnx::tract_core::op_out_of_plan!();
+
+        fn eval(&self, _ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
+            let tensor = &inputs[0];
+            let shape = tensor.shape();
+            ensure!(
+                shape.len() == 4 && shape[3] > 0,
+                "ReduceMaxAxis3 expects a rank-4 tensor with a non-empty axis 3, got {shape:?}"
+            );
+            let (n, c, h, w) = (shape[0], shape[1], shape[2], shape[3]);
+            let src_ram = tensor.try_as_plain_ram()?;
+            let src = src_ram.as_slice::<f32>()?;
+            let mut output = unsafe { Tensor::uninitialized::<f32>(&[n, c, h, 1])? };
+            {
+                let mut dst_ram = output.try_as_plain_ram_mut()?;
+                let dst = dst_ram.as_slice_mut::<f32>()?;
+                for (out, row) in dst.iter_mut().zip(src.chunks_exact(w)) {
+                    *out = max_slice(row);
+                }
+            }
+            Ok(tvec!(output.into_tvalue()))
+        }
+    }
+
+    #[inline]
+    fn max_slice(row: &[f32]) -> f32 {
+        #[cfg(target_arch = "aarch64")]
+        {
+            // SAFETY: NEON is mandatory on aarch64; all loads stay within `row`.
+            unsafe { max_slice_neon(row) }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        max_slice_scalar(row, f32::MIN)
+    }
+
+    #[inline]
+    fn max_slice_scalar(row: &[f32], mut acc: f32) -> f32 {
+        for &value in row {
+            if acc > value {
+                continue;
+            }
+            acc = value;
+        }
+        acc
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    unsafe fn max_slice_neon(row: &[f32]) -> f32 {
+        use std::arch::aarch64::{vbslq_f32, vcgtq_f32, vdupq_n_f32, vld1q_f32, vst1q_f32};
+
+        let len = row.len();
+        let mut i = 0;
+        let mut a0 = vdupq_n_f32(f32::MIN);
+        let mut a1 = a0;
+        let mut a2 = a0;
+        let mut a3 = a0;
+        while i + 16 <= len {
+            let v0 = vld1q_f32(row.as_ptr().add(i));
+            let v1 = vld1q_f32(row.as_ptr().add(i + 4));
+            let v2 = vld1q_f32(row.as_ptr().add(i + 8));
+            let v3 = vld1q_f32(row.as_ptr().add(i + 12));
+            a0 = vbslq_f32(vcgtq_f32(a0, v0), a0, v0);
+            a1 = vbslq_f32(vcgtq_f32(a1, v1), a1, v1);
+            a2 = vbslq_f32(vcgtq_f32(a2, v2), a2, v2);
+            a3 = vbslq_f32(vcgtq_f32(a3, v3), a3, v3);
+            i += 16;
+        }
+        a0 = vbslq_f32(vcgtq_f32(a0, a1), a0, a1);
+        a2 = vbslq_f32(vcgtq_f32(a2, a3), a2, a3);
+        a0 = vbslq_f32(vcgtq_f32(a0, a2), a0, a2);
+        while i + 4 <= len {
+            let v = vld1q_f32(row.as_ptr().add(i));
+            a0 = vbslq_f32(vcgtq_f32(a0, v), a0, v);
+            i += 4;
+        }
+        let mut lanes = [0.0f32; 4];
+        vst1q_f32(lanes.as_mut_ptr(), a0);
+        let acc = max_slice_scalar(&lanes, f32::MIN);
+        max_slice_scalar(&row[i..len], acc)
+    }
+
+    impl TypedOp for ReduceMaxAxis3 {
+        tract_onnx::tract_core::as_op!();
+
+        fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
+            let mut shape = inputs[0].shape.to_tvec();
+            ensure!(shape.len() == 4, "ReduceMaxAxis3 expects rank 4");
+            shape[3] = 1.to_dim();
+            Ok(tvec!(f32::datum_type().fact(shape)))
+        }
+    }
+}
+
+/// Replaces `ReduceMax` over axis 3 of a rank-4 f32 tensor with
+/// [`reduce_max_axis3_op::ReduceMaxAxis3`]. Returns how many nodes were
+/// rewritten.
+pub(super) fn reduce_max_axis3(model: &mut TypedModel) -> TractResult<usize> {
+    let candidates: Vec<usize> = model
+        .nodes()
+        .iter()
+        .filter(|node| {
+            node.op_as::<Reduce>().is_some_and(|op| {
+                op.reducer == Reducer::Max && op.axes.len() == 1 && op.axes[0] == 3
+            }) && model
+                .outlet_fact(node.inputs[0])
+                .is_ok_and(|fact| fact.datum_type == f32::datum_type() && fact.rank() == 4)
+        })
+        .map(|node| node.id)
+        .collect();
+    for id in &candidates {
+        let name = model.node(*id).name.clone();
+        let input_outlet = model.node(*id).inputs[0];
+        let mut patch = TypedModelPatch::default();
+        let input = patch.tap_model(model, input_outlet)?;
+        let out = patch.wire_node(
+            format!("{name}.axis3_max"),
+            reduce_max_axis3_op::ReduceMaxAxis3,
             &[input],
         )?[0];
         patch.shunt_outside(model, (*id).into(), out)?;
@@ -490,6 +704,42 @@ mod tests {
 
         let mut odd = build(3);
         assert_eq!(reduce_max_axis2(&mut odd).unwrap(), 1);
+    }
+
+    #[test]
+    fn reduce_max_axis3_matches_reduce_max() {
+        let build = |w: usize| -> TypedModel {
+            let mut model = TypedModel::default();
+            let source = model.add_source("x", f32::fact([1, 2, 3, w])).unwrap();
+            let reduced = model
+                .wire_node("reduce_max", Reduce::new(tvec!(3), Reducer::Max), &[source])
+                .unwrap();
+            model.select_output_outlets(&reduced).unwrap();
+            model
+        };
+        for w in [3, 16, 23] {
+            let input = pseudo_random(2 * 3 * w, 19 + w as u64);
+            let run = |model: TypedModel| -> Vec<u32> {
+                let x = Tensor::from_shape(&[1, 2, 3, w], &input).unwrap();
+                let outputs = model
+                    .into_optimized()
+                    .unwrap()
+                    .into_runnable()
+                    .unwrap()
+                    .run(tvec!(x.into()))
+                    .unwrap();
+                outputs[0]
+                    .to_plain_array_view::<f32>()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect()
+            };
+            let expected = run(build(w));
+            let mut rewritten = build(w);
+            assert_eq!(reduce_max_axis3(&mut rewritten).unwrap(), 1);
+            assert_eq!(run(rewritten), expected);
+        }
     }
 
     /// Shape knobs for [`activation_model`]; `Default` is the shipped pattern.

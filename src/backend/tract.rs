@@ -779,6 +779,9 @@ fn load_detector_with(
         rewrite::reduce_max_axis2(&mut optimized).map_err(|err| {
             OronoError::BackendInit(format!("failed to rewrite koume reduces: {err:?}"))
         })?;
+        rewrite::reduce_max_axis3(&mut optimized).map_err(|err| {
+            OronoError::BackendInit(format!("failed to rewrite koume axis-3 reduces: {err:?}"))
+        })?;
     }
     optimized
         .into_runnable_with_options(&RunOptions {
