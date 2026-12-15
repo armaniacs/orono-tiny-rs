@@ -245,6 +245,22 @@ impl TractBackend {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Runs `f` while holding the plan cache lock when the cache is enabled.
+    ///
+    /// Capacity `0` has no cache and takes no lock.
+    fn with_plan_cache<R>(
+        plans: &Option<Mutex<BoundedCache<PlanKey, SharedPlan>>>,
+        f: impl FnOnce(Option<&mut BoundedCache<PlanKey, SharedPlan>>) -> R,
+    ) -> R {
+        match plans {
+            Some(plans) => {
+                let mut cache = Self::lock_plans(plans);
+                f(Some(&mut cache))
+            }
+            None => f(None),
+        }
+    }
+
     #[cfg(test)]
     fn record_hit(&self, key: PlanKey) {
         let mut stats = self
@@ -450,21 +466,24 @@ impl InferenceBackend for TractBackend {
             &self.recognizer_base[index],
             &self.recognizer_fallback[index],
         );
-        let plan = match &self.plans {
-            Some(plans) if validate_recognizer_input(batch, frames, x.len()).is_ok() => {
-                let mut cache = Self::lock_plans(plans);
-                self.cached_recognizer_plan(&mut cache, vertical, batch, frames)
-            }
-            _ => None,
-        };
-        run_recognizer_with_plans(
-            plan,
-            || fallback_plan(base, cell),
-            orientation,
-            batch,
-            frames,
-            x,
-        )
+        // The guard stays alive through inference so cached runs stay
+        // serialized across threads; capacity 0 takes no lock.
+        Self::with_plan_cache(&self.plans, |cache| {
+            let plan = match cache {
+                Some(cache) if validate_recognizer_input(batch, frames, x.len()).is_ok() => {
+                    self.cached_recognizer_plan(cache, vertical, batch, frames)
+                }
+                _ => None,
+            };
+            run_recognizer_with_plans(
+                plan,
+                || fallback_plan(base, cell),
+                orientation,
+                batch,
+                frames,
+                x,
+            )
+        })
     }
 
     fn recognizer_parallelism(&self) -> usize {
@@ -475,13 +494,9 @@ impl InferenceBackend for TractBackend {
         &self,
         batches: Vec<RecognizerBatch>,
     ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
-        match &self.plans {
-            Some(plans) => {
-                let mut cache = Self::lock_plans(plans);
-                self.run_recognizer_batches_inner(Some(&mut cache), batches)
-            }
-            None => self.run_recognizer_batches_inner(None, batches),
-        }
+        Self::with_plan_cache(&self.plans, |cache| {
+            self.run_recognizer_batches_inner(cache, batches)
+        })
     }
 }
 
@@ -493,13 +508,7 @@ impl TractBackend {
     ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
         // The first lookup of a prebuilt key was already counted as its miss.
         let mut prebuilt = match cache.as_deref_mut() {
-            Some(cache) => {
-                if self.plan_cache_capacity == 0 {
-                    Vec::new()
-                } else {
-                    self.prebuild_missing_plans(cache, &batches)
-                }
-            }
+            Some(cache) => self.prebuild_missing_plans(cache, &batches),
             None => Vec::new(),
         };
         let mut prepared: Vec<Option<SharedPlan>> = Vec::with_capacity(batches.len());
@@ -1162,6 +1171,78 @@ mod tests {
         assert!(plan_cache_for(0).is_none());
         assert!(plan_cache_for(1).is_some());
         assert!(plan_cache_for(MAX_PLAN_CACHE_ENTRIES).is_some());
+    }
+
+    #[test]
+    fn plan_cache_guard_serializes_only_when_enabled() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let plans = plan_cache_for(1);
+        let plans_ref = &plans;
+        let (entered_tx, entered_rx) = mpsc::channel::<&'static str>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let entered_first = entered_tx.clone();
+            scope.spawn(move || {
+                TractBackend::with_plan_cache(plans_ref, |cache| {
+                    assert!(cache.is_some());
+                    entered_first.send("first").unwrap();
+                    release_rx.recv().unwrap();
+                });
+            });
+            assert_eq!(
+                entered_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                "first"
+            );
+
+            let entered_second = entered_tx.clone();
+            let (done_tx, done_rx) = mpsc::channel::<()>();
+            scope.spawn(move || {
+                TractBackend::with_plan_cache(plans_ref, |_| {
+                    entered_second.send("second").unwrap();
+                });
+                done_tx.send(()).unwrap();
+            });
+            assert!(
+                entered_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+                "second caller entered while the cache lock was held"
+            );
+            release_tx.send(()).unwrap();
+            assert_eq!(
+                entered_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                "second"
+            );
+            done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+
+        let none: Option<Mutex<BoundedCache<PlanKey, SharedPlan>>> = None;
+        let none_ref = &none;
+        let (entered_tx, entered_rx) = mpsc::channel::<u8>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let entered_first = entered_tx.clone();
+            scope.spawn(move || {
+                TractBackend::with_plan_cache(none_ref, |cache| {
+                    assert!(cache.is_none());
+                    entered_first.send(1).unwrap();
+                    release_rx.recv().unwrap();
+                });
+            });
+            assert_eq!(entered_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+            let entered_second = entered_tx.clone();
+            scope.spawn(move || {
+                TractBackend::with_plan_cache(none_ref, |_| {
+                    entered_second.send(2).unwrap();
+                });
+            });
+            assert_eq!(
+                entered_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                2,
+                "second caller must not wait when the cache is disabled"
+            );
+            release_tx.send(()).unwrap();
+        });
     }
 
     #[test]

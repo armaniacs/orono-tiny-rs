@@ -22,11 +22,11 @@ Scenario: 容量 0 の経路はロックを取らない
 ```
 
 ## 受け入れ基準
-- [ ] `TractBackend::run_recognizer` の `Some(plans)` 分岐で、`cached_recognizer_plan` だけでなく `run_recognizer_with_plans` の推論完了まで `MutexGuard` を保持する（`run_recognizer_batches` と同じ構造にする）
-- [ ] 容量 0（`plans` が `None`）の経路ではロックを取らないことを維持する
-- [ ] `Some(n)` で直列化されることをテストで示す。テスト用フック（同時実行数を数える仕組みなど）を追加するか、実モデルで計測する。難しい場合は理由と確認方法を PBI または PR に記録する
-- [ ] `src/lib.rs` の `recognize_shared` などの doc、`CHANGELOG.md`、README の説明と実装が一致している
-- [ ] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る
+- [x] `TractBackend::run_recognizer` の `Some(plans)` 分岐で、`cached_recognizer_plan` だけでなく `run_recognizer_with_plans` の推論完了まで `MutexGuard` を保持する（`run_recognizer_batches` と同じ構造にする）
+- [x] 容量 0（`plans` が `None`）の経路ではロックを取らないことを維持する
+- [x] `Some(n)` で直列化されることをテストで示す。テスト用フック（同時実行数を数える仕組みなど）を追加するか、実モデルで計測する。難しい場合は理由と確認方法を PBI または PR に記録する
+- [x] `src/lib.rs` の `recognize_shared` などの doc、`CHANGELOG.md`、README の説明と実装が一致している
+- [x] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -72,6 +72,6 @@ sed -n '440,485p' src/backend/tract.rs
 - テスト用フックは `#[cfg(test)]` に閉じ込め、リリースビルドのホットパスにカウンタを残さない。
 
 ## Definition of Done
-- [ ] 直列化のテストと既存テストが通り、必須チェックが通る
-- [ ] doc と CHANGELOG の説明が実装と一致している
+- [x] 直列化のテストと既存テストが通り、必須チェックが通る
+- [x] doc と CHANGELOG の説明が実装と一致している
 - [ ] CI が通り main にマージされる
