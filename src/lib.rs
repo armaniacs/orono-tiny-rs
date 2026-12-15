@@ -170,6 +170,47 @@ pub mod __download_test_support {
     }
 }
 
+/// Classifies errors from the initial cache load that a fresh download could fix.
+///
+/// Exhaustive without a wildcard so a newly added [`OronoError`] variant forces an explicit
+/// recovery decision at compile time.
+#[cfg(feature = "download")]
+fn is_cache_recoverable_error(err: &OronoError) -> bool {
+    match err {
+        OronoError::MissingModelFile(_)
+        | OronoError::ChecksumMismatch { .. }
+        | OronoError::ModelFormat { .. } => true,
+        OronoError::InvalidConfig(_)
+        | OronoError::InvalidVocab(_)
+        | OronoError::UnsupportedRuntime(_)
+        | OronoError::BackendInit(_)
+        | OronoError::Inference(_)
+        | OronoError::UnexpectedOutputShape { .. }
+        | OronoError::InputTooLarge { .. }
+        | OronoError::BudgetExceeded(_)
+        | OronoError::Download(_)
+        | OronoError::Io { .. } => false,
+    }
+}
+
+/// Loads the cached bundle once; only failures that re-downloading could fix fall back to
+/// `download` followed by a single reload. Any other error is returned unchanged.
+#[cfg(feature = "download")]
+fn load_with_cache_fallback<T>(
+    dir: &Path,
+    mut load: impl FnMut(&Path) -> Result<T, OronoError>,
+    mut download: impl FnMut(&Path) -> Result<(), OronoError>,
+) -> Result<T, OronoError> {
+    match load(dir) {
+        Ok(loaded) => Ok(loaded),
+        Err(err) if is_cache_recoverable_error(&err) => {
+            download(dir)?;
+            load(dir)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 /// Entry point for running Orono Tiny line detection and line recognition.
 pub struct OronoOcr {
     #[allow(dead_code)]
@@ -220,6 +261,11 @@ impl OronoOcr {
     /// 1. Explicit `cache_dir` argument (`Some(dir)`)
     /// 2. `ORONO_CACHE_DIR` environment variable (when set and non-empty)
     /// 3. Platform standard cache directory (`<os_cache>/orono-tiny/<revision>`)
+    ///
+    /// A cache-load failure triggers a download and reload only when re-downloading can fix
+    /// it ([`OronoError::MissingModelFile`], [`OronoError::ChecksumMismatch`], or
+    /// [`OronoError::ModelFormat`]). Local failures such as [`OronoError::Io`] or
+    /// [`OronoError::InvalidVocab`] are returned unchanged without touching the network.
     #[cfg(feature = "download")]
     pub fn from_pretrained(
         cache_dir: Option<PathBuf>,
@@ -229,14 +275,13 @@ impl OronoOcr {
         Self::ensure_runtime_compiled(config.runtime)?;
         let dir = download::resolve_cache_dir(cache_dir);
         // Hash and read each cached file in a single pass; the downloader's own pre-check
-        // would read and hash every file a second time.
-        let loaded = match ModelBundle::from_dir(&dir, true) {
-            Ok(loaded) => loaded,
-            Err(_) => {
-                download::ensure_official_models(Some(dir.clone()))?;
-                ModelBundle::from_dir(&dir, true)?
-            }
-        };
+        // would read and hash every file a second time. Only cache failures that a fresh
+        // download can repair fall back to the network.
+        let loaded = load_with_cache_fallback(
+            &dir,
+            |dir| ModelBundle::from_dir(dir, true),
+            |dir| download::ensure_official_models(Some(dir.to_path_buf())).map(|_| ()),
+        )?;
         Self::from_loaded_bundle(loaded, config)
     }
 
@@ -571,6 +616,204 @@ mod tests {
         assert!(msg.contains("vocab.json"));
         assert!(msg.contains("aaa"));
         assert!(msg.contains("bbb"));
+    }
+
+    #[cfg(feature = "download")]
+    mod cache_recoverable_classification {
+        use super::*;
+        use std::io::{Error, ErrorKind};
+        use std::path::{Path, PathBuf};
+
+        #[test]
+        fn recoverable_errors_trigger_download_fallback() {
+            assert!(is_cache_recoverable_error(&OronoError::MissingModelFile(
+                PathBuf::from("/cache/koume_int8_light.onnx")
+            )));
+            assert!(is_cache_recoverable_error(&OronoError::ChecksumMismatch {
+                file: "koume_int8_light.onnx".to_string(),
+                expected: "a".to_string(),
+                actual: "b".to_string(),
+            }));
+            assert!(is_cache_recoverable_error(&OronoError::ModelFormat {
+                file: "koume_int8_light.onnx".to_string(),
+                reason: "file is empty".to_string(),
+            }));
+        }
+
+        #[test]
+        fn io_errors_never_trigger_download_fallback() {
+            for kind in [
+                ErrorKind::PermissionDenied,
+                ErrorKind::InvalidInput,
+                ErrorKind::InvalidData,
+                ErrorKind::Other,
+                ErrorKind::NotFound,
+            ] {
+                let err = OronoError::io(
+                    "reading model file",
+                    "/cache/koume_int8_light.onnx",
+                    Error::new(kind, "test io error"),
+                );
+                assert!(
+                    !is_cache_recoverable_error(&err),
+                    "Io({kind:?}) must not be classified as recoverable"
+                );
+            }
+        }
+
+        #[test]
+        fn invalid_vocab_and_other_errors_never_trigger_download_fallback() {
+            let non_recoverable = [
+                OronoError::InvalidVocab("bad entries".to_string()),
+                OronoError::InvalidConfig("bad config".to_string()),
+                OronoError::UnsupportedRuntime(RuntimeKind::Ort),
+                OronoError::BackendInit("init failed".to_string()),
+                OronoError::Inference("inference failed".to_string()),
+                OronoError::UnexpectedOutputShape {
+                    expected: "1x2".to_string(),
+                    actual: "1x3".to_string(),
+                },
+                OronoError::InputTooLarge {
+                    width: 10,
+                    height: 10,
+                    max_side: 5,
+                    max_pixels: 25,
+                },
+                OronoError::BudgetExceeded("over budget".to_string()),
+                OronoError::Download("download failed".to_string()),
+            ];
+            for err in &non_recoverable {
+                assert!(
+                    !is_cache_recoverable_error(err),
+                    "{err:?} must not be classified as recoverable"
+                );
+            }
+        }
+
+        #[test]
+        fn non_recoverable_error_skips_downloader_and_preserves_error() {
+            let mut download_called = false;
+            let err = load_with_cache_fallback(
+                Path::new("/cache"),
+                |_| {
+                    Err::<u8, _>(OronoError::io(
+                        "reading model file",
+                        "/cache/koume_int8_light.onnx",
+                        Error::new(ErrorKind::PermissionDenied, "denied"),
+                    ))
+                },
+                |_| {
+                    download_called = true;
+                    Ok(())
+                },
+            )
+            .expect_err("non-recoverable error must be returned");
+            assert!(!download_called, "downloader must not be called");
+            assert!(
+                matches!(
+                    err,
+                    OronoError::Io {
+                        operation: "reading model file",
+                        ref path,
+                        ..
+                    } if path == Path::new("/cache/koume_int8_light.onnx")
+                ),
+                "original Io error must be preserved, got {err:?}"
+            );
+        }
+
+        #[test]
+        fn invalid_vocab_skips_downloader_and_preserves_error() {
+            let mut download_called = false;
+            let err = load_with_cache_fallback(
+                Path::new("/cache"),
+                |_| Err::<u8, _>(OronoError::InvalidVocab("bad entries".to_string())),
+                |_| {
+                    download_called = true;
+                    Ok(())
+                },
+            )
+            .expect_err("InvalidVocab must be returned");
+            assert!(!download_called, "downloader must not be called");
+            assert!(matches!(err, OronoError::InvalidVocab(ref msg) if msg == "bad entries"));
+        }
+
+        #[test]
+        fn recoverable_error_downloads_then_reloads() {
+            let mut attempts = 0;
+            let mut download_calls = 0;
+            let loaded = load_with_cache_fallback(
+                Path::new("/cache"),
+                |dir| {
+                    assert_eq!(dir, Path::new("/cache"));
+                    attempts += 1;
+                    if attempts == 1 {
+                        Err(OronoError::MissingModelFile(PathBuf::from(
+                            "/cache/koume_int8_light.onnx",
+                        )))
+                    } else {
+                        Ok("loaded")
+                    }
+                },
+                |dir| {
+                    assert_eq!(dir, Path::new("/cache"));
+                    download_calls += 1;
+                    Ok(())
+                },
+            )
+            .expect("recoverable error must fall back and reload");
+            assert_eq!(loaded, "loaded");
+            assert_eq!(attempts, 2);
+            assert_eq!(download_calls, 1);
+        }
+
+        #[test]
+        fn success_fast_path_does_not_download_or_reload() {
+            let mut attempts = 0;
+            let mut download_called = false;
+            let loaded = load_with_cache_fallback(
+                Path::new("/cache"),
+                |_| {
+                    attempts += 1;
+                    Ok("cached")
+                },
+                |_| {
+                    download_called = true;
+                    Ok(())
+                },
+            )
+            .expect("cache hit must succeed");
+            assert_eq!(loaded, "cached");
+            assert_eq!(attempts, 1);
+            assert!(!download_called);
+        }
+
+        #[test]
+        fn from_pretrained_returns_original_io_error_without_downloading() {
+            let dir = std::env::temp_dir().join(format!(
+                "orono_tiny_pbi94_io_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(dir.join("koume_int8_light.onnx")).unwrap();
+            let err = OronoOcr::from_pretrained(Some(dir.clone()), OronoConfig::default())
+                .expect_err("directory in place of model file must fail");
+            assert!(
+                matches!(
+                    err,
+                    OronoError::Io {
+                        operation: "reading model file",
+                        ref source,
+                        ..
+                    } if source.kind() == ErrorKind::InvalidInput
+                ),
+                "expected original Io(InvalidInput), got {err:?}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     fn shared_test_vocab() -> Vocab {
