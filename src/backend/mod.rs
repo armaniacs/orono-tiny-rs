@@ -260,6 +260,15 @@ pub(crate) trait InferenceBackend: Send + Sync {
         x: &[f32],
     ) -> Result<(usize, Vec<f32>), OronoError>;
 
+    /// Whether independent pages may be processed concurrently on this backend.
+    ///
+    /// Defaults to `true`. Backends that serialize inference internally (for
+    /// example `SerializedBackend`) override this to `false` so page workers do
+    /// not queue behind the shared lock.
+    fn supports_parallel_pages(&self) -> bool {
+        true
+    }
+
     /// Maximum number of independent recognizer batches this backend can run
     /// concurrently. Backends that do not provide safe concurrent inference
     /// retain the serial default.
@@ -388,6 +397,10 @@ impl InferenceBackend for SerializedBackend {
         self.lock().run_recognizer(orientation, batch, frames, x)
     }
 
+    fn supports_parallel_pages(&self) -> bool {
+        false
+    }
+
     fn recognizer_parallelism(&self) -> usize {
         self.lock().recognizer_parallelism()
     }
@@ -490,6 +503,38 @@ mod tests {
             err,
             OronoError::Inference(ref m) if m == "detector panicked: mock detector crash"
         ));
+    }
+
+    #[test]
+    fn default_backend_supports_parallel_pages() {
+        assert!(PanickingDetector.supports_parallel_pages());
+    }
+
+    #[cfg(feature = "ort")]
+    struct NoopExclusiveBackend;
+
+    #[cfg(feature = "ort")]
+    impl ExclusiveInferenceBackend for NoopExclusiveBackend {
+        fn run_detector(&mut self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+            Ok(Vec::new())
+        }
+
+        fn run_recognizer(
+            &mut self,
+            _orientation: Orientation,
+            _batch: usize,
+            frames: usize,
+            _x: &[f32],
+        ) -> Result<(usize, Vec<f32>), OronoError> {
+            Ok((frames, Vec::new()))
+        }
+    }
+
+    #[cfg(feature = "ort")]
+    #[test]
+    fn serialized_backend_does_not_support_parallel_pages() {
+        let serialized = SerializedBackend::new(Box::new(NoopExclusiveBackend));
+        assert!(!serialized.supports_parallel_pages());
     }
 
     #[test]
