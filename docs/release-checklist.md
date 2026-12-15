@@ -13,4 +13,13 @@
    cargo doc --no-deps
    ```
 
-5. タグ `vX.Y.Z` を作成し、`github.com/armaniacs/orono-tiny-rs` へ push する。
+5. crates.io へ publish する。事前に `cargo login` または環境変数 `CARGO_REGISTRY_TOKEN` を設定しておく。
+
+   ```sh
+   cargo publish --dry-run
+   cargo publish
+   ```
+
+   publish 後に docs.rs の新バージョンのページが生成されたことを確認する。
+6. タグ `vX.Y.Z` を作成し、`github.com/armaniacs/orono-tiny-rs` へ push する。
+7. GitHub Release をタグ `vX.Y.Z` で作成し、`CHANGELOG.md` の該当バージョンの内容を本文に使う。
