@@ -22,10 +22,10 @@ Scenario: 既定ビルドの挙動は変わらない
 ```
 
 ## 受け入れ基準
-- [ ] `src/backend/ort.rs` の 322 行目の `let mut tract` から不要な `mut` を外す
-- [ ] `cargo check --features ort --tests` で警告が出ない
-- [ ] `ort` の実装と挙動を変えない（テストコードの `mut` のみ）
-- [ ] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る
+- [x] `src/backend/ort.rs` の 322 行目の `let mut tract` から不要な `mut` を外す
+- [x] `cargo check --features ort --tests` で警告が出ない
+- [x] `ort` の実装と挙動を変えない（テストコードの `mut` のみ）
+- [x] `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo check --no-default-features` が通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -66,6 +66,6 @@ grep -n "let mut tract" src/backend/ort.rs
 - ort のテストは `#[ignore]` であり、この PBI ではテストを実行せずコンパイル警告だけを直す。
 
 ## Definition of Done
-- [ ] `cargo check --features ort --tests` が警告なしで通る
-- [ ] 既定ビルドの必須チェックが通る
+- [x] `cargo check --features ort --tests` が警告なしで通る
+- [x] 既定ビルドの必須チェックが通る
 - [ ] CI が通り main にマージされる
