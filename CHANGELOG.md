@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-16
+
+No breaking API changes. Internal refactors and fixes keep public APIs, normal output, error order, and CER unchanged; page RGB conversion is shared between detection and recognition and tract plan prebuilding is limited to remaining cache capacity.
+
 ### Changed
 
 - **ページ画像の RGB 変換を1回に共有**: `OronoOcr::recognize_shared` が検出と認識で別々に `DynamicImage::to_rgb8()` を呼んでいたのを、変換済みの RGB8 ページを内部型 `RgbPage` で共有する形にしました。公開 API・出力・エラー順序は変更していません（PBI-97）。
