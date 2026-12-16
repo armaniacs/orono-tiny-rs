@@ -968,6 +968,87 @@ mod tests {
         }
     }
 
+    /// Backend that always detects no lines.
+    struct BlankDetectorBackend;
+
+    impl InferenceBackend for BlankDetectorBackend {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+            Ok(vec![-5.0; 2 * 1024 * 1024])
+        }
+
+        fn run_recognizer(
+            &self,
+            _orientation: Orientation,
+            _batch: usize,
+            _frames: usize,
+            _x: &[f32],
+        ) -> Result<(usize, Vec<f32>), OronoError> {
+            Err(OronoError::Inference("unused".to_string()))
+        }
+    }
+
+    /// Backend that always detects one horizontal line.
+    struct FixedLineBackend;
+
+    impl InferenceBackend for FixedLineBackend {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+            const SIZE: usize = 1024;
+            let mut logits = vec![-5.0f32; 2 * SIZE * SIZE];
+            for y in 600..=620 {
+                for x in 300..=700 {
+                    logits[y * SIZE + x] = 5.0;
+                    logits[SIZE * SIZE + y * SIZE + x] = 5.0;
+                }
+            }
+            Ok(logits)
+        }
+
+        fn run_recognizer(
+            &self,
+            _orientation: Orientation,
+            _batch: usize,
+            _frames: usize,
+            _x: &[f32],
+        ) -> Result<(usize, Vec<f32>), OronoError> {
+            Err(OronoError::Inference("unused".to_string()))
+        }
+    }
+
+    #[test]
+    fn recognize_shared_preserves_empty_and_vocabulary_error_ordering() {
+        let blank_engine =
+            OronoOcr::from_backend(Box::new(BlankDetectorBackend), OronoConfig::default())
+                .expect("valid config must construct");
+        assert!(blank_engine
+            .recognize_shared(&DynamicImage::new_rgb8(0, 0))
+            .expect("zero-sized image must succeed")
+            .is_empty());
+        assert!(blank_engine
+            .recognize_shared(&DynamicImage::new_rgb8(64, 64))
+            .expect("blank page must succeed")
+            .is_empty());
+
+        let line_engine =
+            OronoOcr::from_backend(Box::new(FixedLineBackend), OronoConfig::default())
+                .expect("valid config must construct");
+        let err = line_engine
+            .recognize_shared(&DynamicImage::new_rgb8(1024, 1024))
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                OronoError::Inference(ref message)
+                    if message == "recognition vocabulary is not loaded"
+            ),
+            "{err:?}"
+        );
+
+        let tall =
+            DynamicImage::ImageLuma8(image::GrayImage::new(1, crate::detect::MAX_INPUT_SIDE + 1));
+        let err = line_engine.recognize_shared(&tall).unwrap_err();
+        assert!(matches!(err, OronoError::InputTooLarge { .. }), "{err:?}");
+    }
+
     #[test]
     fn shared_engine_survives_a_panicking_worker() {
         let engine = Arc::new(

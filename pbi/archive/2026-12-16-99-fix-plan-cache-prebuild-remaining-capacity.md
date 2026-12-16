@@ -20,7 +20,7 @@ Scenario: キャッシュが一部埋まっていても事前構築は残り容�
   Given plan cache の容量が 2 で、既存 plan が 1 つ入っている
   And 未キャッシュの shape が 2 つある
   When run_recognizer_batches が事前構築を試みる
-  Then 残り容量は 1 なので事前構築は行われず、既存 plan は追い出されない
+  Then 残り容量は 1 なので事前構築フェーズでは計画を構築せず、事前構築による既存 plan の追い出しも起きない（直列経路での挿入は従来どおり LRU 追い出しを行う）
 
 Scenario: 空のキャッシュでは従来どおり容量まで事前構築される
   Given plan cache の容量が 2 で、キャッシュが空である
@@ -75,7 +75,7 @@ grep -n "missing.truncate\|prebuild_missing_plans" -A25 src/backend/tract.rs
 3. 境界表テストを追加し、既存の plan cache / 事前構築テストと合わせて実行する。
 
 ### 落とし穴
-- `plan_cache_capacity` は `Some(0)` ではキャッシュ自体が作られない経路と、`plan_cache_for` が `capacity.max(1)` で作る経路がある。`prebuild_slots` はどちらでも 0 以下にならないよう `saturating_sub` を使う。
+- `plan_cache_capacity == 0` のとき `plan_cache_for` は `None` を返してキャッシュを作らず、非 0 のときは `BoundedCache::new` が `capacity.max(1)` で下限を取る。`prebuild_slots` はどちらでも 0 以下にならないよう `saturating_sub` を使う。
 - 未構築キーの重複除外と、失敗時の直列経路フォールバックは変えない。
 
 ## Definition of Done
