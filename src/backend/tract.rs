@@ -106,10 +106,14 @@ impl<K: Eq + Hash + Copy, V> BoundedCache<K, V> {
         self.map.insert(key, value);
     }
 
-    #[cfg(test)]
     fn len(&self) -> usize {
         self.map.len()
     }
+}
+
+/// Number of new plans that can be inserted without evicting cached entries.
+fn prebuild_slots(cached: usize, capacity: usize) -> usize {
+    capacity.saturating_sub(cached)
 }
 
 /// Shared-ownership runnable plan (`into_runnable` returns `Arc`-wrapped plans).
@@ -371,7 +375,8 @@ impl TractBackend {
                 missing.push(key);
             }
         }
-        missing.truncate(self.plan_cache_capacity);
+        let available_slots = prebuild_slots(cache.len(), self.plan_cache_capacity);
+        missing.truncate(available_slots);
         if missing.len() < 2 {
             return Vec::new();
         }
@@ -1077,6 +1082,25 @@ mod tests {
         assert!(cache.get(&2).is_none());
         assert_eq!(cache.get(&1), Some(&10));
         assert_eq!(cache.get(&3), Some(&30));
+    }
+
+    #[test]
+    fn prebuild_slots_use_only_remaining_cache_capacity() {
+        for (cached, capacity, expected) in [
+            (0, 0, 0),
+            (0, 1, 1),
+            (0, 2, 2),
+            (1, 2, 1),
+            (2, 2, 0),
+            (3, 2, 0),
+            (3, 4, 1),
+        ] {
+            assert_eq!(
+                prebuild_slots(cached, capacity),
+                expected,
+                "cached={cached} capacity={capacity}"
+            );
+        }
     }
 
     #[test]
