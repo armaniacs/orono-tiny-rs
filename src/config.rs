@@ -261,13 +261,14 @@ impl OronoConfig {
                 "intra_threads must be at least 1 when specified".to_string(),
             ));
         }
-        if self.intra_threads.is_some() && self.runtime == RuntimeKind::Tract {
+        let capabilities = self.runtime.capabilities();
+        if self.intra_threads.is_some() && !capabilities.intra_threads {
             return Err(OronoError::InvalidConfig(
                 "intra_threads is only supported by the ort runtime; the tract runtime ignores it"
                     .to_string(),
             ));
         }
-        if self.plan_cache_capacity.is_some() && self.runtime == RuntimeKind::Ort {
+        if self.plan_cache_capacity.is_some() && !capabilities.plan_cache_capacity {
             return Err(OronoError::InvalidConfig(
                 "plan_cache_capacity is only supported by the tract runtime; the ort runtime ignores it"
                     .to_string(),
@@ -278,7 +279,7 @@ impl OronoConfig {
                 "detector_threads must be at least 1 when specified".to_string(),
             ));
         }
-        if self.detector_threads.is_some() && self.runtime == RuntimeKind::Ort {
+        if self.detector_threads.is_some() && !capabilities.detector_threads {
             return Err(OronoError::InvalidConfig(
                 "detector_threads is only supported by the tract runtime; the ort runtime uses intra_threads"
                     .to_string(),

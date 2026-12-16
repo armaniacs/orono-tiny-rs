@@ -283,6 +283,9 @@ pub(crate) fn create_backend(
     plan_cache_capacity: Option<usize>,
     detector_threads: Option<usize>,
 ) -> Result<Box<dyn InferenceBackend>, OronoError> {
+    if !runtime.capabilities().compiled {
+        return Err(OronoError::UnsupportedRuntime(runtime));
+    }
     match runtime {
         RuntimeKind::Tract => {
             #[cfg(feature = "tract")]
