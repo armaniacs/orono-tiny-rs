@@ -14,6 +14,16 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+## ビルド生成物の削除
+
+コンパイルで生成した Cargo の成果物（共有 target ディレクトリ内の `orono-tiny` 分を含む）と、
+`eval-local/` 配下のコンパイル済み評価バイナリをまとめて削除する場合は次を実行します。
+モデル、評価データセット、比較結果の JSON / Markdown は残ります。
+
+```sh
+make clean
+```
+
 ## リポジトリに含めてはいけないもの
 
 - モデル重みバイナリ（`.onnx`、`.safetensors` 等）
