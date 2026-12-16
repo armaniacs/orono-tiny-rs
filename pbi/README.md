@@ -4,7 +4,7 @@
 
 ## アクティブバックログ
 
-完了済みの PBI は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。2026-12-15 のチューニングラウンド（公開 API と純 Rust を維持したまま速度・メモリ・ロード時間・精度を改善）は PBI-63〜68 で（PBI-69 はその調査から生まれた後続バックログ）、計測記録は [docs/eval/2026-12-15-tuning-round.md](../docs/eval/2026-12-15-tuning-round.md) にあります。同日の第 2 チューニングラウンド（0.2.1 からさらに高速化する仮説の検証）から生まれた PBI は PBI-71〜80 で、仮説検証の記録は [docs/eval/2026-12-15-perf-round2-spike.md](../docs/eval/2026-12-15-perf-round2-spike.md) にあります。その実装（PBI-75 / 76 / 80 / 77）のコードレビュー指摘は PBI-81〜89 として追加しています。PBI-69・71〜86・88〜90 は実装済みのためアーカイブ済みです。2026-12-15 の大局的コードレビュー（`holistic-code-review`）の指摘は PBI-91〜96 として追加しています（PBI-95 は公開エラー型の判断待ちの backlog）。PBI-92・93・94・96 は実装・マージ済み、PBI-91 も実装済みのためアーカイブ済みです。表の順序は推奨する着手順です。
+完了済みの PBI は `pbi/archive/` にあります。v0.1.2 時点の全体コードレビュー指摘は以下の PBI にまとめています。2026-12-13 の v0.1.2→HEAD 差分レビュー指摘は PBI-45〜54、2026-12-14 のその配信分レビュー指摘は PBI-55〜59 として追加しています。2026-12-15 のチューニングラウンド（公開 API と純 Rust を維持したまま速度・メモリ・ロード時間・精度を改善）は PBI-63〜68 で（PBI-69 はその調査から生まれた後続バックログ）、計測記録は [docs/eval/2026-12-15-tuning-round.md](../docs/eval/2026-12-15-tuning-round.md) にあります。同日の第 2 チューニングラウンド（0.2.1 からさらに高速化する仮説の検証）から生まれた PBI は PBI-71〜80 で、仮説検証の記録は [docs/eval/2026-12-15-perf-round2-spike.md](../docs/eval/2026-12-15-perf-round2-spike.md) にあります。その実装（PBI-75 / 76 / 80 / 77）のコードレビュー指摘は PBI-81〜89 として追加しています。PBI-69・71〜86・88〜90 は実装済みのためアーカイブ済みです。2026-12-15 の大局的コードレビュー（`holistic-code-review`）の指摘は PBI-91〜96 として追加しています（PBI-95 は公開エラー型の判断待ちの backlog）。PBI-92・93・94・96 は実装・マージ済み、PBI-91 も実装済みのためアーカイブ済みです。2026-12-16 の大局的コード改善ラウンド（台帳: [2026-12-16-00-backlog-holistic-improvement.md](2026-12-16-00-backlog-holistic-improvement.md)）の PBI-97〜99 も実装・アーカイブ済みです。表の順序は推奨する着手順です。
 
 | 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
 |---|---|---|---|---|---|---|---|
@@ -141,6 +141,9 @@ Reach は 1〜5 の相対指標、Impact は 3 / 2 / 1 / 0.5 / 0.25、Confidence
 | 94 | [2026-12-15-94-fix-from-pretrained-error-classification.md](archive/2026-12-15-94-fix-from-pretrained-error-classification.md) | `from_pretrained` のフォールバックを再取得で直る失敗だけに限定し、元のエラーを保持する | fix | なし | Medium | 2 | #99 | ARCHIVED |
 | 91 | [2026-12-15-91-fix-backend-contract-single-source.md](archive/2026-12-15-91-fix-backend-contract-single-source.md) | tract/ort 間で重複するモデル入出力契約を 1 箇所に集約する | fix | なし | Medium | 3 | #104 | ARCHIVED |
 | 96 | [2026-12-15-96-fix-worker-panic-conversion-consolidation.md](archive/2026-12-15-96-fix-worker-panic-conversion-consolidation.md) | 並列 worker の panic→エラー変換を共通ヘルパへ集約する | fix | なし | High | 1 | #103 | ARCHIVED |
+| 97 | [2026-12-16-97-fix-page-image-conversion-single-pass.md](archive/2026-12-16-97-fix-page-image-conversion-single-pass.md) | ページ画像の RGB 変換を検出・認識で共有し、1 回の変換で通す | fix | なし | Medium | 3 | #110 | ARCHIVED |
+| 98 | [2026-12-16-98-fix-runtime-capability-single-source.md](archive/2026-12-16-98-fix-runtime-capability-single-source.md) | ランタイムのコンパイル可否とオプション対応を `RuntimeKind::capabilities()` に集約する | fix | 97 | Medium | 2 | #110 | ARCHIVED |
+| 99 | [2026-12-16-99-fix-plan-cache-prebuild-remaining-capacity.md](archive/2026-12-16-99-fix-plan-cache-prebuild-remaining-capacity.md) | tract の plan 事前構築をキャッシュの残り容量の範囲に収める | fix | なし | High | 1 | #110 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 

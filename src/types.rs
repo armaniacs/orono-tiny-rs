@@ -69,6 +69,39 @@ impl std::fmt::Debug for ModelBytes<'_> {
     }
 }
 
+/// Internal capability flags derived from a [`RuntimeKind`] and compiled features.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RuntimeCapabilities {
+    /// Whether the runtime's Cargo feature is compiled into this build.
+    pub(crate) compiled: bool,
+    /// Whether `OronoConfig::intra_threads` applies to the runtime.
+    pub(crate) intra_threads: bool,
+    /// Whether `OronoConfig::plan_cache_capacity` applies to the runtime.
+    pub(crate) plan_cache_capacity: bool,
+    /// Whether `OronoConfig::detector_threads` applies to the runtime.
+    pub(crate) detector_threads: bool,
+}
+
+impl RuntimeKind {
+    /// Single source of truth for runtime feature support and option applicability.
+    pub(crate) const fn capabilities(self) -> RuntimeCapabilities {
+        match self {
+            Self::Tract => RuntimeCapabilities {
+                compiled: cfg!(feature = "tract"),
+                intra_threads: false,
+                plan_cache_capacity: true,
+                detector_threads: true,
+            },
+            Self::Ort => RuntimeCapabilities {
+                compiled: cfg!(feature = "ort"),
+                intra_threads: true,
+                plan_cache_capacity: false,
+                detector_threads: false,
+            },
+        }
+    }
+}
+
 /// Inference runtime backend selection.
 ///
 /// New variants may be added in minor releases; match with a wildcard arm.
@@ -92,5 +125,25 @@ impl Default for RuntimeKind {
         {
             Self::Tract
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_capabilities_match_compiled_features_and_option_support() {
+        let tract = RuntimeKind::Tract.capabilities();
+        assert_eq!(tract.compiled, cfg!(feature = "tract"));
+        assert!(!tract.intra_threads);
+        assert!(tract.plan_cache_capacity);
+        assert!(tract.detector_threads);
+
+        let ort = RuntimeKind::Ort.capabilities();
+        assert_eq!(ort.compiled, cfg!(feature = "ort"));
+        assert!(ort.intra_threads);
+        assert!(!ort.plan_cache_capacity);
+        assert!(!ort.detector_threads);
     }
 }

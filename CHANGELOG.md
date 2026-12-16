@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **ページ画像の RGB 変換を1回に共有**: `OronoOcr::recognize_shared` が検出と認識で別々に `DynamicImage::to_rgb8()` を呼んでいたのを、変換済みの RGB8 ページを内部型 `RgbPage` で共有する形にしました。公開 API・出力・エラー順序は変更していません（PBI-97）。
+- **ランタイム能力を `RuntimeKind::capabilities()` に集約**: ランタイムのコンパイル可否と `intra_threads` / `plan_cache_capacity` / `detector_threads` の対応可否を1つの能力定義にまとめ、設定検証・ランタイム初期化・バックエンド生成が同じ情報源を参照するようにしました。挙動・エラー文言・公開 API は変更していません（PBI-98）。
+
+### Fixed
+
+- **tract の plan 事前構築をキャッシュの残り容量の範囲に限定**: `plan_cache_capacity` が設定され、キャッシュが一部埋まっている場合に、事前構築が残り容量を超えて既存 plan を LRU で追い出す可能性を修正しました（PBI-99）。
+
 ## [0.2.4] - 2026-12-16
 
 No breaking API changes. Internal refactors keep public APIs, normal output, and CER unchanged; the `recognize_pages` concurrency fix applies to builds with both `tract` and `ort` features enabled, and `from_pretrained` now returns non-recoverable local errors unchanged.
