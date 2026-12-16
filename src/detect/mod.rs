@@ -61,6 +61,26 @@ impl<'a> RgbPage<'a> {
             height,
         }
     }
+
+    /// Verifies the input size limits and the tightly packed RGB8 length invariant.
+    pub(crate) fn validate(&self) -> Result<(), OronoError> {
+        let width = u32::try_from(self.width).unwrap_or(u32::MAX);
+        let height = u32::try_from(self.height).unwrap_or(u32::MAX);
+        check_input_size(width, height)?;
+        let expected = self
+            .width
+            .checked_mul(self.height)
+            .and_then(|pixels| pixels.checked_mul(3));
+        if expected != Some(self.data.len()) {
+            return Err(OronoError::Inference(format!(
+                "unexpected rgb buffer length: expected {}x{}x3, got {}",
+                self.width,
+                self.height,
+                self.data.len()
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Runs the full detection pipeline for one page image.
@@ -84,6 +104,10 @@ pub(crate) fn detect_lines_on_rgb(
     page: RgbPage<'_>,
     config: &OronoConfig,
 ) -> Result<Vec<DetectedLine>, OronoError> {
+    if page.width == 0 || page.height == 0 {
+        return Ok(Vec::new());
+    }
+    page.validate()?;
     let size = KOUME_INPUT_SIZE;
     let inputs = letterbox::build_detector_inputs(page.data, page.width, page.height, size)?;
 
@@ -215,6 +239,21 @@ mod tests {
         let tall = DynamicImage::ImageLuma8(image::GrayImage::new(1, MAX_INPUT_SIDE + 1));
         assert!(matches!(
             ocr.detect(&tall),
+            Err(OronoError::InputTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn rgb_page_validation_checks_length_and_size_limits() {
+        assert!(RgbPage::new(&[0u8; 12], 2, 2).validate().is_ok());
+        assert!(matches!(
+            RgbPage::new(&[0u8; 11], 2, 2).validate(),
+            Err(OronoError::Inference(_))
+        ));
+        assert!(RgbPage::new(&[], 0, 0).validate().is_ok());
+        let empty: [u8; 0] = [];
+        assert!(matches!(
+            RgbPage::new(&empty, 1, MAX_INPUT_SIDE as usize + 1).validate(),
             Err(OronoError::InputTooLarge { .. })
         ));
     }

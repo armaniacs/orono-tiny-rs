@@ -352,8 +352,9 @@ impl TractBackend {
     ///
     /// Without this, each miss is optimized on the calling thread before any
     /// inference starts, so a page with several new shapes pays for them one
-    /// after another. Keys beyond the cache capacity are left to the serial
-    /// path: building them here would evict plans this same call still needs.
+    /// after another. Keys beyond the remaining cache capacity (capacity minus
+    /// the current cache length) are left to the serial path: building them
+    /// here would evict plans this same call still needs.
     fn prebuild_missing_plans(
         &self,
         cache: &mut BoundedCache<PlanKey, SharedPlan>,
@@ -2176,6 +2177,27 @@ mod tests {
         ];
         assert_eq!(backend.prebuild_missing_plans_for_test(&batches).len(), 2);
         assert_eq!(backend.plan_cache_len(), 2);
+    }
+
+    /// With one slot already used, only one slot remains, which is below the
+    /// prebuild threshold: nothing is built and the cached plan stays put.
+    #[test]
+    #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+    fn prebuild_uses_only_remaining_capacity_when_cache_is_partial() {
+        let bundle = ModelBundle::from_dir(&models_dir(), true).expect("set ORONO_MODELS_DIR");
+        let backend = TractBackend::from_bundle(&bundle, 2).unwrap();
+        let first = zero_batch(Orientation::Vertical, 1, 8);
+        assert!(backend
+            .run_recognizer_batches(vec![first])
+            .into_iter()
+            .all(|result| result.is_ok()));
+        assert_eq!(backend.plan_cache_len(), 1);
+        let batches = vec![
+            zero_batch(Orientation::Vertical, 2, 8),
+            zero_batch(Orientation::Vertical, 3, 8),
+        ];
+        assert!(backend.prebuild_missing_plans_for_test(&batches).is_empty());
+        assert_eq!(backend.plan_cache_len(), 1);
     }
 
     /// `plan_cache_capacity = 0` must never concretize: a whole mixed page runs

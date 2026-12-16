@@ -10,11 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **ページ画像の RGB 変換を1回に共有**: `OronoOcr::recognize_shared` が検出と認識で別々に `DynamicImage::to_rgb8()` を呼んでいたのを、変換済みの RGB8 ページを内部型 `RgbPage` で共有する形にしました。公開 API・出力・エラー順序は変更していません（PBI-97）。
-- **ランタイム能力を `RuntimeKind::capabilities()` に集約**: ランタイムのコンパイル可否と `intra_threads` / `plan_cache_capacity` / `detector_threads` の対応可否を1つの能力定義にまとめ、設定検証・ランタイム初期化・バックエンド生成が同じ情報源を参照するようにしました。挙動・エラー文言・公開 API は変更していません（PBI-98）。
+- **ランタイム能力の定義を内部で集約**: ランタイムのコンパイル可否と `intra_threads` / `plan_cache_capacity` / `detector_threads` の対応可否を1つのクレート内部の能力定義にまとめ、設定検証・ランタイム初期化・バックエンド生成が同じ情報源を参照するようにしました。挙動・エラー文言・公開 API は変更していません（PBI-98）。
 
 ### Fixed
 
 - **tract の plan 事前構築をキャッシュの残り容量の範囲に限定**: `plan_cache_capacity` が設定され、キャッシュが一部埋まっている場合に、事前構築が残り容量を超えて既存 plan を LRU で追い出す可能性を修正しました（PBI-99）。
+- **Checking Team レビュー指摘の修正（PBI-97〜99 の内部検証とテスト補強）**: 行検証・ルビ除外をフルページ RGB 変換より前に行う順序へ戻し、`RgbPage` のバッファ長・入力上限検証を検出・認識の入口に追加しました。公開 API・出力・エラー順序は変更していません。あわせてエラー順序・`RgbPage` 検証の回帰テストと部分充填キャッシュのテストを追加し、PBI 文書とコメントの記述を実装に合わせて修正しました。
 
 ## [0.2.4] - 2026-12-16
 

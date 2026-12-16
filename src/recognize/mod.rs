@@ -534,10 +534,23 @@ fn recognize_lines_with_budget(
     if lines.is_empty() {
         return Ok(Vec::new());
     }
-    // Before any RGB/gray conversion: the image is as untrusted as the line list.
-    // This also precedes the line/crop budget, so InputTooLarge wins over BudgetExceeded.
+    // Before any RGB/gray conversion: both the image and the line list are
+    // untrusted. The size check precedes the line/crop budget, so InputTooLarge
+    // wins over BudgetExceeded, and invalid lines/all-ruby pages avoid allocating
+    // the full-page RGB8 buffer.
     crate::detect::check_input_size(image.width(), image.height())?;
     let (width, height) = (image.width() as usize, image.height() as usize);
+    validate_lines(width, height, lines, options.budget.retained)?;
+    let filtered_lines;
+    let lines = if config.exclude_ruby_lines {
+        filtered_lines = crate::ruby::retain_non_ruby(lines);
+        &filtered_lines[..]
+    } else {
+        lines
+    };
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
     let rgb = image.to_rgb8();
     recognize_lines_on_rgb_with_options(
         backend,
@@ -560,6 +573,7 @@ fn recognize_lines_on_rgb_with_options(
     if lines.is_empty() {
         return Ok(Vec::new());
     }
+    page.validate()?;
     let (width, height) = (page.width, page.height);
     validate_lines(width, height, lines, options.budget.retained)?;
 
@@ -848,6 +862,24 @@ mod tests {
 
     fn page() -> DynamicImage {
         DynamicImage::new_rgb8(300, 300)
+    }
+
+    #[test]
+    fn recognize_lines_on_rgb_rejects_mismatched_buffer_length() {
+        let backend = RecordingBackend {
+            fail: true,
+            ..RecordingBackend::default()
+        };
+        let page = crate::detect::RgbPage::new(&[0u8; 10], 4, 4);
+        let err = recognize_lines_on_rgb(
+            &backend,
+            &test_vocab(),
+            page,
+            &[horizontal(150.0)],
+            &OronoConfig::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, OronoError::Inference(_)), "{err:?}");
     }
 
     #[test]

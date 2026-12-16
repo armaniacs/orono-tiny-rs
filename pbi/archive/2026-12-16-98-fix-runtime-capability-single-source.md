@@ -18,7 +18,7 @@
 ```gherkin
 Scenario: ビルドに含まれないランタイムは従来どおり UnsupportedRuntime になる
   Given tract feature を無効にしたビルドで RuntimeKind::Tract を選ぶ
-  When OronoOcr を構築する、または設定検証を行う
+  When OronoOcr を構築する
   Then UnsupportedRuntime(Tract) が返る
 
 Scenario: ランタイムに合わないオプションは従来どおり InvalidConfig になる
@@ -77,6 +77,7 @@ grep -n "RuntimeKind::Tract\|RuntimeKind::Ort\|ensure_runtime_compiled" src/conf
 ### 落とし穴
 - 既存のエラー文言（`intra_threads is only supported by the ort runtime...` 等）や `UnsupportedRuntime(runtime)` の値を変えない。
 - `RuntimeKind` の public な `#[non_exhaustive]` と `Default` 実装の挙動（`tract` 既定）を維持する。
+- `OronoConfig::validate` はオプション対応可否のみを検査し、ランタイムのコンパイル可否は検査しない（`UnsupportedRuntime` は `OronoOcr` 構築時の `ensure_runtime_compiled` と `create_backend` で返る）。
 
 ## Definition of Done
 - [x] 全 BDD シナリオが自動テストまたは feature 検証で固定されパスする
