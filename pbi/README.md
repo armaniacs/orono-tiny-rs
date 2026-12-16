@@ -141,9 +141,9 @@ Reach は 1〜5 の相対指標、Impact は 3 / 2 / 1 / 0.5 / 0.25、Confidence
 | 94 | [2026-12-15-94-fix-from-pretrained-error-classification.md](archive/2026-12-15-94-fix-from-pretrained-error-classification.md) | `from_pretrained` のフォールバックを再取得で直る失敗だけに限定し、元のエラーを保持する | fix | なし | Medium | 2 | #99 | ARCHIVED |
 | 91 | [2026-12-15-91-fix-backend-contract-single-source.md](archive/2026-12-15-91-fix-backend-contract-single-source.md) | tract/ort 間で重複するモデル入出力契約を 1 箇所に集約する | fix | なし | Medium | 3 | #104 | ARCHIVED |
 | 96 | [2026-12-15-96-fix-worker-panic-conversion-consolidation.md](archive/2026-12-15-96-fix-worker-panic-conversion-consolidation.md) | 並列 worker の panic→エラー変換を共通ヘルパへ集約する | fix | なし | High | 1 | #103 | ARCHIVED |
-| 97 | [2026-12-16-97-fix-page-image-conversion-single-pass.md](archive/2026-12-16-97-fix-page-image-conversion-single-pass.md) | ページ画像の RGB 変換を検出・認識で共有し、1 回の変換で通す | fix | なし | Medium | 3 | TBD | ARCHIVED |
-| 98 | [2026-12-16-98-fix-runtime-capability-single-source.md](archive/2026-12-16-98-fix-runtime-capability-single-source.md) | ランタイムのコンパイル可否とオプション対応を `RuntimeKind::capabilities()` に集約する | fix | 97 | Medium | 2 | TBD | ARCHIVED |
-| 99 | [2026-12-16-99-fix-plan-cache-prebuild-remaining-capacity.md](archive/2026-12-16-99-fix-plan-cache-prebuild-remaining-capacity.md) | tract の plan 事前構築をキャッシュの残り容量の範囲に収める | fix | なし | High | 1 | TBD | ARCHIVED |
+| 97 | [2026-12-16-97-fix-page-image-conversion-single-pass.md](archive/2026-12-16-97-fix-page-image-conversion-single-pass.md) | ページ画像の RGB 変換を検出・認識で共有し、1 回の変換で通す | fix | なし | Medium | 3 | #110 | ARCHIVED |
+| 98 | [2026-12-16-98-fix-runtime-capability-single-source.md](archive/2026-12-16-98-fix-runtime-capability-single-source.md) | ランタイムのコンパイル可否とオプション対応を `RuntimeKind::capabilities()` に集約する | fix | 97 | Medium | 2 | #110 | ARCHIVED |
+| 99 | [2026-12-16-99-fix-plan-cache-prebuild-remaining-capacity.md](archive/2026-12-16-99-fix-plan-cache-prebuild-remaining-capacity.md) | tract の plan 事前構築をキャッシュの残り容量の範囲に収める | fix | なし | High | 1 | #110 | ARCHIVED |
 
 ## 完了時のアーカイブ運用
 
