@@ -493,6 +493,32 @@ fn decode_batch_output(
     Ok(())
 }
 
+/// Recognizes lines from a page already converted to RGB8.
+pub(crate) fn recognize_lines_on_rgb(
+    backend: &dyn InferenceBackend,
+    vocab: &Vocab,
+    page: crate::detect::RgbPage<'_>,
+    lines: &[DetectedLine],
+    config: &OronoConfig,
+) -> Result<Vec<TextLine>, OronoError> {
+    let grouping = if config.exact_frame_width {
+        Grouping::Exact
+    } else {
+        Grouping::Bucket
+    };
+    recognize_lines_on_rgb_with_options(
+        backend,
+        vocab,
+        page,
+        lines,
+        config,
+        RecognizeOptions {
+            grouping,
+            budget: MemoryBudget::PRODUCTION,
+        },
+    )
+}
+
 /// Implementation of [`recognize_lines_with`] with injectable options.
 ///
 /// Tests use a tiny budget to force a serial window and compare outputs with the
@@ -512,6 +538,29 @@ fn recognize_lines_with_budget(
     // This also precedes the line/crop budget, so InputTooLarge wins over BudgetExceeded.
     crate::detect::check_input_size(image.width(), image.height())?;
     let (width, height) = (image.width() as usize, image.height() as usize);
+    let rgb = image.to_rgb8();
+    recognize_lines_on_rgb_with_options(
+        backend,
+        vocab,
+        crate::detect::RgbPage::new(rgb.as_raw(), width, height),
+        lines,
+        config,
+        options,
+    )
+}
+
+fn recognize_lines_on_rgb_with_options(
+    backend: &dyn InferenceBackend,
+    vocab: &Vocab,
+    page: crate::detect::RgbPage<'_>,
+    lines: &[DetectedLine],
+    config: &OronoConfig,
+    options: RecognizeOptions,
+) -> Result<Vec<TextLine>, OronoError> {
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (width, height) = (page.width, page.height);
     validate_lines(width, height, lines, options.budget.retained)?;
 
     let filtered_lines;
@@ -524,7 +573,7 @@ fn recognize_lines_with_budget(
     if lines.is_empty() {
         return Ok(Vec::new());
     }
-    let gray = rectify::to_gray(image.to_rgb8().as_raw());
+    let gray = rectify::to_gray(page.data);
     let parallelism = backend.recognizer_parallelism().max(1);
 
     let mut results: Vec<(String, f32)> = vec![(String::new(), 0.0); lines.len()];

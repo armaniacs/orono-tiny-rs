@@ -372,8 +372,28 @@ impl OronoOcr {
     /// [`OronoConfig::plan_cache_capacity`] set to `Some(n)` with `n > 0`, the
     /// recognizer calls are serialized internally by a mutex.
     pub fn recognize_shared(&self, image: &DynamicImage) -> Result<Vec<TextLine>, OronoError> {
-        let detected = self.detect_shared(image)?;
-        self.recognize_detected_shared(image, &detected)
+        let (width, height) = (image.width(), image.height());
+        if width == 0 || height == 0 {
+            return Ok(Vec::new());
+        }
+        crate::detect::check_input_size(width, height)?;
+        let rgb = image.to_rgb8();
+        let page = crate::detect::RgbPage::new(rgb.as_raw(), width as usize, height as usize);
+        let detected =
+            crate::detect::detect_lines_on_rgb(self.backend.as_ref(), page, &self.config)?;
+        if detected.is_empty() {
+            return Ok(Vec::new());
+        }
+        let vocab = self.vocab.as_ref().ok_or_else(|| {
+            OronoError::Inference("recognition vocabulary is not loaded".to_string())
+        })?;
+        crate::recognize::recognize_lines_on_rgb(
+            self.backend.as_ref(),
+            vocab,
+            page,
+            &detected,
+            &self.config,
+        )
     }
 
     /// Runs Koume line detection only, returning raw line geometries and orientations.
@@ -424,27 +444,10 @@ impl OronoOcr {
     }
 
     fn ensure_runtime_compiled(runtime: RuntimeKind) -> Result<(), OronoError> {
-        match runtime {
-            RuntimeKind::Tract => {
-                #[cfg(feature = "tract")]
-                {
-                    Ok(())
-                }
-                #[cfg(not(feature = "tract"))]
-                {
-                    Err(OronoError::UnsupportedRuntime(RuntimeKind::Tract))
-                }
-            }
-            RuntimeKind::Ort => {
-                #[cfg(feature = "ort")]
-                {
-                    Ok(())
-                }
-                #[cfg(not(feature = "ort"))]
-                {
-                    Err(OronoError::UnsupportedRuntime(RuntimeKind::Ort))
-                }
-            }
+        if runtime.capabilities().compiled {
+            Ok(())
+        } else {
+            Err(OronoError::UnsupportedRuntime(runtime))
         }
     }
 }
@@ -603,6 +606,24 @@ mod tests {
             assert!((0.0..=1023.0).contains(&point[0]));
             assert!((0.0..=1023.0).contains(&point[1]));
         }
+
+        let image = DynamicImage::new_rgb8(1024, 1024);
+        let shared = engine
+            .recognize_shared(&image)
+            .expect("shared recognition must succeed");
+        let staged_engine = OronoOcr::from_backend(
+            Box::new(PipelineBackend::with_horizontal_bar()),
+            OronoConfig::default(),
+        )
+        .expect("valid config must construct")
+        .with_vocab(fixture_vocab());
+        let detected = staged_engine
+            .detect_shared(&image)
+            .expect("detection must succeed");
+        let staged = staged_engine
+            .recognize_detected_shared(&image, &detected)
+            .expect("recognition must succeed");
+        assert_eq!(shared, staged);
     }
 
     #[test]

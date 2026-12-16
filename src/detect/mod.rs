@@ -45,6 +45,24 @@ pub(crate) fn check_input_size(width: u32, height: u32) -> Result<(), OronoError
     Ok(())
 }
 
+/// Tightly packed RGB8 page image prepared once for detection and recognition.
+#[derive(Clone, Copy)]
+pub(crate) struct RgbPage<'a> {
+    pub(crate) data: &'a [u8],
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+}
+
+impl<'a> RgbPage<'a> {
+    pub(crate) fn new(data: &'a [u8], width: usize, height: usize) -> Self {
+        Self {
+            data,
+            width,
+            height,
+        }
+    }
+}
+
 /// Runs the full detection pipeline for one page image.
 pub(crate) fn detect_lines(
     backend: &dyn InferenceBackend,
@@ -56,9 +74,18 @@ pub(crate) fn detect_lines(
         return Ok(Vec::new());
     }
     check_input_size(image.width(), image.height())?;
-    let size = KOUME_INPUT_SIZE;
     let rgb = image.to_rgb8();
-    let inputs = letterbox::build_detector_inputs(rgb.as_raw(), width, height, size)?;
+    detect_lines_on_rgb(backend, RgbPage::new(rgb.as_raw(), width, height), config)
+}
+
+/// Runs detection on a page already converted to RGB8.
+pub(crate) fn detect_lines_on_rgb(
+    backend: &dyn InferenceBackend,
+    page: RgbPage<'_>,
+    config: &OronoConfig,
+) -> Result<Vec<DetectedLine>, OronoError> {
+    let size = KOUME_INPUT_SIZE;
+    let inputs = letterbox::build_detector_inputs(page.data, page.width, page.height, size)?;
 
     let logits = run_detector_guarded(backend, &inputs.x, &inputs.valid)?;
 
@@ -71,6 +98,7 @@ pub(crate) fn detect_lines(
         config.det_min_area,
     )?;
     let (scale_x, scale_y) = (inputs.geometry.scale_x, inputs.geometry.scale_y);
+    let (width, height) = (page.width, page.height);
 
     let lines: Vec<DetectedLine> = map_ordered(&regions, default_worker_count(), |region| {
         let polygon: Vec<[f32; 2]> = region
