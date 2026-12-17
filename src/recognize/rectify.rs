@@ -1,9 +1,10 @@
-//! Grayscale conversion and perspective rectification of detected lines for Kibinago.
+//! RGB8 sampling and perspective rectification of detected lines for Kibinago.
 //!
 //! Numeric conventions follow `orono-ocr-web/src/ctc.mjs` (see NOTICE for the upstream and
-//! OpenCV attributions): 15-bit BT.601 grayscale, OpenCV-style `warpPerspective` with
-//! 5-bit bilinear fixed point, white (255) outside the source image, and `1 - pixel / 255`
-//! inversion so that white is `0.0` and black ink is `1.0`.
+//! OpenCV attributions): 15-bit BT.601 grayscale evaluated per sampled neighbor from the
+//! RGB8 page, OpenCV-style `warpPerspective` with 5-bit bilinear fixed point, white (255)
+//! outside the source image, and `1 - pixel / 255` inversion so that white is `0.0` and
+//! black ink is `1.0`.
 
 use crate::backend::{KIBINAGO_FRAME_WIDTH, KIBINAGO_SHORT_SIDE};
 use crate::detect::round_half_even;
@@ -23,18 +24,6 @@ pub(crate) struct RectifiedLine {
     /// `[frames * 16, 64]`, horizontal lines are `[64, frames * 16]`.
     pub data: Vec<f32>,
     pub frames: usize,
-}
-
-/// `cv2.cvtColor(RGB2GRAY)` with 15-bit BT.601 coefficients on a tightly packed RGB8 buffer.
-pub(crate) fn to_gray(rgb: &[u8]) -> Vec<u8> {
-    rgb.as_chunks::<3>()
-        .0
-        .iter()
-        .map(|p| {
-            ((9798 * u32::from(p[0]) + 19235 * u32::from(p[1]) + 3735 * u32::from(p[2]) + 16384)
-                >> 15) as u8
-        })
-        .collect()
 }
 
 fn length(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -157,7 +146,12 @@ pub(crate) fn is_degenerate(quad: &[[f32; 2]; 4], orientation: Orientation) -> b
     }
 }
 
-fn bilinear_fixed(gray: &[u8], width: usize, height: usize, sx: i64, sy: i64) -> u32 {
+/// Samples the tightly packed RGB8 page with 5-bit bilinear weights.
+///
+/// Each in-bounds neighbor is converted to BT.601 gray with the same 15-bit
+/// fixed-point expression as `cv2.cvtColor(RGB2GRAY)` before blending; out-of-bounds
+/// neighbors read as white (255).
+fn bilinear_fixed_rgb(rgb: &[u8], width: usize, height: usize, sx: i64, sy: i64) -> u32 {
     let fx = (sx & 31) as u32;
     let fy = (sy & 31) as u32;
     let x = sx >> 5;
@@ -166,7 +160,14 @@ fn bilinear_fixed(gray: &[u8], width: usize, height: usize, sx: i64, sy: i64) ->
         if xx < 0 || xx >= width as i64 || yy < 0 || yy >= height as i64 {
             255
         } else {
-            u32::from(gray[yy as usize * width + xx as usize])
+            let offset = (yy as usize * width + xx as usize) * 3;
+            u32::from(
+                ((9798 * u32::from(rgb[offset])
+                    + 19235 * u32::from(rgb[offset + 1])
+                    + 3735 * u32::from(rgb[offset + 2])
+                    + 16384)
+                    >> 15) as u8,
+            )
         }
     };
     let dx = 32 - fx;
@@ -215,12 +216,13 @@ pub(crate) fn crop_frames(quad: &[[f32; 2]; 4], orientation: Orientation) -> Opt
     Some(long.div_ceil(KIBINAGO_FRAME_WIDTH))
 }
 
-/// Warps and pads one grayscale crop to the recognizer's directional 16-pixel bucket.
+/// Warps and pads one line crop sampled directly from an RGB8 page to the
+/// recognizer's directional 16-pixel bucket.
 ///
 /// Returns `None` when the quad is degenerate or would require a crop longer than
 /// [`MAX_LONG_SIDE`].
 pub(crate) fn rectify_line(
-    gray: &[u8],
+    rgb: &[u8],
     width: usize,
     height: usize,
     quad: &[[f32; 2]; 4],
@@ -268,8 +270,8 @@ pub(crate) fn rectify_line(
                     xx = ax.mul_add(xf, base_x) * factor;
                     yy = ay.mul_add(xf, base_y) * factor;
                 }
-                let pixel = bilinear_fixed(
-                    gray,
+                let pixel = bilinear_fixed_rgb(
+                    rgb,
                     width,
                     height,
                     round_half_even(xx) as i64,
@@ -283,26 +285,150 @@ pub(crate) fn rectify_line(
     Some(RectifiedLine { data, frames })
 }
 
+/// Frozen reference of the old full-page gray path, compiled only for tests.
+///
+/// `rectify_line` samples RGB permanently and must stay bit-identical to this
+/// path: convert every page pixel to 15-bit BT.601 gray, then bilinearly
+/// interpolate the gray buffer.
+#[cfg(test)]
+pub(crate) mod reference {
+    use super::*;
+
+    pub(crate) fn to_gray(rgb: &[u8]) -> Vec<u8> {
+        rgb.as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| {
+                ((9798 * u32::from(p[0])
+                    + 19235 * u32::from(p[1])
+                    + 3735 * u32::from(p[2])
+                    + 16384)
+                    >> 15) as u8
+            })
+            .collect()
+    }
+
+    pub(crate) fn bilinear_fixed(
+        gray: &[u8],
+        width: usize,
+        height: usize,
+        sx: i64,
+        sy: i64,
+    ) -> u32 {
+        let fx = (sx & 31) as u32;
+        let fy = (sy & 31) as u32;
+        let x = sx >> 5;
+        let y = sy >> 5;
+        let read = |xx: i64, yy: i64| -> u32 {
+            if xx < 0 || xx >= width as i64 || yy < 0 || yy >= height as i64 {
+                255
+            } else {
+                u32::from(gray[yy as usize * width + xx as usize])
+            }
+        };
+        let dx = 32 - fx;
+        let dy = 32 - fy;
+        (read(x, y) * dx * dy
+            + read(x + 1, y) * fx * dy
+            + read(x, y + 1) * dx * fy
+            + read(x + 1, y + 1) * fx * fy
+            + 512)
+            >> 10
+    }
+
+    pub(crate) fn rectify_line(
+        rgb: &[u8],
+        width: usize,
+        height: usize,
+        quad: &[[f32; 2]; 4],
+        orientation: Orientation,
+    ) -> Option<RectifiedLine> {
+        if quad.iter().flatten().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let gray = to_gray(rgb);
+        let (cw, ch) = crop_dims(quad, orientation)?;
+        let vertical = orientation == Orientation::Vertical;
+        let frames = (if vertical { ch } else { cw }).div_ceil(KIBINAGO_FRAME_WIDTH);
+        let (dst_w, dst_h) = if vertical {
+            (KIBINAGO_SHORT_SIDE, frames * KIBINAGO_FRAME_WIDTH)
+        } else {
+            (frames * KIBINAGO_FRAME_WIDTH, KIBINAGO_SHORT_SIDE)
+        };
+        let mut data = vec![0f32; dst_h * dst_w];
+
+        let [ax, bx, cx, ay, by, cy, gx, gy, gz] = projective_map(quad, cw, ch)?;
+        let tile_width = (1024 / ch.min(16)).min(cw);
+        let (x_limit, y_limit) = (cw.min(dst_w), ch.min(dst_h));
+        for y in 0..y_limit {
+            let yf = y as f64;
+            let mut origin = 0;
+            while origin < x_limit {
+                let of = origin as f64;
+                let base_x = ax.mul_add(of, bx * yf) + cx;
+                let base_y = ay.mul_add(of, by * yf) + cy;
+                let base_w = gx.mul_add(of, gy * yf) + gz;
+                let limit = tile_width.min(x_limit - origin);
+                for x in 0..limit {
+                    let xf = x as f64;
+                    let denominator = gx * xf + base_w;
+                    let w_inv = if denominator != 0.0 {
+                        INTER_TAB / denominator
+                    } else {
+                        0.0
+                    };
+                    let mut xx = (ax * xf + base_x) * w_inv;
+                    let mut yy = (ay * xf + base_y) * w_inv;
+                    if near_tie(xx) || near_tie(yy) {
+                        let w = gx.mul_add(xf, base_w);
+                        let factor = if w != 0.0 { INTER_TAB / w } else { 0.0 };
+                        xx = ax.mul_add(xf, base_x) * factor;
+                        yy = ay.mul_add(xf, base_y) * factor;
+                    }
+                    let pixel = bilinear_fixed(
+                        &gray,
+                        width,
+                        height,
+                        round_half_even(xx) as i64,
+                        round_half_even(yy) as i64,
+                    );
+                    data[y * dst_w + origin + x] = 1.0 - pixel as f32 / 255.0;
+                }
+                origin += tile_width;
+            }
+        }
+        Some(RectifiedLine { data, frames })
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::reference::{
+        bilinear_fixed as reference_bilinear_fixed, rectify_line as reference_rectify_line,
+        to_gray as reference_to_gray,
+    };
     use super::*;
 
     fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> [[f32; 2]; 4] {
         [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
     }
 
+    fn gray_to_rgb(gray: &[u8]) -> Vec<u8> {
+        gray.iter().flat_map(|&g| [g, g, g]).collect()
+    }
+
     #[test]
     fn gray_uses_bt601_fixed_point_coefficients() {
-        assert_eq!(to_gray(&[0, 0, 0]), vec![0]);
-        assert_eq!(to_gray(&[255, 255, 255]), vec![255]);
-        assert_eq!(to_gray(&[255, 0, 0]), vec![76]);
-        assert_eq!(to_gray(&[0, 255, 0]), vec![150]);
-        assert_eq!(to_gray(&[0, 0, 255]), vec![29]);
+        assert_eq!(reference_to_gray(&[0, 0, 0]), vec![0]);
+        assert_eq!(reference_to_gray(&[255, 255, 255]), vec![255]);
+        assert_eq!(reference_to_gray(&[255, 0, 0]), vec![76]);
+        assert_eq!(reference_to_gray(&[0, 255, 0]), vec![150]);
+        assert_eq!(reference_to_gray(&[0, 0, 255]), vec![29]);
     }
 
     #[test]
     fn frames_round_the_long_side_up_to_sixteen_pixels() {
-        let gray = vec![255u8; 200 * 100];
+        let rgb = vec![255u8; 200 * 100 * 3];
         for (long, frames) in [
             (1.0, 1),
             (2.0, 1),
@@ -312,7 +438,7 @@ mod tests {
             (65.0, 5),
         ] {
             let r = rectify_line(
-                &gray,
+                &rgb,
                 200,
                 100,
                 &rect(0.0, 0.0, long, 64.0),
@@ -330,9 +456,9 @@ mod tests {
 
     #[test]
     fn horizontal_crop_has_variable_width_and_zero_padding() {
-        let gray = vec![0u8; 100 * 100];
+        let rgb = vec![0u8; 100 * 100 * 3];
         let r = rectify_line(
-            &gray,
+            &rgb,
             100,
             100,
             &rect(0.0, 0.0, 40.0, 64.0),
@@ -351,9 +477,9 @@ mod tests {
 
     #[test]
     fn vertical_crop_has_variable_height_and_zero_padding() {
-        let gray = vec![0u8; 100 * 100];
+        let rgb = vec![0u8; 100 * 100 * 3];
         let r = rectify_line(
-            &gray,
+            &rgb,
             100,
             100,
             &rect(0.0, 0.0, 64.0, 40.0),
@@ -368,9 +494,9 @@ mod tests {
 
     #[test]
     fn samples_outside_the_source_image_are_white() {
-        let gray = vec![0u8; 10 * 10];
+        let rgb = vec![0u8; 10 * 10 * 3];
         let r = rectify_line(
-            &gray,
+            &rgb,
             10,
             10,
             &rect(50.0, 50.0, 90.0, 114.0),
@@ -390,9 +516,10 @@ mod tests {
                 gray[y * 100 + x] = 0;
             }
         }
+        let rgb = gray_to_rgb(&gray);
         // Quad corners walk the vertical bar so that the quad's long edge is vertical.
         let quad = [[60.0, 10.0], [60.0, 90.0], [40.0, 90.0], [40.0, 10.0]];
-        let r = rectify_line(&gray, 100, 100, &quad, Orientation::Horizontal).unwrap();
+        let r = rectify_line(&rgb, 100, 100, &quad, Orientation::Horizontal).unwrap();
         let dst_w = r.frames * 16;
         let dark = r.data.iter().filter(|v| **v > 0.5).count();
         assert!(dark > 64 * 80 * 7 / 10, "dark={dark} of {}", 64 * dst_w);
@@ -400,13 +527,13 @@ mod tests {
 
     #[test]
     fn degenerate_and_sub_pixel_quads_do_not_panic() {
-        let gray = vec![255u8; 20 * 20];
+        let rgb = vec![255u8; 20 * 20 * 3];
         let point = [[5.0, 5.0]; 4];
-        assert!(rectify_line(&gray, 20, 20, &point, Orientation::Vertical).is_none());
+        assert!(rectify_line(&rgb, 20, 20, &point, Orientation::Vertical).is_none());
         assert!(is_degenerate(&point, Orientation::Vertical));
         let mut nan = rect(2.0, 2.0, 12.0, 8.0);
         nan[1][0] = f32::NAN;
-        assert!(rectify_line(&gray, 20, 20, &nan, Orientation::Horizontal).is_none());
+        assert!(rectify_line(&rgb, 20, 20, &nan, Orientation::Horizontal).is_none());
         assert!(is_degenerate(&nan, Orientation::Horizontal));
         let mut inf = rect(2.0, 2.0, 12.0, 8.0);
         inf[2][1] = f32::INFINITY;
@@ -414,18 +541,18 @@ mod tests {
         let collinear = [[0.0, 0.0], [5.0, 5.0], [10.0, 10.0], [15.0, 15.0]];
         assert!(is_degenerate(&collinear, Orientation::Horizontal));
         let hair = [[5.0, 0.0], [5.0001, 0.0], [5.0001, 19.0], [5.0, 19.0]];
-        assert!(rectify_line(&gray, 20, 20, &hair, Orientation::Vertical).is_none());
+        assert!(rectify_line(&rgb, 20, 20, &hair, Orientation::Vertical).is_none());
     }
 
     #[test]
     fn small_but_valid_quads_are_not_degenerate() {
-        let gray = vec![255u8; 40 * 40];
+        let rgb = vec![255u8; 40 * 40 * 3];
         for size in [0.5f32, 1.0, 2.0, 3.0, 10.0] {
             for orientation in [Orientation::Horizontal, Orientation::Vertical] {
                 let quad = rect(10.0, 10.0, 10.0 + size, 10.0 + size * 4.0);
                 assert!(!is_degenerate(&quad, orientation), "size={size}");
                 assert!(
-                    rectify_line(&gray, 40, 40, &quad, orientation).is_some(),
+                    rectify_line(&rgb, 40, 40, &quad, orientation).is_some(),
                     "size={size}"
                 );
             }
@@ -480,7 +607,7 @@ mod tests {
                 .wrapping_add(1442695040888963407);
             ((state >> 11) as f64) / ((1u64 << 53) as f64)
         };
-        let gray = vec![128u8; 64 * 64];
+        let rgb = vec![128u8; 64 * 64 * 3];
         let (mut inverted, mut collinear_inverted, mut large_inverted) = (0u32, 0u32, 0u32);
         for _ in 0..4_000 {
             let scale = 10f64.powi((next() * 84.0 - 45.0) as i32);
@@ -509,7 +636,7 @@ mod tests {
                         m.iter().all(|v| v.abs() < 1e100),
                         "{quad:?} {orientation:?} -> {m:?}"
                     );
-                    let out = rectify_line(&gray, 64, 64, &quad, orientation)
+                    let out = rectify_line(&rgb, 64, 64, &quad, orientation)
                         .expect("an invertible quad must rectify");
                     assert!(out.data.iter().all(|v| v.is_finite()), "{quad:?}");
                 }
@@ -539,7 +666,7 @@ mod tests {
 
     #[test]
     fn degenerate_quads_are_never_rectified() {
-        let gray = vec![255u8; 40 * 40];
+        let rgb = vec![255u8; 40 * 40 * 3];
         let quads = [
             [[5.0, 5.0]; 4],
             [[0.0, 0.0], [5.0, 5.0], [10.0, 10.0], [15.0, 15.0]],
@@ -551,12 +678,218 @@ mod tests {
                 if is_degenerate(&quad, orientation) {
                     checked += 1;
                     assert!(
-                        rectify_line(&gray, 40, 40, &quad, orientation).is_none(),
+                        rectify_line(&rgb, 40, 40, &quad, orientation).is_none(),
                         "degenerate quad {quad:?} was rectified"
                     );
                 }
             }
         }
         assert!(checked >= 2, "the sample must contain degenerate quads");
+    }
+
+    fn assert_same_crop(
+        actual: Option<RectifiedLine>,
+        expected: Option<RectifiedLine>,
+        context: &str,
+    ) {
+        match (actual, expected) {
+            (None, None) => {}
+            (Some(actual), Some(expected)) => {
+                assert_eq!(actual.frames, expected.frames, "{context}: frames");
+                assert_eq!(actual.data.len(), expected.data.len(), "{context}: len");
+                for (index, (a, e)) in actual.data.iter().zip(&expected.data).enumerate() {
+                    assert_eq!(
+                        a.to_bits(),
+                        e.to_bits(),
+                        "{context}: value {index} ({a} vs {e})"
+                    );
+                }
+            }
+            (actual, expected) => panic!(
+                "{context}: option mismatch ({} vs {})",
+                actual.is_some(),
+                expected.is_some()
+            ),
+        }
+    }
+
+    fn test_rgb_page(width: usize, height: usize, seed: u64) -> (Vec<u8>, Vec<u8>) {
+        let mut state = seed;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as u8
+        };
+        let rgb: Vec<u8> = (0..width * height * 3).map(|_| next()).collect();
+        let gray = reference_to_gray(&rgb);
+        (rgb, gray)
+    }
+
+    #[test]
+    fn rgb_bilinear_matches_gray_reference_for_every_phase_and_boundary() {
+        let (width, height) = (7usize, 5usize);
+        let (rgb, gray) = test_rgb_page(width, height, 0x100);
+        assert_eq!(rgb.len(), width * height * 3);
+        assert_eq!(gray.len(), width * height);
+        for sy in -40..=(height as i64 * 32 + 40) {
+            for sx in -40..=(width as i64 * 32 + 40) {
+                let actual = bilinear_fixed_rgb(&rgb, width, height, sx, sy);
+                let expected = reference_bilinear_fixed(&gray, width, height, sx, sy);
+                assert_eq!(actual, expected, "sx={sx}, sy={sy}");
+            }
+        }
+    }
+
+    #[test]
+    fn rgb_direct_rectification_matches_full_page_gray_reference_bit_for_bit() {
+        let (width, height) = (43usize, 37usize);
+        let (rgb, _) = test_rgb_page(width, height, 0x200);
+        let w = width as f32;
+        let h = height as f32;
+        let quads: &[[[f32; 2]; 4]] = &[
+            // Normal horizontal line inside the page.
+            [[2.0, 3.0], [40.0, 3.0], [40.0, 17.0], [2.0, 17.0]],
+            // Boundary crossing on all four sides.
+            [[-6.5, -4.25], [49.75, 1.5], [44.5, 41.0], [-3.0, 34.5]],
+            // Rotated quad (90 degrees).
+            [[34.0, 4.0], [34.0, 33.0], [12.0, 33.0], [12.0, 4.0]],
+            // Arbitrarily rotated and skewed quad.
+            [[8.25, 6.5], [35.75, 11.25], [31.5, 29.5], [4.5, 24.75]],
+            // Out of bounds negative coordinates.
+            [[-30.0, -20.0], [-5.0, -20.0], [-5.0, -1.0], [-30.0, -1.0]],
+            // Fully outside the page on the positive side.
+            [
+                [w + 4.0, h + 5.0],
+                [w + 30.0, h + 5.0],
+                [w + 30.0, h + 20.0],
+                [w + 4.0, h + 20.0],
+            ],
+            // Tiny but valid near the bottom-right corner.
+            [
+                [w - 1.5, h - 1.5],
+                [w + 0.5, h - 1.5],
+                [w + 0.5, h + 0.5],
+                [w - 1.5, h + 0.5],
+            ],
+            // Sub-pixel boundary crossing with fractional corners.
+            [[-0.5, 0.25], [1.25, 0.5], [1.0, h - 0.25], [-0.75, h - 0.5]],
+        ];
+        for (quad_index, quad) in quads.iter().enumerate() {
+            for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+                let context = format!("quad={quad_index} {quad:?} {orientation:?}");
+                let actual = rectify_line(&rgb, width, height, quad, orientation);
+                let expected = reference_rectify_line(&rgb, width, height, quad, orientation);
+                assert_same_crop(actual, expected, &context);
+            }
+        }
+    }
+
+    #[test]
+    fn rgb_direct_rectification_matches_reference_on_random_quads() {
+        let (width, height) = (64usize, 48usize);
+        let (rgb, _) = test_rgb_page(width, height, 0x300);
+        let mut state = 0x1234_5678_u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 11) as f64) / ((1u64 << 53) as f64)
+        };
+        let mut checked = 0usize;
+        for case in 0..60 {
+            let scale = 10f64.powi((next() * 12.0 - 6.0) as i32);
+            let rotate = next() * std::f64::consts::TAU;
+            let cx = next() * width as f64;
+            let cy = next() * height as f64;
+            let half_w = 2.0 + next() * 25.0;
+            let half_h = 2.0 + next() * 25.0;
+            let (sin, cos) = rotate.sin_cos();
+            let mut quad = [[0f32; 2]; 4];
+            for (i, corner) in quad.iter_mut().enumerate() {
+                let (sx, sy) = match i {
+                    0 => (-1.0, -1.0),
+                    1 => (1.0, -1.0),
+                    2 => (1.0, 1.0),
+                    _ => (-1.0, 1.0),
+                };
+                let x = cx + (sx * half_w * cos - sy * half_h * sin) * scale;
+                let y = cy + (sx * half_w * sin + sy * half_h * cos) * scale;
+                *corner = [x as f32, y as f32];
+            }
+            for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+                let context = format!("case={case} quad={quad:?} {orientation:?}");
+                let actual = rectify_line(&rgb, width, height, &quad, orientation);
+                let expected = reference_rectify_line(&rgb, width, height, &quad, orientation);
+                assert_same_crop(actual.clone(), expected, &context);
+                checked += usize::from(actual.is_some());
+            }
+        }
+        assert!(
+            checked > 40,
+            "random cases must exercise rectification: {checked}"
+        );
+    }
+
+    #[test]
+    fn rgb_out_of_bounds_neighbors_are_interpolated_as_white() {
+        // A 1x1 white page surrounded by the tolerance area: every sampled neighbor
+        // outside the page must contribute as 255, matching the gray reference.
+        let rgb = vec![255u8; 3];
+        let white = reference_rectify_line(
+            &rgb,
+            1,
+            1,
+            &rect(-2.0, -2.0, 3.0, 4.0),
+            Orientation::Horizontal,
+        )
+        .unwrap();
+        assert_same_crop(
+            rectify_line(
+                &rgb,
+                1,
+                1,
+                &rect(-2.0, -2.0, 3.0, 4.0),
+                Orientation::Horizontal,
+            ),
+            Some(white.clone()),
+            "1x1 white page",
+        );
+
+        // A dark page should still fade to white when the quad leaves the page.
+        let rgb = vec![0u8; 8 * 8 * 3];
+        let quad = rect(6.0, 6.0, 16.0, 14.0);
+        let actual = rectify_line(&rgb, 8, 8, &quad, Orientation::Horizontal).unwrap();
+        let expected = reference_rectify_line(&rgb, 8, 8, &quad, Orientation::Horizontal).unwrap();
+        assert_same_crop(Some(actual.clone()), Some(expected), "crossing boundary");
+        assert!(
+            actual.data.iter().any(|&v| v > 0.0 && v < 1.0),
+            "out-of-page sampling must produce partial white values"
+        );
+    }
+
+    #[test]
+    fn colored_pixels_use_bt601_weights_before_interpolation() {
+        let red = vec![255u8, 0, 0];
+        let r = rectify_line(
+            &red,
+            1,
+            1,
+            &rect(0.0, 0.0, 1.0, 1.0),
+            Orientation::Horizontal,
+        )
+        .unwrap();
+        // BT.601 gray(red) = 76 -> inverted 1 - 76 / 255.
+        assert_eq!(r.data[0], 1.0 - 76.0 / 255.0);
+
+        let (rgb, _) = test_rgb_page(5, 4, 0x400);
+        for orientation in [Orientation::Horizontal, Orientation::Vertical] {
+            let quad = rect(0.0, 0.0, 4.0, 3.0);
+            assert_same_crop(
+                rectify_line(&rgb, 5, 4, &quad, orientation),
+                reference_rectify_line(&rgb, 5, 4, &quad, orientation),
+                "color parity",
+            );
+        }
     }
 }

@@ -33,12 +33,12 @@ Scenario: 大きなページでもページ全体のグレー配列を確保せ�
 ```
 
 ## 受け入れ基準
-- [ ] 本番経路から `rectify::to_gray(page.data)`（`src/recognize/mod.rs:590`）が除去され、行 crop は RGB8 ページの 4 近傍から BT.601 グレーを計算して補間する
-- [ ] 近傍画素ごとに旧 `to_gray` と同じ 15-bit 固定小数点式で丸めてから補間する（RGB 平均→グレー化の順に変えない）
-- [ ] `near_tie` / `bilinear_fixed` の丸め規則、範囲外 255、`MAX_LONG_SIDE`、退化 quad 判定は変更しない
-- [ ] 新旧経路のビット一致を、ランダム quad・回転・境界・スケール違いの表駆動テストで固定する
-- [ ] 既存のゴールデン・CTC 等価・実モデル e2e・公開 API 契約テストがすべて同じ結果で通る
-- [ ] 公開 API とエラー挙動は変更しない
+- [x] 本番経路から `rectify::to_gray(page.data)`（`src/recognize/mod.rs:590`）が除去され、行 crop は RGB8 ページの 4 近傍から BT.601 グレーを計算して補間する
+- [x] 近傍画素ごとに旧 `to_gray` と同じ 15-bit 固定小数点式で丸めてから補間する（RGB 平均→グレー化の順に変えない）
+- [x] `near_tie` / `bilinear_fixed` の丸め規則、範囲外 255、`MAX_LONG_SIDE`、退化 quad 判定は変更しない
+- [x] 新旧経路のビット一致を、ランダム quad・回転・境界・スケール違いの表駆動テストで固定する
+- [x] 既存のゴールデン・CTC 等価・実モデル e2e・公開 API 契約テストがすべて同じ結果で通る
+- [x] 公開 API とエラー挙動は変更しない
 - [ ] 計測基盤で代表ページの認識時間とピーク RSS を前後比較し、結果を `docs/eval/` に記録する
 
 ## テスト戦略（t_wadaスタイル）
@@ -97,9 +97,9 @@ grep -n "to_gray\|bilinear_fixed\|fn rectify_line" src/recognize/mod.rs src/reco
 - `recognize_lines_with_budget` 側は既に `to_rgb8()` してから `recognize_lines_on_rgb_with_options` を呼ぶため、追加の変換を増やさない。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] 本番経路から全ページグレー変換が消えている
-- [ ] 既存テスト・必須チェック（fmt / clippy / test / no-default-features / doc）が通る
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] 本番経路から全ページグレー変換が消えている
+- [x] 既存テスト・必須チェック（fmt / clippy / test / no-default-features / doc）が通る
 - [ ] 計測結果（時間・ピーク RSS）が `docs/eval/` に記録されている
 - [ ] コードレビュー完了
 - [ ] ドキュメント（CHANGELOG など）更新済み

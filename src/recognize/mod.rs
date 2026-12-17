@@ -587,7 +587,6 @@ fn recognize_lines_on_rgb_with_options(
     if lines.is_empty() {
         return Ok(Vec::new());
     }
-    let gray = rectify::to_gray(page.data);
     let parallelism = backend.recognizer_parallelism().max(1);
 
     let mut results: Vec<(String, f32)> = vec![(String::new(), 0.0); lines.len()];
@@ -595,7 +594,7 @@ fn recognize_lines_on_rgb_with_options(
         Ok(if width == 0 || height == 0 {
             None
         } else {
-            rectify::rectify_line(&gray, width, height, &line.quad, line.orientation)
+            rectify::rectify_line(page.data, width, height, &line.quad, line.orientation)
         })
     })
     .into_iter()
@@ -664,6 +663,7 @@ mod tests {
     struct RecordingBackend {
         calls: Calls,
         batch_sizes: Option<std::sync::Arc<std::sync::Mutex<Vec<usize>>>>,
+        inputs: Option<std::sync::Arc<std::sync::Mutex<Vec<Vec<f32>>>>>,
         wrong_length: bool,
         blank_only: bool,
         fail: bool,
@@ -699,6 +699,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((orientation, batch, frames, x.len()));
+            if let Some(inputs) = &self.inputs {
+                inputs.lock().unwrap().push(x.to_vec());
+            }
             let steps = self.steps_override.unwrap_or(frames + self.extra_steps);
             if self.huge_steps {
                 // Steps that cannot be multiplied by VOCAB_SIZE: returns no
@@ -862,6 +865,83 @@ mod tests {
 
     fn page() -> DynamicImage {
         DynamicImage::new_rgb8(300, 300)
+    }
+
+    fn colored_page() -> DynamicImage {
+        let rgb = image::RgbImage::from_fn(300, 300, |x, y| {
+            image::Rgb([
+                ((x * 7 + y * 3) % 256) as u8,
+                ((x * 5 + y * 11 + 17) % 256) as u8,
+                ((x * 13 + y * 2 + 37) % 256) as u8,
+            ])
+        });
+        DynamicImage::ImageRgb8(rgb)
+    }
+
+    #[test]
+    fn recognize_detected_on_colored_rgb_page_matches_full_page_gray_reference() {
+        let image = colored_page();
+        let rgb = image.to_rgb8();
+        let lines = [
+            horizontal_width(30.0, 121.0),
+            vertical(150.0),
+            horizontal_width(200.0, 135.0),
+        ];
+        let inputs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let backend = RecordingBackend {
+            inputs: Some(inputs.clone()),
+            ..RecordingBackend::default()
+        };
+        let mut ocr = OronoOcr::from_backend(Box::new(backend), OronoConfig::default())
+            .unwrap()
+            .with_vocab(test_vocab());
+        let out = ocr.recognize_detected(&image, &lines).unwrap();
+        assert_eq!(out.len(), lines.len());
+        for (line, recognized) in lines.iter().zip(&out) {
+            assert_eq!(recognized.quad, line.quad);
+            assert_eq!(recognized.orientation, line.orientation);
+            assert!(!recognized.text.is_empty());
+            assert!((0.0..=1.0).contains(&recognized.recognition_confidence));
+        }
+
+        // The backend must receive the exact tensor the old full-page gray path
+        // produced, proving the production path rectifies RGB crops directly and
+        // matches the reference bit for bit.
+        let captured = inputs.lock().unwrap();
+        assert_eq!(captured.len(), 2, "one horizontal and one vertical request");
+        let expected_batches: &[(Orientation, usize, &[usize])] = &[
+            (Orientation::Horizontal, 32, &[0, 2]),
+            (Orientation::Vertical, 24, &[1]),
+        ];
+        for (captured_request, &(orientation, frames, expected_lines)) in
+            captured.iter().zip(expected_batches)
+        {
+            let mut expected = Vec::new();
+            for &index in expected_lines {
+                let line = &lines[index];
+                let crop = rectify::reference::rectify_line(
+                    rgb.as_raw(),
+                    rgb.width() as usize,
+                    rgb.height() as usize,
+                    &line.quad,
+                    line.orientation,
+                )
+                .unwrap();
+                append_padded_crop(&mut expected, &crop, orientation, frames).unwrap();
+            }
+            assert_eq!(
+                captured_request.len(),
+                expected.len(),
+                "{orientation:?} request length"
+            );
+            for (i, (actual, expected)) in captured_request.iter().zip(&expected).enumerate() {
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "{orientation:?} value {i}"
+                );
+            }
+        }
     }
 
     #[test]
