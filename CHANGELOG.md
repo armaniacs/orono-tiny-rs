@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-No breaking API changes. These internal changes keep public APIs, normal output, and error order; the `from_bytes` size limit is a new input validation boundary.
+## [0.2.6] - 2026-12-17
+
+No breaking API changes. These internal changes keep public APIs, normal output, and error order; the `from_bytes` size limit is a new input validation boundary. Release comparison against v0.2.5 confirmed identical text, line counts, and CER on all 46 evaluated pages (`docs/eval/2026-12-17-release-comparison.md`).
 
 ### Changed
 
