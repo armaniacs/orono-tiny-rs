@@ -12,6 +12,7 @@ use crate::backend::{
 };
 use crate::config::OronoConfig;
 use crate::error::OronoError;
+use crate::page::PreparedPage;
 use crate::parallel::map_ordered;
 use crate::types::{DetectedLine, Orientation, TextLine};
 use crate::vocab::Vocab;
@@ -501,11 +502,11 @@ fn decode_batch_output(
     Ok(())
 }
 
-/// Recognizes lines from a page already converted to RGB8.
-pub(crate) fn recognize_lines_on_rgb(
+/// Recognizes lines from a validated page prepared once for the page APIs.
+pub(crate) fn recognize_lines_on_page(
     backend: &dyn InferenceBackend,
     vocab: &Vocab,
-    page: crate::detect::RgbPage<'_>,
+    page: &PreparedPage,
     lines: &[DetectedLine],
     config: &OronoConfig,
 ) -> Result<Vec<TextLine>, OronoError> {
@@ -514,7 +515,7 @@ pub(crate) fn recognize_lines_on_rgb(
     } else {
         Grouping::Bucket
     };
-    recognize_lines_on_rgb_with_options(
+    recognize_lines_on_page_with_options(
         backend,
         vocab,
         page,
@@ -546,7 +547,7 @@ fn recognize_lines_with_budget(
     // untrusted. The size check precedes the line/crop budget, so InputTooLarge
     // wins over BudgetExceeded, and invalid lines/all-ruby pages avoid allocating
     // the full-page RGB8 buffer.
-    crate::detect::check_input_size(image.width(), image.height())?;
+    crate::page::check_input_size(image.width(), image.height())?;
     let (width, height) = (image.width() as usize, image.height() as usize);
     validate_lines(width, height, lines, options.budget.retained)?;
     let filtered_lines;
@@ -559,21 +560,14 @@ fn recognize_lines_with_budget(
     if lines.is_empty() {
         return Ok(Vec::new());
     }
-    let rgb = image.to_rgb8();
-    recognize_lines_on_rgb_with_options(
-        backend,
-        vocab,
-        crate::detect::RgbPage::new(rgb.as_raw(), width, height),
-        lines,
-        config,
-        options,
-    )
+    let page = PreparedPage::from_dynamic(image)?;
+    recognize_lines_on_page_with_options(backend, vocab, &page, lines, config, options)
 }
 
-fn recognize_lines_on_rgb_with_options(
+fn recognize_lines_on_page_with_options(
     backend: &dyn InferenceBackend,
     vocab: &Vocab,
-    page: crate::detect::RgbPage<'_>,
+    prepared: &PreparedPage,
     lines: &[DetectedLine],
     config: &OronoConfig,
     options: RecognizeOptions,
@@ -581,7 +575,7 @@ fn recognize_lines_on_rgb_with_options(
     if lines.is_empty() {
         return Ok(Vec::new());
     }
-    page.validate()?;
+    let page = prepared.as_rgb_page();
     let (width, height) = (page.width, page.height);
     validate_lines(width, height, lines, options.budget.retained)?;
 
@@ -954,20 +948,8 @@ mod tests {
     }
 
     #[test]
-    fn recognize_lines_on_rgb_rejects_mismatched_buffer_length() {
-        let backend = RecordingBackend {
-            fail: true,
-            ..RecordingBackend::default()
-        };
-        let page = crate::detect::RgbPage::new(&[0u8; 10], 4, 4);
-        let err = recognize_lines_on_rgb(
-            &backend,
-            &test_vocab(),
-            page,
-            &[horizontal(150.0)],
-            &OronoConfig::default(),
-        )
-        .unwrap_err();
+    fn prepared_page_rejects_mismatched_buffer_length_before_recognition() {
+        let err = PreparedPage::from_rgb8(vec![0u8; 10], 4, 4).unwrap_err();
         assert!(matches!(err, OronoError::Inference(_)), "{err:?}");
     }
 
@@ -1331,7 +1313,7 @@ mod tests {
     }
 
     fn tall_image() -> DynamicImage {
-        DynamicImage::ImageLuma8(image::GrayImage::new(1, crate::detect::MAX_INPUT_SIDE + 1))
+        DynamicImage::ImageLuma8(image::GrayImage::new(1, crate::page::MAX_INPUT_SIDE + 1))
     }
 
     #[test]
@@ -1379,8 +1361,7 @@ mod tests {
 
     #[test]
     fn image_at_the_side_limit_is_accepted() {
-        let wide =
-            DynamicImage::ImageLuma8(image::GrayImage::new(crate::detect::MAX_INPUT_SIDE, 2));
+        let wide = DynamicImage::ImageLuma8(image::GrayImage::new(crate::page::MAX_INPUT_SIDE, 2));
         let mut ocr = engine(RecordingBackend::default(), 32);
         let out = ocr.recognize_detected(&wide, &[horizontal(0.0)]).unwrap();
         assert_eq!(out.len(), 1);

@@ -120,6 +120,10 @@ RICE スコア = (Reach × Impact × Confidence) / Effort。
 - PBI-103: `DetectorLogits` / `RecognizerOutput` / `LogitsBuffer` を導入し、tract の `TValue` を所有変換してフルコピーを廃止。形状・長さ検証とエラー文言を維持し、ort は 1 回コピー。予算式と保守的 2 倍計上の doc を更新。PR #119（コミット `13937f1`）。実モデル計測の `docs/eval/` 記録は未実施。
 - PBI-105: letterbox 非整数倍率ダウンスケールの全高 `horiz` バッファを廃止し、出力行が参照する元行のみを per-worker キャッシュで水平計算して合成。旧参照実装とのビット一致テストを追加。PR #118（コミット `dae1b07`）。大画像の計測記録は未実施。
 
+### 追加実装（2026-12-17・順次）
+
+- PBI-107: `src/page.rs` を追加し、`MAX_INPUT_SIDE` / `MAX_INPUT_PIXELS` / `check_input_size` / `RgbPage` / 所有型 `PreparedPage` を中立モジュールへ集約。`PreparedPage::from_dynamic` と `from_rgb8` でサイズ上限・RGB 長を検証し、`detect_lines_on_page` / `recognize_lines_on_page` は再検証せず検証済みページを受け取る。3 入口のエラー順序と `to_rgb8` 1 回契約を維持し、境界テストを移行・追加。PR #124。
+
 ### Wave 3（2026-12-17）
 
 - PBI-104: `.part` を `create_new` の排他作成（衝突時 16 回まで再試行）にし、`TempFileGuard` の所有パス限定、Unix 新規ディレクトリ 0700・一時ファイル 0600、共有 `env::temp_dir()` フォールバック廃止（`ORONO_CACHE_DIR` 案内の Download エラー）、`Location` 8 KiB 上限を実装。衝突・シンボリックリンク・パーミッション・境界テストを追加。PR #122（コミット `340070c`）。

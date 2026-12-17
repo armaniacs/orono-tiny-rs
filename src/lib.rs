@@ -118,6 +118,7 @@ mod download;
 mod error;
 mod loader;
 mod manifest;
+mod page;
 mod pages;
 mod parallel;
 mod recognize;
@@ -433,21 +434,19 @@ impl OronoOcr {
         if width == 0 || height == 0 {
             return Ok(Vec::new());
         }
-        crate::detect::check_input_size(width, height)?;
-        let rgb = image.to_rgb8();
-        let page = crate::detect::RgbPage::new(rgb.as_raw(), width as usize, height as usize);
+        let page = crate::page::PreparedPage::from_dynamic(image)?;
         let detected =
-            crate::detect::detect_lines_on_rgb(self.backend.as_ref(), page, &self.config)?;
+            crate::detect::detect_lines_on_page(self.backend.as_ref(), &page, &self.config)?;
         if detected.is_empty() {
             return Ok(Vec::new());
         }
         let vocab = self.vocab.as_ref().ok_or_else(|| {
             OronoError::Inference("recognition vocabulary is not loaded".to_string())
         })?;
-        crate::recognize::recognize_lines_on_rgb(
+        crate::recognize::recognize_lines_on_page(
             self.backend.as_ref(),
             vocab,
-            page,
+            &page,
             &detected,
             &self.config,
         )
@@ -1263,7 +1262,7 @@ mod tests {
         );
 
         let tall =
-            DynamicImage::ImageLuma8(image::GrayImage::new(1, crate::detect::MAX_INPUT_SIDE + 1));
+            DynamicImage::ImageLuma8(image::GrayImage::new(1, crate::page::MAX_INPUT_SIDE + 1));
         let err = line_engine.recognize_shared(&tall).unwrap_err();
         assert!(matches!(err, OronoError::InputTooLarge { .. }), "{err:?}");
     }

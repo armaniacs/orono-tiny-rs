@@ -12,76 +12,9 @@ pub(crate) use letterbox::round_half_even;
 use crate::backend::{run_detector_guarded, InferenceBackend, KOUME_INPUT_SIZE};
 use crate::config::OronoConfig;
 use crate::error::OronoError;
+use crate::page::PreparedPage;
 use crate::parallel::{default_worker_count, map_ordered};
 use crate::types::{DetectedLine, Orientation};
-
-/// Maximum accepted length of either image side in pixels.
-///
-/// Fixed (not part of `OronoConfig`) so that untrusted input cannot raise it.
-/// A 1200 dpi A3 scan (14032x19866) fits with margin.
-pub(crate) const MAX_INPUT_SIDE: u32 = 65_535;
-
-/// Maximum accepted `width * height` (2^27, about 134 Mpixel).
-///
-/// The page is converted to RGB8 (3 B/pixel, about 403 MB at the limit) and the
-/// resampler adds buffers proportional to the source height. The recognizer
-/// peak-memory measurements (docs/eval, section 10) show the process already
-/// reaches roughly 0.6 GiB on dense pages, so the detector input is capped at a
-/// size where the RGB8 copy stays well below that order. A 600 dpi A3 scan
-/// (about 70 Mpixel) is accepted.
-pub(crate) const MAX_INPUT_PIXELS: u64 = 1 << 27;
-
-/// Rejects oversized images from their dimensions alone, before any allocation.
-pub(crate) fn check_input_size(width: u32, height: u32) -> Result<(), OronoError> {
-    let pixels = u64::from(width) * u64::from(height);
-    if width > MAX_INPUT_SIDE || height > MAX_INPUT_SIDE || pixels > MAX_INPUT_PIXELS {
-        return Err(OronoError::InputTooLarge {
-            width,
-            height,
-            max_side: MAX_INPUT_SIDE,
-            max_pixels: MAX_INPUT_PIXELS,
-        });
-    }
-    Ok(())
-}
-
-/// Tightly packed RGB8 page image prepared once for detection and recognition.
-#[derive(Clone, Copy)]
-pub(crate) struct RgbPage<'a> {
-    pub(crate) data: &'a [u8],
-    pub(crate) width: usize,
-    pub(crate) height: usize,
-}
-
-impl<'a> RgbPage<'a> {
-    pub(crate) fn new(data: &'a [u8], width: usize, height: usize) -> Self {
-        Self {
-            data,
-            width,
-            height,
-        }
-    }
-
-    /// Verifies the input size limits and the tightly packed RGB8 length invariant.
-    pub(crate) fn validate(&self) -> Result<(), OronoError> {
-        let width = u32::try_from(self.width).unwrap_or(u32::MAX);
-        let height = u32::try_from(self.height).unwrap_or(u32::MAX);
-        check_input_size(width, height)?;
-        let expected = self
-            .width
-            .checked_mul(self.height)
-            .and_then(|pixels| pixels.checked_mul(3));
-        if expected != Some(self.data.len()) {
-            return Err(OronoError::Inference(format!(
-                "unexpected rgb buffer length: expected {}x{}x3, got {}",
-                self.width,
-                self.height,
-                self.data.len()
-            )));
-        }
-        Ok(())
-    }
-}
 
 /// Runs the full detection pipeline for one page image.
 pub(crate) fn detect_lines(
@@ -93,21 +26,20 @@ pub(crate) fn detect_lines(
     if width == 0 || height == 0 {
         return Ok(Vec::new());
     }
-    check_input_size(image.width(), image.height())?;
-    let rgb = image.to_rgb8();
-    detect_lines_on_rgb(backend, RgbPage::new(rgb.as_raw(), width, height), config)
+    let page = PreparedPage::from_dynamic(image)?;
+    detect_lines_on_page(backend, &page, config)
 }
 
-/// Runs detection on a page already converted to RGB8.
-pub(crate) fn detect_lines_on_rgb(
+/// Runs detection on a validated page prepared once for the page APIs.
+pub(crate) fn detect_lines_on_page(
     backend: &dyn InferenceBackend,
-    page: RgbPage<'_>,
+    prepared: &PreparedPage,
     config: &OronoConfig,
 ) -> Result<Vec<DetectedLine>, OronoError> {
+    let page = prepared.as_rgb_page();
     if page.width == 0 || page.height == 0 {
         return Ok(Vec::new());
     }
-    page.validate()?;
     let size = KOUME_INPUT_SIZE;
     let inputs = letterbox::build_detector_inputs(page.data, page.width, page.height, size)?;
 
@@ -174,6 +106,7 @@ pub(crate) fn detect_lines_on_rgb(
 mod tests {
     use super::*;
     use crate::backend::{DetectorLogits, RecognizerOutput};
+    use crate::page::MAX_INPUT_SIDE;
     use crate::OronoOcr;
 
     const SIZE: usize = KOUME_INPUT_SIZE;
@@ -215,23 +148,6 @@ mod tests {
     }
 
     #[test]
-    fn input_size_check_boundaries() {
-        assert!(check_input_size(MAX_INPUT_SIDE, 2048).is_ok());
-        assert!(check_input_size(MAX_INPUT_SIDE + 1, 1).is_err());
-        assert!(check_input_size(1, MAX_INPUT_SIDE + 1).is_err());
-        assert!(check_input_size(1, 100_000_000).is_err());
-        // 2^27 pixels exactly, within the side limit.
-        assert!(check_input_size(16_384, 8_192).is_ok());
-        assert!(check_input_size(16_384, 8_193).is_err());
-        assert!(check_input_size(2480, 3508).is_ok());
-        // u32::MAX squared overflows u32 and usize-32 arithmetic.
-        assert!(matches!(
-            check_input_size(u32::MAX, u32::MAX),
-            Err(OronoError::InputTooLarge { .. })
-        ));
-    }
-
-    #[test]
     fn detect_rejects_extreme_aspect_image_before_allocating() {
         let mut ocr = engine(PaintedBackend::blank());
         let image = DynamicImage::ImageLuma8(image::GrayImage::new(1, 1));
@@ -240,21 +156,6 @@ mod tests {
         let tall = DynamicImage::ImageLuma8(image::GrayImage::new(1, MAX_INPUT_SIDE + 1));
         assert!(matches!(
             ocr.detect(&tall),
-            Err(OronoError::InputTooLarge { .. })
-        ));
-    }
-
-    #[test]
-    fn rgb_page_validation_checks_length_and_size_limits() {
-        assert!(RgbPage::new(&[0u8; 12], 2, 2).validate().is_ok());
-        assert!(matches!(
-            RgbPage::new(&[0u8; 11], 2, 2).validate(),
-            Err(OronoError::Inference(_))
-        ));
-        assert!(RgbPage::new(&[], 0, 0).validate().is_ok());
-        let empty: [u8; 0] = [];
-        assert!(matches!(
-            RgbPage::new(&empty, 1, MAX_INPUT_SIDE as usize + 1).validate(),
             Err(OronoError::InputTooLarge { .. })
         ));
     }

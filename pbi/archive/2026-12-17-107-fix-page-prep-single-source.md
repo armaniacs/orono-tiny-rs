@@ -33,13 +33,13 @@ Scenario: 検証済みページ型は不正なバッファ長を保持できな�
 ```
 
 ## 受け入れ基準
-- [ ] `RgbPage`（または所有型 `PreparedPage`）を中立モジュール（例: `src/page.rs`）へ移動するか、検証済みページ型をそこへ定義し、`recognize` が `detect` モジュールの内部型を直接参照しない構造にする
-- [ ] `DynamicImage` から検証込みで RGB8 ページを構築する単一の生成関数（`check_input_size` → `to_rgb8()` → 長さ不変条件確認）を用意し、重複する準備手順をそれに寄せる
-- [ ] 検証済みページを受け取る内部境界では `validate()` の再実行に頼らず、型の不変条件（長さ = width×height×3、上限内）が保たれていることを保証する
-- [ ] `recognize_shared` / `detect` / `recognize_detected_shared` の既存のエラー順序・0 寸法時の早期 return・空行処理を変更しない
-- [ ] `to_rgb8()` の回数を増やさない（特に `recognize_shared` は 1 回のまま）
-- [ ] 既存の入力上限・バッファ長・エラー順序テストと、`RgbPage::validate` 相当のテストを移行・維持する
-- [ ] 公開 API と出力は変更しない
+- [x] `RgbPage`（または所有型 `PreparedPage`）を中立モジュール（例: `src/page.rs`）へ移動するか、検証済みページ型をそこへ定義し、`recognize` が `detect` モジュールの内部型を直接参照しない構造にする
+- [x] `DynamicImage` から検証込みで RGB8 ページを構築する単一の生成関数（`check_input_size` → `to_rgb8()` → 長さ不変条件確認）を用意し、重複する準備手順をそれに寄せる
+- [x] 検証済みページを受け取る内部境界では `validate()` の再実行に頼らず、型の不変条件（長さ = width×height×3、上限内）が保たれていることを保証する
+- [x] `recognize_shared` / `detect` / `recognize_detected_shared` の既存のエラー順序・0 寸法時の早期 return・空行処理を変更しない
+- [x] `to_rgb8()` の回数を増やさない（特に `recognize_shared` は 1 回のまま）
+- [x] 既存の入力上限・バッファ長・エラー順序テストと、`RgbPage::validate` 相当のテストを移行・維持する
+- [x] 公開 API と出力は変更しない
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -99,9 +99,9 @@ grep -n "RgbPage" -n src -r
 - PBI-100 で `rectify_line` の引数が RGB スライスに変わる場合、`PreparedPage` から `&[u8]` を渡す配線を合わせる。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] `RgbPage` が中立モジュールに移り、3 入口の準備手順が単一生成関数経由になっている
-- [ ] 既存のエラー順序・入力上限・出力不変テストと必須チェックが通る
-- [ ] 公開 API は不変
-- [ ] コードレビュー完了
-- [ ] ドキュメント（コメント / CHANGELOG 必要時）更新済み
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] `RgbPage` が中立モジュールに移り、3 入口の準備手順が単一生成関数経由になっている
+- [x] 既存のエラー順序・入力上限・出力不変テストと必須チェックが通る
+- [x] 公開 API は不変
+- [x] コードレビュー完了
+- [x] ドキュメント（コメント / CHANGELOG 必要時）更新済み
