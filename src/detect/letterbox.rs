@@ -149,6 +149,88 @@ fn resize_linear_area(
     Ok(out)
 }
 
+/// Number of horizontal-pass rows cached per worker while streaming fractional
+/// area downscales. Larger than any typical per-output-row vertical tap count, so
+/// consecutive output rows reuse overlapping source rows; evicted rows are simply
+/// recomputed because the horizontal pass is a pure function of `(rgb, y)`.
+const HORIZONTAL_ROW_CACHE: usize = 4;
+
+/// Computes one horizontal-pass row (`tx` applied to source row `y`) with the exact
+/// f64-accumulation / f32-rounding order of the original full-height pass.
+fn compute_horizontal_row(
+    rgb: &[u8],
+    width: usize,
+    tx: &[Vec<(usize, f64)>],
+    y: usize,
+    stride: usize,
+    row: &mut [f32],
+) {
+    row[..stride].fill(0.0);
+    for (x, taps) in tx.iter().enumerate() {
+        let offset = x * 3;
+        for &(sx, weight) in taps {
+            let w = f64::from(weight as f32);
+            let a = (y * width + sx) * 3;
+            for c in 0..3 {
+                row[offset + c] = (f64::from(row[offset + c]) + f64::from(rgb[a + c]) * w) as f32;
+            }
+        }
+    }
+}
+
+/// Non-integer downscale path: streams `ty[y]`-referenced source rows through a
+/// small per-worker horizontal-row cache instead of materializing `height * nw * 3`
+/// f32 values. `on_horizontal_row` is a no-op in production and lets tests observe
+/// which source rows are computed.
+fn resize_area_streaming(
+    rgb: &[u8],
+    width: usize,
+    height: usize,
+    nw: usize,
+    nh: usize,
+    workers: usize,
+    on_horizontal_row: impl Fn(usize) + Sync,
+) -> Result<Vec<u8>, OronoError> {
+    let tx = axis_taps(width, nw);
+    let ty = axis_taps(height, nh);
+    let stride = nw * 3;
+    let mut out = vec![0u8; nh * stride];
+    for_each_row_chunk_mut(&mut out, stride, workers, |first_row, output| {
+        let mut cache = vec![0f32; HORIZONTAL_ROW_CACHE * stride];
+        let mut cache_keys = [None::<usize>; HORIZONTAL_ROW_CACHE];
+        let mut row = vec![0f32; stride];
+        for (local_row, out_row) in output.chunks_mut(stride).enumerate() {
+            let y = first_row + local_row;
+            row.fill(0.0);
+            for &(sy, weight) in &ty[y] {
+                let slot = sy % HORIZONTAL_ROW_CACHE;
+                if cache_keys[slot] != Some(sy) {
+                    let start = slot * stride;
+                    compute_horizontal_row(
+                        rgb,
+                        width,
+                        &tx,
+                        sy,
+                        stride,
+                        &mut cache[start..start + stride],
+                    );
+                    cache_keys[slot] = Some(sy);
+                    on_horizontal_row(sy);
+                }
+                let w = weight as f32;
+                let start = slot * stride;
+                for x in 0..stride {
+                    row[x] += cache[start + x] * w;
+                }
+            }
+            for (x, pixel) in out_row.iter_mut().enumerate() {
+                *pixel = round_half_even(f64::from(row[x])).clamp(0.0, 255.0) as u8;
+            }
+        }
+    })?;
+    Ok(out)
+}
+
 /// RGB8 resize with the 8-bit `cv2.INTER_AREA` branches.
 fn resize_area_rgb(
     rgb: &[u8],
@@ -164,46 +246,7 @@ fn resize_area_rgb(
     if width.is_multiple_of(nw) && height.is_multiple_of(nh) {
         return resize_integer_area(rgb, width, nw, nh, width / nw, height / nh, workers);
     }
-    let tx = axis_taps(width, nw);
-    let ty = axis_taps(height, nh);
-    let stride = nw * 3;
-    let mut horiz = vec![0f32; height * stride];
-    for_each_row_chunk_mut(&mut horiz, stride, workers, |first_row, output| {
-        for (local_row, row) in output.chunks_mut(stride).enumerate() {
-            let y = first_row + local_row;
-            for (x, taps) in tx.iter().enumerate() {
-                let offset = x * 3;
-                for &(sx, weight) in taps {
-                    let w = f64::from(weight as f32);
-                    let a = (y * width + sx) * 3;
-                    for c in 0..3 {
-                        row[offset + c] =
-                            (f64::from(row[offset + c]) + f64::from(rgb[a + c]) * w) as f32;
-                    }
-                }
-            }
-        }
-    })?;
-
-    let mut out = vec![0u8; nh * stride];
-    for_each_row_chunk_mut(&mut out, stride, workers, |first_row, output| {
-        let mut row = vec![0f32; stride];
-        for (local_row, out_row) in output.chunks_mut(stride).enumerate() {
-            let y = first_row + local_row;
-            row.fill(0.0);
-            for &(sy, weight) in &ty[y] {
-                let w = weight as f32;
-                let offset = sy * stride;
-                for x in 0..stride {
-                    row[x] += horiz[offset + x] * w;
-                }
-            }
-            for (x, pixel) in out_row.iter_mut().enumerate() {
-                *pixel = round_half_even(f64::from(row[x])).clamp(0.0, 255.0) as u8;
-            }
-        }
-    })?;
-    Ok(out)
+    resize_area_streaming(rgb, width, height, nw, nh, workers, |_| {})
 }
 
 pub(crate) struct DetectorInputs {
@@ -600,6 +643,166 @@ mod tests {
                     "{width}x{height}->{nw}x{nh} workers={workers}"
                 );
             }
+        }
+    }
+
+    /// Old full-height `horiz` implementation, kept in tests only as the bit-exact
+    /// reference for the streaming fractional downscale path.
+    fn resize_area_rgb_full_horiz_reference(
+        rgb: &[u8],
+        width: usize,
+        height: usize,
+        nw: usize,
+        nh: usize,
+        workers: usize,
+    ) -> Vec<u8> {
+        let tx = axis_taps(width, nw);
+        let ty = axis_taps(height, nh);
+        let stride = nw * 3;
+        let mut horiz = vec![0f32; height * stride];
+        for_each_row_chunk_mut(&mut horiz, stride, workers, |first_row, output| {
+            for (local_row, row) in output.chunks_mut(stride).enumerate() {
+                let y = first_row + local_row;
+                for (x, taps) in tx.iter().enumerate() {
+                    let offset = x * 3;
+                    for &(sx, weight) in taps {
+                        let w = f64::from(weight as f32);
+                        let a = (y * width + sx) * 3;
+                        for c in 0..3 {
+                            row[offset + c] =
+                                (f64::from(row[offset + c]) + f64::from(rgb[a + c]) * w) as f32;
+                        }
+                    }
+                }
+            }
+        })
+        .unwrap();
+
+        let mut out = vec![0u8; nh * stride];
+        for_each_row_chunk_mut(&mut out, stride, workers, |first_row, output| {
+            let mut row = vec![0f32; stride];
+            for (local_row, out_row) in output.chunks_mut(stride).enumerate() {
+                let y = first_row + local_row;
+                row.fill(0.0);
+                for &(sy, weight) in &ty[y] {
+                    let w = weight as f32;
+                    let offset = sy * stride;
+                    for x in 0..stride {
+                        row[x] += horiz[offset + x] * w;
+                    }
+                }
+                for (x, pixel) in out_row.iter_mut().enumerate() {
+                    *pixel = round_half_even(f64::from(row[x])).clamp(0.0, 255.0) as u8;
+                }
+            }
+        })
+        .unwrap();
+        out
+    }
+
+    fn pseudo_random_rgb(width: usize, height: usize, mut state: u64) -> Vec<u8> {
+        let len = width * height * 3;
+        let mut rgb = Vec::with_capacity(len);
+        for _ in 0..len {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            rgb.push((state >> 33) as u8);
+        }
+        rgb
+    }
+
+    #[test]
+    fn fractional_area_resize_matches_full_horiz_reference_across_shapes() {
+        // (width, height, nw, nh): all non-integer aspect reductions.
+        let fixed_shapes = [
+            (7usize, 5usize, 3usize, 2usize),
+            (10, 10, 3, 3),
+            (100, 37, 64, 23),
+            (37, 100, 23, 64),
+            (129, 65, 64, 32),
+            (33, 29, 31, 28),
+            (80, 240, 53, 199),
+            (5, 7, 4, 6),
+        ];
+        let mut shapes: Vec<(usize, usize, usize, usize)> = fixed_shapes.to_vec();
+        // Deterministic pseudo-random non-integer downscale shapes.
+        let mut state = 0x05ee_d105_u64;
+        while shapes.len() < fixed_shapes.len() + 12 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let width = 3 + (state >> 32) as usize % 90;
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let height = 3 + (state >> 32) as usize % 90;
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let nw = 1 + (state >> 32) as usize % width;
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let nh = 1 + (state >> 32) as usize % height;
+            if width.is_multiple_of(nw) && height.is_multiple_of(nh) {
+                continue;
+            }
+            shapes.push((width, height, nw, nh));
+        }
+
+        for (index, &(width, height, nw, nh)) in shapes.iter().enumerate() {
+            let patterns = [
+                patterned_rgb(width, height, 53, 7),
+                patterned_rgb(width, height, 197, 29),
+                pseudo_random_rgb(width, height, 0x105 + index as u64),
+            ];
+            for rgb in &patterns {
+                let expected = resize_area_rgb_full_horiz_reference(rgb, width, height, nw, nh, 4);
+                for workers in [1usize, 2, 3, 4, 8] {
+                    let got = resize_area_rgb(rgb, width, height, nw, nh, workers).unwrap();
+                    assert_eq!(
+                        got, expected,
+                        "{width}x{height}->{nw}x{nh} workers={workers}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_streaming_computes_only_vertical_tap_source_rows() {
+        use std::collections::BTreeSet;
+        use std::sync::Mutex;
+
+        let (width, height, nw, nh) = (101usize, 300usize, 64usize, 280usize);
+        let rgb = pseudo_random_rgb(width, height, 0x105);
+        let ty = axis_taps(height, nh);
+        let needed: BTreeSet<usize> = ty.iter().flatten().map(|&(sy, _)| sy).collect();
+
+        for workers in [1usize, 4] {
+            let calls = Mutex::new(Vec::<usize>::new());
+            let out = resize_area_streaming(&rgb, width, height, nw, nh, workers, |sy| {
+                calls.lock().unwrap().push(sy);
+            })
+            .unwrap();
+            let calls = calls.into_inner().unwrap();
+            let computed: BTreeSet<usize> = calls.iter().copied().collect();
+            assert_eq!(
+                computed, needed,
+                "workers={workers}: only rows referenced by ty may be computed"
+            );
+            assert!(
+                calls.len() <= needed.len() * 2,
+                "workers={workers}: cache should avoid per-output-row full recomputation, got {} calls for {} rows",
+                calls.len(),
+                needed.len()
+            );
+            assert_eq!(
+                out,
+                resize_area_rgb_full_horiz_reference(&rgb, width, height, nw, nh, 4),
+                "workers={workers}"
+            );
         }
     }
 
