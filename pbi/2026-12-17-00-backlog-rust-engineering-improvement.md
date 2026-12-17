@@ -115,6 +115,11 @@ RICE スコア = (Reach × Impact × Confidence) / Effort。
 - PBI-101: 直列 `load_models` の panic を `BackendInit` に、`warmup` の recognizer panic を `Inference` に変換。両モード・非文字列 payload のテストを追加。PR #115（コミット `94bb644`）。
 - PBI-102: `from_bytes` に資産ごとの 64 MiB / 8 MiB 上限を追加し、境界テストと公開 API テストを追加。PR #114（コミット `c2a9022`）。
 
+### Wave 2（2026-12-17）
+
+- PBI-103: `DetectorLogits` / `RecognizerOutput` / `LogitsBuffer` を導入し、tract の `TValue` を所有変換してフルコピーを廃止。形状・長さ検証とエラー文言を維持し、ort は 1 回コピー。予算式と保守的 2 倍計上の doc を更新。PR #119（コミット `13937f1`）。実モデル計測の `docs/eval/` 記録は未実施。
+- PBI-105: letterbox 非整数倍率ダウンスケールの全高 `horiz` バッファを廃止し、出力行が参照する元行のみを per-worker キャッシュで水平計算して合成。旧参照実装とのビット一致テストを追加。PR #118（コミット `dae1b07`）。大画像の計測記録は未実施。
+
 ## フェーズD: 共通検証ゲート
 
 各 PBI 完了時に以下を実行する（feature を触る PBI では該当組み合わせを追加）:

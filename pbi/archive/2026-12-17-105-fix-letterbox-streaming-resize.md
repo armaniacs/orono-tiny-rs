@@ -104,5 +104,5 @@ grep -n "fn resize_area_rgb\|Vec<f32>\|horiz" -A45 src/detect/letterbox.rs
 - [x] 非整数倍率パスの全高 `horiz` バッファが消えている
 - [x] 既存・追加の全バッファ一致テストと必須チェックが通る
 - [ ] 計測結果が `docs/eval/` に記録されている
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] ドキュメント（コメント / CHANGELOG 必要時）更新済み
