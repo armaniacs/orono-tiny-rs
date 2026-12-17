@@ -3,6 +3,8 @@
 mod ctc;
 mod rectify;
 
+use std::collections::HashMap;
+
 use image::DynamicImage;
 
 use crate::backend::{
@@ -207,21 +209,25 @@ pub(crate) fn plan_batches(
     // Groups keep first-seen order so backend calls are deterministic. The
     // boolean records whether the bucket contains more than one original frame
     // length; only those groups need to stay together to realize batching.
+    // `group_indices` maps each shape key to its index in `groups` so lookup is
+    // O(1); iteration still walks `groups` to preserve first-seen order.
     let mut groups: Vec<((Orientation, usize), Vec<usize>, bool)> = Vec::new();
+    let mut group_indices: HashMap<(Orientation, usize), usize> = HashMap::new();
     for (index, (line, frames)) in lines.iter().zip(crop_frames).enumerate() {
         if let Some(frames) = *frames {
             let key = (line.orientation, grouping.frames(frames));
-            match groups.iter_mut().find(|(k, _, _)| *k == key) {
-                Some((_, members, mixed_frames)) => {
-                    if let Some(&first) = members.first() {
-                        let first_frames = crop_frames.get(first).copied().flatten();
-                        if first_frames != Some(frames) {
-                            *mixed_frames = true;
-                        }
+            if let Some(&group_index) = group_indices.get(&key) {
+                let (_, members, mixed_frames) = &mut groups[group_index];
+                if let Some(&first) = members.first() {
+                    let first_frames = crop_frames.get(first).copied().flatten();
+                    if first_frames != Some(frames) {
+                        *mixed_frames = true;
                     }
-                    members.push(index);
                 }
-                None => groups.push((key, vec![index], false)),
+                members.push(index);
+            } else {
+                group_indices.insert(key, groups.len());
+                groups.push((key, vec![index], false));
             }
         }
     }
@@ -2590,6 +2596,236 @@ mod tests {
         let empty = plan_for(&lines, &[None, None], Grouping::Bucket, 32, 4, HUGE_BUDGET).unwrap();
         assert!(empty.batches.is_empty());
         assert_eq!(empty.inflight, 4);
+    }
+
+    /// Reference O(n^2) grouping implementation kept in tests to pin the
+    /// linear `plan_batches` output (batches, order, inflight and errors).
+    fn reference_plan_batches(
+        lines: &[DetectedLine],
+        crop_frames: &[Option<usize>],
+        config: &OronoConfig,
+        grouping: Grouping,
+        parallelism: usize,
+        budget: MemoryBudget,
+    ) -> Result<BatchPlan, OronoError> {
+        let mut groups: Vec<((Orientation, usize), Vec<usize>, bool)> = Vec::new();
+        for (index, (line, frames)) in lines.iter().zip(crop_frames).enumerate() {
+            if let Some(frames) = *frames {
+                let key = (line.orientation, grouping.frames(frames));
+                match groups.iter_mut().find(|(k, _, _)| *k == key) {
+                    Some((_, members, mixed_frames)) => {
+                        if let Some(&first) = members.first() {
+                            let first_frames = crop_frames.get(first).copied().flatten();
+                            if first_frames != Some(frames) {
+                                *mixed_frames = true;
+                            }
+                        }
+                        members.push(index);
+                    }
+                    None => groups.push((key, vec![index], false)),
+                }
+            }
+        }
+        let mut batches = Vec::new();
+        for ((orientation, frames), members, mixed_frames) in &groups {
+            let parallel_chunk_size = if *mixed_frames && members.len() <= parallelism {
+                members.len()
+            } else {
+                members.len().div_ceil(parallelism).max(1)
+            };
+            let chunk_size = config
+                .max_batch_size
+                .min(parallel_chunk_size)
+                .min(max_items_within_budget(*frames, budget.retained))
+                .max(1);
+            for chunk in members.chunks(chunk_size) {
+                if !request_retained_bytes(chunk.len(), *frames)
+                    .is_some_and(|b| b <= budget.retained)
+                {
+                    return Err(OronoError::BudgetExceeded(format!(
+                        "a recognizer request of {} line(s) x {frames} frames exceeds the {}-byte budget",
+                        chunk.len(),
+                        budget.retained
+                    )));
+                }
+                batches.push(PlannedBatch {
+                    orientation: *orientation,
+                    frames: *frames,
+                    members: chunk.to_vec(),
+                });
+            }
+        }
+        let max_request_bytes = batches
+            .iter()
+            .map(|batch| estimated_request_bytes(batch.members.len(), batch.frames))
+            .max()
+            .unwrap_or(0);
+        let inflight = inflight_window(parallelism, max_request_bytes, budget.inflight);
+        Ok(BatchPlan { batches, inflight })
+    }
+
+    #[test]
+    fn plan_batches_preserves_first_seen_group_order_and_member_order_across_orientations() {
+        // Interleave three keys (H/32, V/24, V/40) and revisit each later while
+        // also mixing original frame lengths inside the 24 and 32 buckets.
+        let lines = [
+            horizontal(10.0),
+            vertical(20.0),
+            vertical(30.0),
+            horizontal(40.0),
+            vertical(50.0),
+            horizontal(60.0),
+            vertical(70.0),
+        ];
+        let frames = [
+            Some(25),
+            Some(24),
+            Some(33),
+            Some(26),
+            Some(23),
+            Some(27),
+            Some(39),
+        ];
+        let plan = plan_for(&lines, &frames, Grouping::Bucket, 4, 8, HUGE_BUDGET).unwrap();
+        assert_eq!(
+            planned_shapes(&plan),
+            vec![
+                (Orientation::Horizontal, 32, vec![0, 3, 5]),
+                (Orientation::Vertical, 24, vec![1, 4]),
+                (Orientation::Vertical, 40, vec![2, 6]),
+            ]
+        );
+
+        // Exact grouping splits by true frame count, still in first-seen order.
+        let exact = plan_for(&lines, &frames, Grouping::Exact, 8, 8, HUGE_BUDGET).unwrap();
+        assert_eq!(
+            planned_shapes(&exact),
+            vec![
+                (Orientation::Horizontal, 25, vec![0]),
+                (Orientation::Vertical, 24, vec![1]),
+                (Orientation::Vertical, 33, vec![2]),
+                (Orientation::Horizontal, 26, vec![3]),
+                (Orientation::Vertical, 23, vec![4]),
+                (Orientation::Horizontal, 27, vec![5]),
+                (Orientation::Vertical, 39, vec![6]),
+            ]
+        );
+    }
+
+    #[test]
+    fn plan_batches_matches_reference_for_many_lines_and_errors() {
+        let mut lines = Vec::with_capacity(1000);
+        let mut crop_frames = Vec::with_capacity(1000);
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 32) as usize
+        };
+        for index in 0..1000 {
+            let orientation = if next() % 2 == 0 {
+                Orientation::Horizontal
+            } else {
+                Orientation::Vertical
+            };
+            let line = match orientation {
+                Orientation::Horizontal => horizontal(index as f32),
+                Orientation::Vertical => vertical(index as f32),
+            };
+            lines.push(line);
+            let frames = if next() % 10 == 0 {
+                None
+            } else {
+                // 1..=64 frames yields several buckets and mixed lengths within
+                // buckets (for example 25..=32 in the 32-frame bucket).
+                Some(1 + next() % 64)
+            };
+            crop_frames.push(frames);
+        }
+
+        let retained_small = request_retained_bytes(2, 32).unwrap();
+        for &(grouping, max_batch_size, parallelism, budget) in &[
+            (Grouping::Bucket, 32, 4, HUGE_BUDGET),
+            (Grouping::Bucket, 7, 3, HUGE_BUDGET),
+            (Grouping::Bucket, 1, 1, HUGE_BUDGET),
+            (Grouping::Exact, 32, 8, HUGE_BUDGET),
+            (
+                Grouping::Bucket,
+                32,
+                4,
+                MemoryBudget {
+                    inflight: RECOGNIZER_INFLIGHT_BUDGET_BYTES,
+                    retained: usize::MAX,
+                },
+            ),
+            (
+                Grouping::Bucket,
+                32,
+                4,
+                MemoryBudget {
+                    inflight: usize::MAX,
+                    retained: retained_small,
+                },
+            ),
+            (
+                Grouping::Exact,
+                32,
+                4,
+                MemoryBudget {
+                    inflight: usize::MAX,
+                    retained: retained_small,
+                },
+            ),
+        ] {
+            let config = OronoConfig {
+                max_batch_size,
+                ..OronoConfig::default()
+            };
+            let expected = reference_plan_batches(
+                &lines,
+                &crop_frames,
+                &config,
+                grouping,
+                parallelism,
+                budget,
+            )
+            .map_err(|err| err.to_string());
+            let actual = plan_batches(&lines, &crop_frames, &config, grouping, parallelism, budget)
+                .map_err(|err| err.to_string());
+            assert_eq!(
+                actual, expected,
+                "mismatch for grouping={grouping:?}, max_batch_size={max_batch_size}, \
+                 parallelism={parallelism}, budget={budget:?}"
+            );
+        }
+
+        // Explicit budget-too-small error parity.
+        let error_budget = MemoryBudget {
+            inflight: usize::MAX,
+            retained: request_retained_bytes(1, 64).unwrap() - 1,
+        };
+        let expected = reference_plan_batches(
+            &lines,
+            &crop_frames,
+            &OronoConfig::default(),
+            Grouping::Exact,
+            4,
+            error_budget,
+        )
+        .unwrap_err()
+        .to_string();
+        let actual = plan_batches(
+            &lines,
+            &crop_frames,
+            &OronoConfig::default(),
+            Grouping::Exact,
+            4,
+            error_budget,
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(actual, expected);
     }
 
     /// Real-model bucket/exact parity check (ignored by default).
