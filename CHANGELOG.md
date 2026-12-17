@@ -14,6 +14,7 @@ No breaking API changes. These internal changes keep public APIs, normal output,
 - **RGB ページから行 crop を直接サンプリング**: 認識時の全ページグレースケール変換を廃止し、各行の射影変換で RGB の 4 近傍から BT.601 グレーを計算して補間するようにしました。最大 134 MB のページ全体バッファと全画素走査を削減し、crop の値は従来の全ページグレー変換経路とビット一致します（PBI-100）。
 - **推論ロジットのフルコピーを廃止**: 検出器・認識器の出力を所有バッファ型（`DetectorLogits` / `RecognizerOutput` / `LogitsBuffer`）で受け渡し、`tract` の `TValue` から所有データを直接取り出すようにしました。形状・データ長の検証と出力・エラー文言は維持し、`ort` は従来どおり借用出力から 1 回コピーします。バッチ予算の 2 倍計上は保守的余裕として維持しています（PBI-103）。
 - **letterbox の面積平均リサイズを行ストリーミング化**: 非整数倍率ダウンスケールでページ全高の水平パス中間 `Vec<f32>` を確保せず、出力行が参照する元行だけを小さなキャッシュで計算して垂直合成するようにしました。整数倍率・拡大分岐と `for_each_row_chunk_mut` の並列契約は不変で、出力テンソルと valid マスクは従来とビット一致します（PBI-105）。
+- **ページ準備を単一の検証済みページ型へ集約**: `RgbPage` と入力上限・`check_input_size` を中立モジュール `src/page.rs` へ移し、所有型 `PreparedPage` を導入しました。`recognize` / `detect` / `recognize_detected` の入口で重複していた `check_input_size` → `to_rgb8` → 長さ不変条件確認を `PreparedPage::from_dynamic` に集約し、内部境界は検証済みページを受け取って再検証しません。`to_rgb8()` の回数・エラー順序・出力・公開 API は不変です（PBI-107）。
 - **`plan_batches` のグルーピングを線形化**: バッチ計画のグループ探索を `HashMap` によるインデックス引きへ変更し、初出順・メンバー順・mixed 判定・チャンク・予算・エラー挙動を維持しました。行数に対する計算量を O(n²) から O(n) にします（PBI-106）。
 
 ### Fixed
