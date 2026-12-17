@@ -35,9 +35,10 @@ pub struct OronoConfig {
     /// most 4) inference calls run concurrently. Concurrency is further bounded
     /// by an internal 256 MiB inflight budget using a working-set multiplier of 6.
     /// Independently, a separate 256 MiB budget bounds the rectified crops of the
-    /// whole page and one request's input plus logits (counted twice for the
-    /// `to_vec` copy); batches are shrunk to fit, and inputs that cannot fit
-    /// return [`crate::OronoError::BudgetExceeded`] before any crop is allocated.
+    /// whole page and one request's input plus logits (logits are counted twice
+    /// as conservative headroom, even though backends now hand over owned
+    /// logits); batches are shrunk to fit, and inputs that cannot fit return
+    /// [`crate::OronoError::BudgetExceeded`] before any crop is allocated.
     /// See section 10 of the [evaluation report](https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-12-ppocrv6-comparison.md) for measured
     /// peak RSS and the estimation formula.
     ///
@@ -431,7 +432,12 @@ mod tests {
 
     #[test]
     fn max_batch_size_doc_matches_internal_constants() {
-        let src = include_str!("config.rs")
+        let source = include_str!("config.rs");
+        let doc = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("config.rs has a test module");
+        let src = doc
             .replace("///", " ")
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -442,6 +448,8 @@ mod tests {
         assert!(src.contains(&format!("at most {workers})")));
         assert!(src.contains(&format!("{budget_mib} MiB inflight budget")));
         assert!(src.contains(&format!("multiplier of {multiplier}.")));
+        assert!(src.contains("logits are counted twice as conservative headroom"));
+        assert!(!src.contains("to_vec"));
     }
 
     #[test]

@@ -265,16 +265,20 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    use crate::backend::{InferenceBackend, VOCAB_SIZE};
+    use crate::backend::{DetectorLogits, InferenceBackend, RecognizerOutput, VOCAB_SIZE};
     use crate::config::OronoConfig;
     use crate::types::Orientation;
 
     fn engine(calls: &Arc<AtomicUsize>) -> OronoOcr {
         struct SharedBackend(Arc<AtomicUsize>);
         impl InferenceBackend for SharedBackend {
-            fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+            fn run_detector(
+                &self,
+                _x: &[f32],
+                _valid: &[bool],
+            ) -> Result<DetectorLogits, OronoError> {
                 self.0.fetch_add(1, Ordering::SeqCst);
-                Ok(vec![0.0; 2 * 1024 * 1024])
+                Ok(vec![0.0; 2 * 1024 * 1024].into())
             }
 
             fn run_recognizer(
@@ -283,8 +287,8 @@ mod tests {
                 batch: usize,
                 frames: usize,
                 _x: &[f32],
-            ) -> Result<(usize, Vec<f32>), OronoError> {
-                Ok((frames, vec![0.0; batch * frames * VOCAB_SIZE]))
+            ) -> Result<RecognizerOutput, OronoError> {
+                Ok((frames, vec![0.0; batch * frames * VOCAB_SIZE]).into())
             }
         }
         OronoOcr::from_backend(
@@ -330,7 +334,7 @@ mod tests {
             self.supports_parallel_pages
         }
 
-        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<DetectorLogits, OronoError> {
             let mut active = self
                 .active
                 .lock()
@@ -347,7 +351,7 @@ mod tests {
             }
             *active -= 1;
             self.ready.notify_all();
-            Ok(vec![0.0; 2 * 1024 * 1024])
+            Ok(vec![0.0; 2 * 1024 * 1024].into())
         }
 
         fn run_recognizer(
@@ -356,8 +360,8 @@ mod tests {
             batch: usize,
             frames: usize,
             _x: &[f32],
-        ) -> Result<(usize, Vec<f32>), OronoError> {
-            Ok((frames, vec![0.0; batch * frames * VOCAB_SIZE]))
+        ) -> Result<RecognizerOutput, OronoError> {
+            Ok((frames, vec![0.0; batch * frames * VOCAB_SIZE]).into())
         }
     }
 

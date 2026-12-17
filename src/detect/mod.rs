@@ -173,6 +173,7 @@ pub(crate) fn detect_lines_on_rgb(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::{DetectorLogits, RecognizerOutput};
     use crate::OronoOcr;
 
     const SIZE: usize = KOUME_INPUT_SIZE;
@@ -198,8 +199,8 @@ mod tests {
     }
 
     impl InferenceBackend for PaintedBackend {
-        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
-            Ok(self.logits.clone())
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<DetectorLogits, OronoError> {
+            Ok(self.logits.clone().into())
         }
 
         fn run_recognizer(
@@ -208,7 +209,7 @@ mod tests {
             _batch: usize,
             _frames: usize,
             _x: &[f32],
-        ) -> Result<(usize, Vec<f32>), OronoError> {
+        ) -> Result<RecognizerOutput, OronoError> {
             Err(OronoError::Inference("not used".to_string()))
         }
     }

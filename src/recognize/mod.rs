@@ -5,7 +5,9 @@ mod rectify;
 
 use image::DynamicImage;
 
-use crate::backend::{InferenceBackend, RecognizerBatch, KIBINAGO_FRAME_WIDTH, VOCAB_SIZE};
+use crate::backend::{
+    InferenceBackend, RecognizerBatch, RecognizerOutput, KIBINAGO_FRAME_WIDTH, VOCAB_SIZE,
+};
 use crate::config::OronoConfig;
 use crate::error::OronoError;
 use crate::parallel::map_ordered;
@@ -42,9 +44,9 @@ pub(crate) const RECOGNIZER_INFLIGHT_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 /// Budget for memory that cannot be split across requests.
 ///
 /// Bounds the sum of all rectified crops (checked before any crop is allocated)
-/// and one request's packed input plus logits, counting the logits twice because
-/// backends copy them with `to_vec`. Batches are shrunk to fit; inputs that
-/// cannot fit return [`OronoError::BudgetExceeded`].
+/// and one request's packed input plus logits, counting the logits twice as
+/// conservative headroom now that backends hand over owned logits. Batches are
+/// shrunk to fit; inputs that cannot fit return [`OronoError::BudgetExceeded`].
 pub(crate) const RECOGNIZER_RETAINED_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
 /// Bytes of one rectified crop with `frames` frames, or `None` on overflow.
@@ -54,8 +56,8 @@ fn crop_bytes(frames: usize) -> Option<usize> {
         .checked_mul(std::mem::size_of::<f32>())
 }
 
-/// Bytes held by one request of `batch` items: packed input plus logits and
-/// their `to_vec` copy. `None` on overflow.
+/// Bytes held by one request of `batch` items: packed input plus logits counted
+/// twice as conservative headroom. `None` on overflow.
 fn request_retained_bytes(batch: usize, frames: usize) -> Option<usize> {
     let input = crop_bytes(frames)?.checked_mul(batch)?;
     let logits = batch
@@ -421,7 +423,7 @@ fn pack_requests(
 
 /// Validates one backend output for `batch` and decodes it into per-line results.
 fn decode_batch_output(
-    output: Result<(usize, Vec<f32>), OronoError>,
+    output: Result<RecognizerOutput, OronoError>,
     batch: &PlannedBatch,
     lines: &[DetectedLine],
     crops: &[Option<rectify::RectifiedLine>],
@@ -430,7 +432,7 @@ fn decode_batch_output(
     results: &mut [(String, f32)],
 ) -> Result<(), OronoError> {
     let members = &batch.members;
-    let (steps, logits) = output?;
+    let RecognizerOutput { steps, logits } = output?;
     // The request as a whole produced no time steps, so no line can be
     // named; per-line context starts below, where slots map to `lines`.
     if steps == 0 {
@@ -654,6 +656,7 @@ fn recognize_lines_on_rgb_with_options(
 mod tests {
     use super::ctc::tests::test_vocab;
     use super::*;
+    use crate::backend::DetectorLogits;
     use crate::OronoOcr;
 
     type Calls = std::sync::Arc<std::sync::Mutex<Vec<(Orientation, usize, usize, usize)>>>;
@@ -681,7 +684,7 @@ mod tests {
             self.parallelism.max(1)
         }
 
-        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<DetectorLogits, OronoError> {
             Err(OronoError::Inference("unused".to_string()))
         }
 
@@ -691,7 +694,7 @@ mod tests {
             batch: usize,
             frames: usize,
             x: &[f32],
-        ) -> Result<(usize, Vec<f32>), OronoError> {
+        ) -> Result<RecognizerOutput, OronoError> {
             if self.fail {
                 return Err(OronoError::Inference("must not be called".to_string()));
             }
@@ -707,7 +710,7 @@ mod tests {
                 // Steps that cannot be multiplied by VOCAB_SIZE: returns no
                 // logits so the production overflow check is exercised without
                 // allocating a huge buffer here.
-                return Ok((usize::MAX, Vec::new()));
+                return Ok((usize::MAX, Vec::new()).into());
             }
             let mut logits = vec![-1.0f32; batch * steps * VOCAB_SIZE];
             for item in 0..batch {
@@ -738,13 +741,13 @@ mod tests {
             if self.wrong_length {
                 logits.pop();
             }
-            Ok((steps, logits))
+            Ok((steps, logits).into())
         }
 
         fn run_recognizer_batches(
             &self,
             batches: Vec<RecognizerBatch>,
-        ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
+        ) -> Vec<Result<RecognizerOutput, OronoError>> {
             if let Some(sizes) = &self.batch_sizes {
                 sizes.lock().unwrap().push(batches.len());
             }
@@ -776,7 +779,7 @@ mod tests {
             self.parallelism.max(1)
         }
 
-        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<DetectorLogits, OronoError> {
             Err(OronoError::Inference("unused".to_string()))
         }
 
@@ -786,7 +789,7 @@ mod tests {
             batch: usize,
             frames: usize,
             x: &[f32],
-        ) -> Result<(usize, Vec<f32>), OronoError> {
+        ) -> Result<RecognizerOutput, OronoError> {
             self.calls
                 .lock()
                 .unwrap()
@@ -806,7 +809,7 @@ mod tests {
                     }
                 }
             }
-            Ok((steps, logits))
+            Ok((steps, logits).into())
         }
     }
 
@@ -1068,7 +1071,7 @@ mod tests {
             2
         }
 
-        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<DetectorLogits, OronoError> {
             Err(OronoError::Inference("unused".to_string()))
         }
 
@@ -1078,7 +1081,7 @@ mod tests {
             _batch: usize,
             _frames: usize,
             _x: &[f32],
-        ) -> Result<(usize, Vec<f32>), OronoError> {
+        ) -> Result<RecognizerOutput, OronoError> {
             panic!("simulated recognizer panic");
         }
     }
