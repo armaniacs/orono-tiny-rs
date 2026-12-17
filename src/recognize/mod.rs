@@ -102,16 +102,75 @@ fn max_items_within_budget(frames: usize, budget: usize) -> usize {
 /// PBI-21 measured 3.6x-6.4x for 32-frame batches; use the conservative end.
 pub(crate) const TRACT_WORKING_SET_MULTIPLIER: usize = 6;
 
+/// Maximum number of polygon vertices accepted for one detected line.
+///
+/// The Koume detector approximates PSE contours on a 1024x1024 canvas, so real
+/// outputs are far below this bound; the limit caps caller-supplied line lists
+/// before polygons are cloned into filters and output lines.
+pub(crate) const MAX_POLYGON_POINTS: usize = 16_384;
+
+/// Aggregate byte cap for all input line polygons before cloning.
+pub(crate) const MAX_TOTAL_POLYGON_BYTES: usize = 64 * 1024 * 1024;
+
+/// Bytes held by one polygon with `points` vertices; `None` on overflow.
+fn polygon_bytes(points: usize) -> Option<usize> {
+    points.checked_mul(std::mem::size_of::<[f32; 2]>())
+}
+
+/// Rejects oversized line polygons before any clone or recognition work.
+fn check_polygon_budget_with_limit(
+    lines: &[DetectedLine],
+    total_limit: usize,
+) -> Result<(), OronoError> {
+    let mut total = 0usize;
+    for (index, line) in lines.iter().enumerate() {
+        if line.polygon.len() > MAX_POLYGON_POINTS {
+            return Err(OronoError::BudgetExceeded(format!(
+                "line {index} polygon has {} points, exceeding the {MAX_POLYGON_POINTS}-point limit",
+                line.polygon.len()
+            )));
+        }
+        let bytes = polygon_bytes(line.polygon.len()).ok_or_else(|| {
+            OronoError::BudgetExceeded(format!(
+                "line {index} polygon size overflows the addressable budget"
+            ))
+        })?;
+        total = total
+            .checked_add(bytes)
+            .filter(|&value| value <= total_limit)
+            .ok_or_else(|| {
+                OronoError::BudgetExceeded(format!(
+                    "line polygons exceed the {total_limit}-byte budget; split the input into fewer lines"
+                ))
+            })?;
+    }
+    Ok(())
+}
+
+fn check_polygon_budget(lines: &[DetectedLine]) -> Result<(), OronoError> {
+    check_polygon_budget_with_limit(lines, MAX_TOTAL_POLYGON_BYTES)
+}
+
 /// Approximate transient bytes for one recognizer request.
 ///
 /// Covers the packed input, the returned logits and the `tract` working set.
 /// The estimate is deliberately conservative: it is used only to bound
-/// concurrency, never to change batching or outputs.
+/// concurrency, never to change batching or outputs. Extreme values saturate
+/// at `usize::MAX` so debug builds cannot overflow.
 fn estimated_request_bytes(batch: usize, frames: usize) -> usize {
-    let pixels_per_item = frames * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE;
-    let input = batch * pixels_per_item * std::mem::size_of::<f32>();
-    let logits = batch * frames * VOCAB_SIZE * std::mem::size_of::<f32>();
-    (input + logits) * TRACT_WORKING_SET_MULTIPLIER
+    let pixels_per_item = frames
+        .saturating_mul(KIBINAGO_FRAME_WIDTH)
+        .saturating_mul(crate::backend::KIBINAGO_SHORT_SIDE);
+    let input = batch
+        .saturating_mul(pixels_per_item)
+        .saturating_mul(std::mem::size_of::<f32>());
+    let logits = batch
+        .saturating_mul(frames)
+        .saturating_mul(VOCAB_SIZE)
+        .saturating_mul(std::mem::size_of::<f32>());
+    input
+        .saturating_add(logits)
+        .saturating_mul(TRACT_WORKING_SET_MULTIPLIER)
 }
 
 /// Caps concurrent recognizer requests to the memory budget and parallelism.
@@ -384,7 +443,7 @@ fn validate_lines(
     retained_budget: usize,
 ) -> Result<(), OronoError> {
     if width == 0 || height == 0 {
-        return Ok(());
+        return check_polygon_budget(lines);
     }
     for (index, line) in lines.iter().enumerate() {
         if rectify::is_degenerate(&line.quad, line.orientation) {
@@ -394,6 +453,7 @@ fn validate_lines(
             )));
         }
     }
+    check_polygon_budget(lines)?;
     check_crops_budget(
         lines
             .iter()
@@ -1457,6 +1517,82 @@ mod tests {
         assert_eq!(one, expected);
         assert_eq!(estimated_request_bytes(2, 1), 2 * one);
         assert_eq!(estimated_request_bytes(1, 2), 2 * one);
+    }
+
+    #[test]
+    fn estimated_request_bytes_saturates_on_extreme_inputs_without_panicking() {
+        assert_eq!(estimated_request_bytes(usize::MAX, usize::MAX), usize::MAX);
+        assert_eq!(estimated_request_bytes(usize::MAX, 1), usize::MAX);
+        assert_eq!(estimated_request_bytes(1, usize::MAX), usize::MAX);
+        assert_eq!(
+            inflight_window(
+                4,
+                estimated_request_bytes(usize::MAX, usize::MAX),
+                RECOGNIZER_INFLIGHT_BUDGET_BYTES
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn polygon_budget_limits_per_line_and_total_with_checked_bytes() {
+        let line = horizontal(10.0);
+        assert_eq!(line.polygon.len(), 4);
+        assert!(check_polygon_budget_with_limit(std::slice::from_ref(&line), 32).is_ok());
+        assert!(matches!(
+            check_polygon_budget_with_limit(std::slice::from_ref(&line), 31),
+            Err(OronoError::BudgetExceeded(_))
+        ));
+        assert!(check_polygon_budget_with_limit(&[line.clone(), line.clone()], 64).is_ok());
+        assert!(matches!(
+            check_polygon_budget_with_limit(&[line.clone(), line.clone()], 63),
+            Err(OronoError::BudgetExceeded(_))
+        ));
+
+        let mut at_cap = line.clone();
+        at_cap.polygon = vec![[0.0f32, 0.0]; MAX_POLYGON_POINTS];
+        assert!(check_polygon_budget(&[at_cap]).is_ok());
+
+        let mut oversized = line;
+        oversized.polygon = vec![[0.0f32, 0.0]; MAX_POLYGON_POINTS + 1];
+        let err = check_polygon_budget(&[oversized]).unwrap_err();
+        assert!(
+            matches!(&err, OronoError::BudgetExceeded(message)
+                if message.contains("points") && message.contains("limit")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn oversized_line_polygon_is_rejected_before_recognition_and_ruby_filter() {
+        for config in [
+            OronoConfig::default(),
+            OronoConfig::default().with_exclude_ruby_lines(true),
+        ] {
+            let mut ocr = OronoOcr::from_backend(
+                Box::new(RecordingBackend {
+                    fail: true,
+                    ..RecordingBackend::default()
+                }),
+                config,
+            )
+            .expect("valid config must construct")
+            .with_vocab(test_vocab());
+            let mut line = horizontal(150.0);
+            line.polygon = vec![[0.0f32, 0.0]; MAX_POLYGON_POINTS + 1];
+            let err = ocr.recognize_detected(&page(), &[line]).unwrap_err();
+            assert!(matches!(err, OronoError::BudgetExceeded(_)), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn oversized_polygon_is_rejected_even_for_zero_sized_image() {
+        let mut ocr = engine(RecordingBackend::default(), 32);
+        let empty = DynamicImage::ImageLuma8(image::GrayImage::new(0, 0));
+        let mut line = horizontal(10.0);
+        line.polygon = vec![[0.0f32, 0.0]; MAX_POLYGON_POINTS + 1];
+        let err = ocr.recognize_detected(&empty, &[line]).unwrap_err();
+        assert!(matches!(err, OronoError::BudgetExceeded(_)), "{err:?}");
     }
 
     #[test]

@@ -20,6 +20,7 @@ No breaking API changes. These internal changes keep public APIs, normal output,
 ### Fixed
 
 - **モデル読み込みと warmup の panic を `OronoError` に変換**: 単一コア相当の直列 `load_models` 経路でもローダーの panic を `BackendInit` に変換し、`OronoOcr::warmup` の recognizer 呼び出しの panic を `Inference` に変換するようにしました。並列経路と同じメッセージ形式を維持します。公開 API・成功時の挙動は変更していません（PBI-101）。
+- **`recognize_detected` の行 polygon 上限とメモリ見積もりの checked 化**: 1 行あたり 16,384 頂点・合計 64 MiB の polygon 上限を複製前に検査し、超過時は既存の `BudgetExceeded` で拒否するようにしました。ルビ除外・複製より前に検証し、0 寸法ページでも適用します。また `estimated_request_bytes` の乗算・加算を飽和演算にして極端な入力でも debug ビルドで overflow panic しないようにしました（PBI-108）。
 - **download の一時ファイル作成・キャッシュ先・リダイレクト長を強化**: `.part` を `create_new` の排他作成（衝突時は一意名で再試行）にし、既存ファイル・シンボリックリンクを追従・上書きしないようにしました。Unix では新規キャッシュディレクトリ 0700・一時ファイル 0600、共有 `env::temp_dir()` フォールバックを廃止して `ORONO_CACHE_DIR` 設定を促す Download エラーを返します（既存の明示キャッシュ・環境変数・OS 標準キャッシュ経路は不変）。リダイレクト `Location` ヘッダは 8 KiB 超を拒否します（PBI-104）。
 - **`from_bytes` に資産ごとのサイズ上限を適用**: `from_dir` と同様に、検出器・認識器は 64 MiB、`vocab.json` は 8 MiB を超える入力を SHA-256 検証やパース前に `ModelFormat` で拒否するようにしました。`verify_sha256` の有無にかかわらず適用され、0 バイト ONNX の既存エラー理由は維持します（PBI-102）。
 
