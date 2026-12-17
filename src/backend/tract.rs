@@ -562,7 +562,11 @@ where
     H: Send,
 {
     if !parallel {
-        return Ok((detector()?, vertical()?, horizontal()?));
+        return Ok((
+            run_loader(detector)?,
+            run_loader(vertical)?,
+            run_loader(horizontal)?,
+        ));
     }
     let joined = std::thread::scope(|scope| {
         let detector = scope.spawn(detector);
@@ -577,15 +581,30 @@ where
     ))
 }
 
+/// Label shared by the serial and parallel loader panic conversions.
+const LOADER_PANIC_LABEL: &str = "model loading thread panicked";
+
+/// Converts a loader panic payload into [`OronoError::BackendInit`].
+fn loader_panic(payload: &(dyn std::any::Any + Send)) -> OronoError {
+    OronoError::BackendInit(crate::parallel::labelled_panic_message(
+        LOADER_PANIC_LABEL,
+        payload,
+    ))
+}
+
+/// Runs one loader on the calling thread, turning a panic into `BackendInit`
+/// with the same label and payload formatting as the parallel path.
+fn run_loader<T>(loader: impl FnOnce() -> Result<T, OronoError>) -> Result<T, OronoError> {
+    // AssertUnwindSafe: after a panic the caller propagates the error and
+    // discards any partial initialization state; nothing is observed post-panic.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(loader))
+        .map_err(|payload| loader_panic(payload.as_ref()))?
+}
+
 fn loader_result<T>(result: std::thread::Result<Result<T, OronoError>>) -> Result<T, OronoError> {
     match result {
         Ok(loaded) => loaded,
-        Err(payload) => Err(OronoError::BackendInit(
-            crate::parallel::labelled_panic_message(
-                "model loading thread panicked",
-                payload.as_ref(),
-            ),
-        )),
+        Err(payload) => Err(loader_panic(payload.as_ref())),
     }
 }
 
@@ -1889,20 +1908,74 @@ mod tests {
 
     #[test]
     fn load_models_turns_a_panicking_loader_into_a_backend_error() {
-        let result = load_models(
-            true,
-            || Ok(()),
-            || -> Result<(), OronoError> { panic!("boom") },
-            || Ok(()),
-        );
-        match result {
-            Err(OronoError::BackendInit(message)) => {
-                assert!(
-                    message.contains("panicked") && message.contains("boom"),
-                    "{message}"
-                )
+        for parallel in [false, true] {
+            let result = load_models(
+                parallel,
+                || Ok(()),
+                || -> Result<(), OronoError> { panic!("boom") },
+                || Ok(()),
+            );
+            match result {
+                Err(OronoError::BackendInit(message)) => {
+                    assert_eq!(
+                        message, "model loading thread panicked: boom",
+                        "parallel={parallel}"
+                    );
+                }
+                other => panic!("parallel={parallel}: expected BackendInit, got {other:?}"),
             }
-            other => panic!("expected BackendInit, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn load_models_keeps_first_failure_order_with_mixed_panics_and_errors() {
+        for parallel in [false, true] {
+            let detector_err = load_models(
+                parallel,
+                || Err::<(), _>(load_err("detector")),
+                || -> Result<(), OronoError> { panic!("vertical panic") },
+                || -> Result<(), OronoError> { panic!("horizontal panic") },
+            );
+            assert!(
+                matches!(detector_err, Err(OronoError::BackendInit(ref m)) if m == "detector"),
+                "parallel={parallel}: {detector_err:?}"
+            );
+
+            let vertical_panic = load_models(
+                parallel,
+                || Ok(()),
+                || -> Result<(), OronoError> { panic!("vertical panic") },
+                || Err::<(), _>(load_err("horizontal")),
+            );
+            assert!(
+                matches!(
+                    vertical_panic,
+                    Err(OronoError::BackendInit(ref m))
+                        if m == "model loading thread panicked: vertical panic"
+                ),
+                "parallel={parallel}: {vertical_panic:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_models_preserves_non_string_panic_payload_message_in_both_modes() {
+        for parallel in [false, true] {
+            let result = load_models(
+                parallel,
+                || Ok(()),
+                || Ok(()),
+                || -> Result<(), OronoError> { std::panic::panic_any(42u8) },
+            );
+            match result {
+                Err(OronoError::BackendInit(message)) => {
+                    assert_eq!(
+                        message, "model loading thread panicked: non-string panic payload",
+                        "parallel={parallel}"
+                    );
+                }
+                other => panic!("parallel={parallel}: expected BackendInit, got {other:?}"),
+            }
         }
     }
 

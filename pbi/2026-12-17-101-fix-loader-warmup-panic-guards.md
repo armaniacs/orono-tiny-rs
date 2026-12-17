@@ -34,12 +34,12 @@ Scenario: 正常な読み込みと warmup の挙動は変わらない
 ```
 
 ## 受け入れ基準
-- [ ] `load_models` の `if !parallel` 経路でも各ローダーの panic を `catch_unwind` 系ヘルパで捕捉し、`BackendInit` に panic メッセージを含めて変換する
-- [ ] detector → vertical → horizontal の順で最初の失敗を返す契約を並列・直列の両方で維持する
-- [ ] `OronoOcr::warmup` の recognizer 呼び出し（detector は既存の `run_detector_guarded`）も panic を `OronoError::Inference` に変換する
-- [ ] `warmup` の detector/vertical/horizontal の処理順と、`WARMUP_FRAMES` の形状は変更しない
-- [ ] 非文字列 panic payload の扱いが既存 `panic_message` 方針と一致する
-- [ ] 公開 API・成功時の戻り値・既存テスト結果は変更しない
+- [x] `load_models` の `if !parallel` 経路でも各ローダーの panic を `catch_unwind` 系ヘルパで捕捉し、`BackendInit` に panic メッセージを含めて変換する
+- [x] detector → vertical → horizontal の順で最初の失敗を返す契約を並列・直列の両方で維持する
+- [x] `OronoOcr::warmup` の recognizer 呼び出し（detector は既存の `run_detector_guarded`）も panic を `OronoError::Inference` に変換する
+- [x] `warmup` の detector/vertical/horizontal の処理順と、`WARMUP_FRAMES` の形状は変更しない
+- [x] 非文字列 panic payload の扱いが既存 `panic_message` 方針と一致する
+- [x] 公開 API・成功時の戻り値・既存テスト結果は変更しない
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -97,8 +97,8 @@ grep -n "pub fn warmup" -A25 src/lib.rs
 - この PBI で公開エラー型の整理（PBI-95）には踏み込まない。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] 単一コア相当の直列経路と warmup に panic ガードのテストがある
-- [ ] 既存テスト・必須チェックが通る
-- [ ] コードレビュー完了
-- [ ] ドキュメント（コメント / CHANGELOG 必要時）更新済み
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] 単一コア相当の直列経路と warmup に panic ガードのテストがある
+- [x] 既存テスト・必須チェックが通る
+- [x] コードレビュー完了
+- [x] ドキュメント（コメント / CHANGELOG 必要時）更新済み
