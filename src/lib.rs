@@ -474,7 +474,7 @@ const _: fn() = || {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::VOCAB_SIZE;
+    use crate::backend::{DetectorLogits, RecognizerOutput, VOCAB_SIZE};
     use crate::vocab::Vocab;
     use std::sync::{Arc, Mutex};
 
@@ -483,11 +483,11 @@ mod tests {
     }
 
     impl InferenceBackend for MockBackend {
-        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<DetectorLogits, OronoError> {
             if self.fail_detector {
                 return Err(OronoError::Inference("simulated failure".to_string()));
             }
-            Ok(vec![0.0; 2 * 1024 * 1024])
+            Ok(vec![0.0; 2 * 1024 * 1024].into())
         }
 
         fn run_recognizer(
@@ -496,8 +496,8 @@ mod tests {
             batch: usize,
             frames: usize,
             _x: &[f32],
-        ) -> Result<(usize, Vec<f32>), OronoError> {
-            Ok((frames, vec![0.0; batch * frames * 8708]))
+        ) -> Result<RecognizerOutput, OronoError> {
+            Ok((frames, vec![0.0; batch * frames * 8708]).into())
         }
     }
 
@@ -556,10 +556,10 @@ mod tests {
     }
 
     impl InferenceBackend for PanickingRecognizerBackend {
-        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<DetectorLogits, OronoError> {
             self.detector_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(vec![0.0; 2 * 1024 * 1024])
+            Ok(vec![0.0; 2 * 1024 * 1024].into())
         }
 
         fn run_recognizer(
@@ -568,7 +568,7 @@ mod tests {
             _batch: usize,
             _frames: usize,
             _x: &[f32],
-        ) -> Result<(usize, Vec<f32>), OronoError> {
+        ) -> Result<RecognizerOutput, OronoError> {
             self.recognizer_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             match self.payload {
@@ -636,7 +636,11 @@ mod tests {
         struct SharedCalls(Arc<Mutex<Vec<Call>>>);
 
         impl InferenceBackend for SharedCalls {
-            fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+            fn run_detector(
+                &self,
+                _x: &[f32],
+                _valid: &[bool],
+            ) -> Result<DetectorLogits, OronoError> {
                 self.0.lock().unwrap().push(Call {
                     kind: "detector",
                     orientation: Orientation::Horizontal,
@@ -644,7 +648,7 @@ mod tests {
                     frames: 0,
                     input_len: 0,
                 });
-                Ok(vec![0.0; 2 * 1024 * 1024])
+                Ok(vec![0.0; 2 * 1024 * 1024].into())
             }
 
             fn run_recognizer(
@@ -653,7 +657,7 @@ mod tests {
                 batch: usize,
                 frames: usize,
                 x: &[f32],
-            ) -> Result<(usize, Vec<f32>), OronoError> {
+            ) -> Result<RecognizerOutput, OronoError> {
                 self.0.lock().unwrap().push(Call {
                     kind: "recognizer",
                     orientation,
@@ -661,7 +665,7 @@ mod tests {
                     frames,
                     input_len: x.len(),
                 });
-                Ok((frames, vec![0.0; batch * frames * VOCAB_SIZE]))
+                Ok((frames, vec![0.0; batch * frames * VOCAB_SIZE]).into())
             }
         }
 
@@ -722,8 +726,12 @@ mod tests {
         }
 
         impl InferenceBackend for PipelineBackend {
-            fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
-                Ok(self.detector_logits.clone())
+            fn run_detector(
+                &self,
+                _x: &[f32],
+                _valid: &[bool],
+            ) -> Result<DetectorLogits, OronoError> {
+                Ok(self.detector_logits.clone().into())
             }
 
             fn run_recognizer(
@@ -732,7 +740,7 @@ mod tests {
                 batch: usize,
                 frames: usize,
                 _x: &[f32],
-            ) -> Result<(usize, Vec<f32>), OronoError> {
+            ) -> Result<RecognizerOutput, OronoError> {
                 // Frame 0 peaks at token 1 ("あ"); every other frame is blank.
                 let mut logits = vec![-1.0f32; batch * frames * VOCAB_SIZE];
                 for item in 0..batch {
@@ -740,7 +748,7 @@ mod tests {
                     logits[base] = -1.0;
                     logits[base + 1] = 10.0;
                 }
-                Ok((frames, logits))
+                Ok((frames, logits).into())
             }
         }
 
@@ -1014,8 +1022,8 @@ mod tests {
     struct ContentBackend;
 
     impl InferenceBackend for ContentBackend {
-        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
-            Ok(vec![0.0; 2 * 1024 * 1024])
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<DetectorLogits, OronoError> {
+            Ok(vec![0.0; 2 * 1024 * 1024].into())
         }
 
         fn run_recognizer(
@@ -1024,7 +1032,7 @@ mod tests {
             batch: usize,
             frames: usize,
             x: &[f32],
-        ) -> Result<(usize, Vec<f32>), OronoError> {
+        ) -> Result<RecognizerOutput, OronoError> {
             let item_len =
                 frames * crate::backend::KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE;
             let steps = frames;
@@ -1035,7 +1043,7 @@ mod tests {
                 let token = 1 + (sum.to_bits() as usize % (VOCAB_SIZE - 1));
                 logits[item * steps * VOCAB_SIZE + token] = 10.0;
             }
-            Ok((steps, logits))
+            Ok((steps, logits).into())
         }
 
         fn recognizer_parallelism(&self) -> usize {
@@ -1116,11 +1124,11 @@ mod tests {
     }
 
     impl InferenceBackend for PanicOnceBackend {
-        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<DetectorLogits, OronoError> {
             if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
                 panic!("simulated worker panic");
             }
-            Ok(vec![0.0; 2 * 1024 * 1024])
+            Ok(vec![0.0; 2 * 1024 * 1024].into())
         }
 
         fn run_recognizer(
@@ -1129,8 +1137,8 @@ mod tests {
             batch: usize,
             frames: usize,
             _x: &[f32],
-        ) -> Result<(usize, Vec<f32>), OronoError> {
-            Ok((frames, vec![0.0; batch * frames * VOCAB_SIZE]))
+        ) -> Result<RecognizerOutput, OronoError> {
+            Ok((frames, vec![0.0; batch * frames * VOCAB_SIZE]).into())
         }
     }
 
@@ -1138,8 +1146,8 @@ mod tests {
     struct BlankDetectorBackend;
 
     impl InferenceBackend for BlankDetectorBackend {
-        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
-            Ok(vec![-5.0; 2 * 1024 * 1024])
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<DetectorLogits, OronoError> {
+            Ok(vec![-5.0; 2 * 1024 * 1024].into())
         }
 
         fn run_recognizer(
@@ -1148,7 +1156,7 @@ mod tests {
             _batch: usize,
             _frames: usize,
             _x: &[f32],
-        ) -> Result<(usize, Vec<f32>), OronoError> {
+        ) -> Result<RecognizerOutput, OronoError> {
             Err(OronoError::Inference("unused".to_string()))
         }
     }
@@ -1157,7 +1165,7 @@ mod tests {
     struct FixedLineBackend;
 
     impl InferenceBackend for FixedLineBackend {
-        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<DetectorLogits, OronoError> {
             const SIZE: usize = 1024;
             let mut logits = vec![-5.0f32; 2 * SIZE * SIZE];
             for y in 600..=620 {
@@ -1166,7 +1174,7 @@ mod tests {
                     logits[SIZE * SIZE + y * SIZE + x] = 5.0;
                 }
             }
-            Ok(logits)
+            Ok(logits.into())
         }
 
         fn run_recognizer(
@@ -1175,7 +1183,7 @@ mod tests {
             _batch: usize,
             _frames: usize,
             _x: &[f32],
-        ) -> Result<(usize, Vec<f32>), OronoError> {
+        ) -> Result<RecognizerOutput, OronoError> {
             Err(OronoError::Inference("unused".to_string()))
         }
     }

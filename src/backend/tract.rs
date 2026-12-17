@@ -19,9 +19,10 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use tract_onnx::prelude::*;
 
 use crate::backend::{
-    extract_detector_logits, extract_recognizer_logits, recognizer_shape4, require_output_names,
-    validate_detector_inputs, validate_recognizer_input, InferenceBackend, RecognizerBatch,
-    DETECTOR_OUTPUT, DETECTOR_OUTPUTS, KIBINAGO_FRAME_WIDTH, KOUME_INPUT_SIZE, RECOGNIZER_OUTPUT,
+    recognizer_shape4, require_output_names, validate_detector_inputs, validate_detector_logits,
+    validate_recognizer_input, validate_recognizer_logits, DetectorLogits, InferenceBackend,
+    LogitsBuffer, RecognizerBatch, RecognizerOutput, DETECTOR_OUTPUT, DETECTOR_OUTPUTS,
+    KIBINAGO_FRAME_WIDTH, KOUME_INPUT_SIZE, RECOGNIZER_OUTPUT,
 };
 use crate::error::OronoError;
 use crate::loader::ModelBundle;
@@ -421,7 +422,7 @@ impl TractBackend {
 }
 
 impl InferenceBackend for TractBackend {
-    fn run_detector(&self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+    fn run_detector(&self, x: &[f32], valid: &[bool]) -> Result<DetectorLogits, OronoError> {
         let size = KOUME_INPUT_SIZE;
         validate_detector_inputs(x.len(), valid.len())?;
         let x_tensor = Tensor::from_shape(&[1, 3, size, size], x)
@@ -432,10 +433,11 @@ impl InferenceBackend for TractBackend {
             .detector
             .run(tvec!(x_tensor.into(), valid_tensor.into()))
             .map_err(|err| OronoError::Inference(format!("koume inference failed: {err:?}")))?;
-        let view = outputs[0]
-            .to_plain_array_view::<f32>()
-            .map_err(|err| OronoError::Inference(format!("invalid koume output: {err:?}")))?;
-        extract_detector_logits(view.shape(), plain_view_slice(&view)?)
+        let value = outputs
+            .into_iter()
+            .next()
+            .ok_or_else(|| OronoError::Inference("koume returned no outputs".to_string()))?;
+        detector_logits_from_value(value)
     }
 
     fn run_recognizer(
@@ -444,7 +446,7 @@ impl InferenceBackend for TractBackend {
         batch: usize,
         frames: usize,
         x: &[f32],
-    ) -> Result<(usize, Vec<f32>), OronoError> {
+    ) -> Result<RecognizerOutput, OronoError> {
         let vertical = orientation == Orientation::Vertical;
         let index = orientation_index(vertical);
         let (base, cell) = (
@@ -478,7 +480,7 @@ impl InferenceBackend for TractBackend {
     fn run_recognizer_batches(
         &self,
         batches: Vec<RecognizerBatch>,
-    ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
+    ) -> Vec<Result<RecognizerOutput, OronoError>> {
         Self::with_plan_cache(&self.plans, |cache| {
             self.run_recognizer_batches_inner(cache, batches)
         })
@@ -490,7 +492,7 @@ impl TractBackend {
         &self,
         mut cache: Option<&mut BoundedCache<PlanKey, SharedPlan>>,
         batches: Vec<RecognizerBatch>,
-    ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
+    ) -> Vec<Result<RecognizerOutput, OronoError>> {
         // The first lookup of a prebuilt key was already counted as its miss.
         let mut prebuilt = match cache.as_deref_mut() {
             Some(cache) => self.prebuild_missing_plans(cache, &batches),
@@ -654,7 +656,7 @@ fn run_recognizer_with_plans(
     batch: usize,
     frames: usize,
     x: &[f32],
-) -> Result<(usize, Vec<f32>), OronoError> {
+) -> Result<RecognizerOutput, OronoError> {
     let length = validate_recognizer_input(batch, frames, x.len())?;
     let shape4 = recognizer_shape4(orientation, batch, length);
     let build_tensor = || {
@@ -667,7 +669,7 @@ fn run_recognizer_with_plans(
     if let Some(plan) = plan {
         let tensor = build_tensor()?;
         if let Ok(outputs) = plan.run(tvec!(tensor.into())) {
-            if let Ok(decoded) = decode_logits(&outputs, batch, length) {
+            if let Ok(decoded) = decode_logits(outputs, batch, length) {
                 return Ok(decoded);
             }
         }
@@ -676,7 +678,7 @@ fn run_recognizer_with_plans(
     let outputs = fallback()?
         .run(tvec!(tensor.into()))
         .map_err(|err| OronoError::Inference(format!("kibinago inference failed: {err:?}")))?;
-    decode_logits(&outputs, batch, length)
+    decode_logits(outputs, batch, length)
 }
 
 fn orientation_index(vertical: bool) -> usize {
@@ -903,18 +905,41 @@ fn concretize(base: &TypedModel, batch: usize, frames: usize) -> Result<SharedPl
         .map_err(|err| OronoError::Inference(format!("failed to build recognizer plan: {err:?}")))
 }
 
-/// Validates output shape and flattens logits to row-major `(batch, steps, 8708)`.
+/// Validates detector output shape and data length, moving the owned logits out
+/// of the consumed `TValue` without copying the flattened buffer.
+fn detector_logits_from_value(value: TValue) -> Result<DetectorLogits, OronoError> {
+    {
+        let view = value
+            .to_plain_array_view::<f32>()
+            .map_err(|err| OronoError::Inference(format!("invalid koume output: {err:?}")))?;
+        let data = plain_view_slice(&view)?;
+        validate_detector_logits(view.shape(), data.len())?;
+    }
+    Ok(LogitsBuffer::from_tract(value))
+}
+
+/// Validates output shape and data length, moving the owned logits out of the
+/// consumed `TValue` without copying the flattened buffer.
 fn decode_logits(
-    outputs: &[TValue],
+    outputs: TVec<TValue>,
     batch: usize,
     length: usize,
-) -> Result<(usize, Vec<f32>), OronoError> {
-    let view = outputs
-        .first()
-        .ok_or_else(|| OronoError::Inference("recognizer returned no outputs".to_string()))?
-        .to_plain_array_view::<f32>()
-        .map_err(|err| OronoError::Inference(format!("invalid recognizer output: {err:?}")))?;
-    extract_recognizer_logits(view.shape(), plain_view_slice(&view)?, batch, length)
+) -> Result<RecognizerOutput, OronoError> {
+    let value = outputs
+        .into_iter()
+        .next()
+        .ok_or_else(|| OronoError::Inference("recognizer returned no outputs".to_string()))?;
+    let steps = {
+        let view = value
+            .to_plain_array_view::<f32>()
+            .map_err(|err| OronoError::Inference(format!("invalid recognizer output: {err:?}")))?;
+        let data = plain_view_slice(&view)?;
+        validate_recognizer_logits(view.shape(), data.len(), batch, length)?
+    };
+    Ok(RecognizerOutput {
+        steps,
+        logits: LogitsBuffer::from_tract(value),
+    })
 }
 
 /// Collects ONNX output names in outlet order for contract validation.
@@ -980,6 +1005,64 @@ mod tests {
         assert!(matches!(
             plain_view_slice(&view),
             Err(OronoError::Inference(_))
+        ));
+    }
+
+    #[test]
+    fn owned_extraction_moves_tract_values_into_logits_buffer() {
+        let batch = 2usize;
+        let frames = 8usize;
+        let length = frames * KIBINAGO_FRAME_WIDTH;
+        let steps = crate::backend::kibinago_output_steps(length);
+        let len = batch * steps * VOCAB_SIZE;
+        let mut data: Vec<f32> = (0..len).map(|index| (index % 13) as f32 * 0.25).collect();
+        data[len - 1] = -3.0;
+        let tensor = Tensor::from_shape(&[batch, steps, VOCAB_SIZE], &data).unwrap();
+        let output = decode_logits(tvec!(tensor.into()), batch, length).unwrap();
+        assert_eq!(output.steps, steps);
+        assert!(matches!(&output.logits, LogitsBuffer::Tract(_)));
+        assert_eq!(output.logits.as_slice(), data.as_slice());
+
+        let size = KOUME_INPUT_SIZE;
+        let detector_len = 2 * size * size;
+        let mut detector_data = vec![0.5f32; detector_len];
+        detector_data[detector_len - 1] = -2.0;
+        let tensor = Tensor::from_shape(&[1, 2, size, size], &detector_data).unwrap();
+        let logits = detector_logits_from_value(tensor.into()).unwrap();
+        assert!(matches!(&logits, LogitsBuffer::Tract(_)));
+        assert_eq!(logits.as_slice(), detector_data.as_slice());
+    }
+
+    #[test]
+    fn owned_extraction_preserves_validation_errors() {
+        let size = KOUME_INPUT_SIZE;
+        let bad_detector =
+            Tensor::from_shape(&[1, 1, size, size], &vec![0.0f32; size * size]).unwrap();
+        let err = detector_logits_from_value(bad_detector.into()).unwrap_err();
+        assert!(matches!(
+            err,
+            OronoError::Inference(ref message)
+                if message
+                    == "unexpected koume text_logits shape: expected [1, 2, 1024, 1024], got [1, 1, 1024, 1024]"
+        ));
+
+        let bad_recognizer = Tensor::from_shape(
+            &[2, 8, VOCAB_SIZE - 1],
+            &vec![0.0f32; 2 * 8 * (VOCAB_SIZE - 1)],
+        )
+        .unwrap();
+        let err = decode_logits(tvec!(bad_recognizer.into()), 2, 128).unwrap_err();
+        assert!(matches!(
+            err,
+            OronoError::Inference(ref message)
+                if message
+                    == "unexpected kibinago logits shape: expected [2, 8, 8708], got [2, 8, 8707]"
+        ));
+
+        let err = decode_logits(tvec![], 1, 16).unwrap_err();
+        assert!(matches!(
+            err,
+            OronoError::Inference(ref message) if message == "recognizer returned no outputs"
         ));
     }
 
@@ -1466,9 +1549,10 @@ mod tests {
                 } else {
                     Orientation::Horizontal
                 };
-                let (steps, logits) = backend
+                let output = backend
                     .run_recognizer(orientation, 1, frames, &input)
                     .expect("kibinago run must succeed");
+                let (steps, logits) = (output.steps, output.logits);
                 assert_eq!(steps, frames, "{tag} frames={frames}");
                 assert_eq!(logits.len(), steps * VOCAB_SIZE);
                 if let Some(expected) = ref_dir.as_ref().and_then(|dir| {
@@ -2105,11 +2189,11 @@ mod tests {
             )
             .unwrap();
             assert!(backend.recognizer_fallback[index].get().is_some());
-            assert_eq!(lazy.0, expected.0);
+            assert_eq!(lazy.steps, expected.steps);
             let max_diff = lazy
-                .1
+                .logits
                 .iter()
-                .zip(&expected.1)
+                .zip(expected.logits.iter())
                 .map(|(a, b)| (a - b).abs())
                 .fold(0.0f32, f32::max);
             eprintln!("{orientation:?}: fallback vs concretized max |diff| = {max_diff:e}");
@@ -2318,7 +2402,7 @@ mod tests {
                         })
                         .collect();
                     let fixed = concretize(base, batch, frames).unwrap();
-                    let (_, a) = run_recognizer_with_plans(
+                    let a = run_recognizer_with_plans(
                         Some(fixed),
                         || unreachable!(),
                         orientation,
@@ -2326,9 +2410,10 @@ mod tests {
                         frames,
                         &x,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .logits;
                     let plan = symbolic.clone();
-                    let (_, b) = run_recognizer_with_plans(
+                    let b = run_recognizer_with_plans(
                         None,
                         || Ok(plan),
                         orientation,
@@ -2336,7 +2421,8 @@ mod tests {
                         frames,
                         &x,
                     )
-                    .unwrap();
+                    .unwrap()
+                    .logits;
                     let argmax = |row: &[f32]| {
                         row.iter()
                             .enumerate()
@@ -2350,7 +2436,7 @@ mod tests {
                         .count();
                     let max_diff = a
                         .iter()
-                        .zip(&b)
+                        .zip(b.iter())
                         .map(|(p, q)| (p - q).abs())
                         .fold(0.0f32, f32::max);
                     eprintln!(

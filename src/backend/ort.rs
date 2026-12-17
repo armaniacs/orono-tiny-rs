@@ -13,9 +13,9 @@ use ort::value::Tensor;
 
 use crate::backend::{
     extract_detector_logits, extract_recognizer_logits, recognizer_shape4, require_output_names,
-    validate_detector_inputs, validate_recognizer_input, ExclusiveInferenceBackend,
-    DETECTOR_INPUT_VALID, DETECTOR_INPUT_X, DETECTOR_OUTPUT, DETECTOR_OUTPUTS, KOUME_INPUT_SIZE,
-    RECOGNIZER_INPUT, RECOGNIZER_OUTPUT,
+    validate_detector_inputs, validate_recognizer_input, DetectorLogits, ExclusiveInferenceBackend,
+    RecognizerOutput, DETECTOR_INPUT_VALID, DETECTOR_INPUT_X, DETECTOR_OUTPUT, DETECTOR_OUTPUTS,
+    KOUME_INPUT_SIZE, RECOGNIZER_INPUT, RECOGNIZER_OUTPUT,
 };
 use crate::error::OronoError;
 use crate::loader::ModelBundle;
@@ -113,7 +113,7 @@ impl OrtBackend {
 }
 
 impl ExclusiveInferenceBackend for OrtBackend {
-    fn run_detector(&mut self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+    fn run_detector(&mut self, x: &[f32], valid: &[bool]) -> Result<DetectorLogits, OronoError> {
         let size = KOUME_INPUT_SIZE;
         validate_detector_inputs(x.len(), valid.len())?;
         let x_value = Tensor::from_array(([1usize, 3, size, size], x.to_vec()))
@@ -140,7 +140,7 @@ impl ExclusiveInferenceBackend for OrtBackend {
         batch: usize,
         frames: usize,
         x: &[f32],
-    ) -> Result<(usize, Vec<f32>), OronoError> {
+    ) -> Result<RecognizerOutput, OronoError> {
         let vertical = orientation == Orientation::Vertical;
         let length = validate_recognizer_input(batch, frames, x.len())?;
         let shape4 = recognizer_shape4(orientation, batch, length);
@@ -339,16 +339,16 @@ mod tests {
                     })
                     .collect()
             };
-            let (ort_steps, ort_out) = ort
+            let ort_out = ort
                 .run_recognizer(orientation, 1, frames, &input)
                 .expect("ORT kibinago run must succeed");
-            let (tract_steps, tract_out) = tract
+            let tract_out = tract
                 .run_recognizer(orientation, 1, frames, &input)
                 .expect("tract kibinago run must succeed");
-            assert_eq!((ort_steps, tract_steps), (frames, frames));
-            assert_eq!(ort_out.len(), tract_out.len());
-            assert_eq!(ort_out.len(), frames * VOCAB_SIZE);
-            let total_frames = ort_steps;
+            assert_eq!((ort_out.steps, tract_out.steps), (frames, frames));
+            assert_eq!(ort_out.logits.len(), tract_out.logits.len());
+            assert_eq!(ort_out.logits.len(), frames * VOCAB_SIZE);
+            let total_frames = ort_out.steps;
             let mut agree = 0usize;
             for t in 0..total_frames {
                 let arg = |logits: &[f32]| {
@@ -359,7 +359,7 @@ mod tests {
                         .map(|(index, _)| index)
                         .unwrap_or(0)
                 };
-                if arg(&ort_out) == arg(&tract_out) {
+                if arg(&ort_out.logits) == arg(&tract_out.logits) {
                     agree += 1;
                 }
             }
@@ -497,17 +497,19 @@ mod tests {
         for threads in [None, Some(1), Some(2)] {
             let mut backend =
                 OrtBackend::from_bundle(&bundle, threads).expect("backend must build");
-            let (steps, logits) = backend
+            let output = backend
                 .run_recognizer(Orientation::Horizontal, 1, frames, &input)
                 .expect("recognizer must run");
-            assert!(steps > 0, "threads={threads:?}");
-            outputs.push((steps, logits));
+            assert!(output.steps > 0, "threads={threads:?}");
+            outputs.push(output);
         }
         // Thread count may change float summation order, so only the output
         // shape is required to match.
-        assert!(outputs.windows(2).all(|pair| pair[0].0 == pair[1].0));
         assert!(outputs
             .windows(2)
-            .all(|pair| pair[0].1.len() == pair[1].1.len()));
+            .all(|pair| pair[0].steps == pair[1].steps));
+        assert!(outputs
+            .windows(2)
+            .all(|pair| pair[0].logits.len() == pair[1].logits.len()));
     }
 }

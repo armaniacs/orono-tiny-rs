@@ -197,44 +197,143 @@ pub(crate) fn recognizer_shape4(
     }
 }
 
-/// Validates the Koume `text_logits` shape and data length, flattening row-major.
+/// Owned flattened logits handed from an inference backend to decoding.
+///
+/// The `tract` backend keeps its output `TValue` directly so ownership moves
+/// out of the plan run without a full-size `to_vec` copy. The `ort` backend and
+/// test mocks store a `Vec<f32>` (one copy from the borrowed ORT output).
+#[derive(Debug)]
+pub(crate) enum LogitsBuffer {
+    Vec(Vec<f32>),
+    #[cfg(feature = "tract")]
+    Tract(tract_onnx::prelude::TValue),
+}
+
+impl LogitsBuffer {
+    #[cfg(feature = "tract")]
+    pub(crate) fn from_tract(value: tract_onnx::prelude::TValue) -> Self {
+        Self::Tract(value)
+    }
+
+    /// Borrows the flattened row-major logits.
+    pub(crate) fn as_slice(&self) -> &[f32] {
+        match self {
+            Self::Vec(data) => data.as_slice(),
+            #[cfg(feature = "tract")]
+            Self::Tract(value) => {
+                let plain = value.try_as_plain_ram().expect(
+                    "tract logits buffer must have plain storage after extraction validation",
+                );
+                plain
+                    .as_slice::<f32>()
+                    .expect("tract logits buffer must hold f32 data after extraction validation")
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for LogitsBuffer {
+    type Target = [f32];
+
+    fn deref(&self) -> &[f32] {
+        self.as_slice()
+    }
+}
+
+impl From<Vec<f32>> for LogitsBuffer {
+    fn from(data: Vec<f32>) -> Self {
+        Self::Vec(data)
+    }
+}
+
+impl PartialEq for LogitsBuffer {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+/// Owned detector logits flattened in row-major order.
+pub(crate) type DetectorLogits = LogitsBuffer;
+
+/// Owned recognizer output: padded time steps and flattened row-major logits.
+#[derive(Debug, PartialEq)]
+pub(crate) struct RecognizerOutput {
+    pub(crate) steps: usize,
+    pub(crate) logits: LogitsBuffer,
+}
+
+impl From<(usize, Vec<f32>)> for RecognizerOutput {
+    fn from((steps, logits): (usize, Vec<f32>)) -> Self {
+        Self {
+            steps,
+            logits: LogitsBuffer::Vec(logits),
+        }
+    }
+}
+
+/// Validates the Koume `text_logits` shape and flattened data length.
 #[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) fn validate_detector_logits(shape: &[usize], data_len: usize) -> Result<(), OronoError> {
+    validate_koume_text_logits_shape(shape)?;
+    let expected = 2 * KOUME_INPUT_SIZE * KOUME_INPUT_SIZE;
+    if data_len != expected {
+        return Err(OronoError::Inference(format!(
+            "unexpected koume text_logits data length: expected {expected}, got {data_len}"
+        )));
+    }
+    Ok(())
+}
+
+/// Validates the Kibinago `logits` shape and flattened data length, returning
+/// the expected number of time steps.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) fn validate_recognizer_logits(
+    shape: &[usize],
+    data_len: usize,
+    batch: usize,
+    length: usize,
+) -> Result<usize, OronoError> {
+    let steps = validate_kibinago_logits_shape(shape, batch, length)?;
+    let expected = batch
+        .checked_mul(steps)
+        .and_then(|value| value.checked_mul(VOCAB_SIZE));
+    if expected != Some(data_len) {
+        return Err(OronoError::Inference(format!(
+            "unexpected kibinago logits data length: expected {}, got {data_len}",
+            expected.map_or_else(|| "overflow".to_string(), |value| value.to_string()),
+        )));
+    }
+    Ok(steps)
+}
+
+/// Validates the Koume `text_logits` shape and data length, flattening row-major
+/// into an owned buffer with a single copy of the borrowed slice.
+#[cfg(any(feature = "tract", feature = "ort"))]
+#[cfg_attr(not(feature = "ort"), allow(dead_code))]
 pub(crate) fn extract_detector_logits(
     shape: &[usize],
     data: &[f32],
-) -> Result<Vec<f32>, OronoError> {
-    validate_koume_text_logits_shape(shape)?;
-    let expected = 2 * KOUME_INPUT_SIZE * KOUME_INPUT_SIZE;
-    if data.len() != expected {
-        return Err(OronoError::Inference(format!(
-            "unexpected koume text_logits data length: expected {expected}, got {}",
-            data.len()
-        )));
-    }
-    Ok(data.to_vec())
+) -> Result<DetectorLogits, OronoError> {
+    validate_detector_logits(shape, data.len())?;
+    Ok(LogitsBuffer::Vec(data.to_vec()))
 }
 
 /// Validates the Kibinago `logits` shape and data length, flattening row-major
-/// `(batch, steps, 8708)` and returning `(steps, logits)`.
+/// `(batch, steps, 8708)` into an owned buffer with a single copy of the
+/// borrowed slice.
 #[cfg(any(feature = "tract", feature = "ort"))]
+#[cfg_attr(not(feature = "ort"), allow(dead_code))]
 pub(crate) fn extract_recognizer_logits(
     shape: &[usize],
     data: &[f32],
     batch: usize,
     length: usize,
-) -> Result<(usize, Vec<f32>), OronoError> {
-    let steps = validate_kibinago_logits_shape(shape, batch, length)?;
-    let expected = batch
-        .checked_mul(steps)
-        .and_then(|value| value.checked_mul(VOCAB_SIZE));
-    if expected != Some(data.len()) {
-        return Err(OronoError::Inference(format!(
-            "unexpected kibinago logits data length: expected {}, got {}",
-            expected.map_or_else(|| "overflow".to_string(), |value| value.to_string()),
-            data.len()
-        )));
-    }
-    Ok((steps, data.to_vec()))
+) -> Result<RecognizerOutput, OronoError> {
+    let steps = validate_recognizer_logits(shape, data.len(), batch, length)?;
+    Ok(RecognizerOutput {
+        steps,
+        logits: LogitsBuffer::Vec(data.to_vec()),
+    })
 }
 
 /// Runs the detector, converting a backend panic into [`OronoError::Inference`]
@@ -243,7 +342,7 @@ pub(crate) fn run_detector_guarded(
     backend: &dyn InferenceBackend,
     x: &[f32],
     valid: &[bool],
-) -> Result<Vec<f32>, OronoError> {
+) -> Result<DetectorLogits, OronoError> {
     // AssertUnwindSafe: after a panic the caller propagates the Err and never
     // relies on backend-internal state of this call; inputs are shared slices.
     crate::parallel::catch_with("detector panicked", || backend.run_detector(x, valid))
@@ -258,7 +357,7 @@ pub(crate) fn run_recognizer_guarded(
     batch: usize,
     frames: usize,
     x: &[f32],
-) -> Result<(usize, Vec<f32>), OronoError> {
+) -> Result<RecognizerOutput, OronoError> {
     // AssertUnwindSafe: after a panic the caller propagates the Err and never
     // relies on backend-internal state of this call; inputs are shared slices.
     crate::parallel::catch_with("recognizer panicked", || {
@@ -347,9 +446,10 @@ pub(crate) trait InferenceBackend: Send + Sync {
     /// - `x`: NCHW `float32` tensor of shape `[1, 3, 1024, 1024]`
     /// - `valid`: `bool` tensor of shape `[1, 1024, 1024]`
     ///
-    /// Returns `text_logits` of shape `[1, 2, 1024, 1024]` flattened in row-major order.
+    /// Returns owned `text_logits` of shape `[1, 2, 1024, 1024]` flattened in
+    /// row-major order.
     #[allow(dead_code)]
-    fn run_detector(&self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError>;
+    fn run_detector(&self, x: &[f32], valid: &[bool]) -> Result<DetectorLogits, OronoError>;
 
     /// Runs the vertical or horizontal Kibinago recognizer on a batch of rectified line crops.
     ///
@@ -359,7 +459,8 @@ pub(crate) trait InferenceBackend: Send + Sync {
     /// - `frames`: padded frame count (`length = frames * 16`)
     /// - `x`: flattened NCHW `float32` input tensor
     ///
-    /// Returns `(time_steps, logits)` where `logits` has length `batch * time_steps * 8708`.
+    /// Returns owned [`RecognizerOutput`] whose `logits` have length
+    /// `batch * time_steps * 8708`.
     #[allow(dead_code)]
     fn run_recognizer(
         &self,
@@ -367,7 +468,7 @@ pub(crate) trait InferenceBackend: Send + Sync {
         batch: usize,
         frames: usize,
         x: &[f32],
-    ) -> Result<(usize, Vec<f32>), OronoError>;
+    ) -> Result<RecognizerOutput, OronoError>;
 
     /// Whether independent pages may be processed concurrently on this backend.
     ///
@@ -392,7 +493,7 @@ pub(crate) trait InferenceBackend: Send + Sync {
     fn run_recognizer_batches(
         &self,
         batches: Vec<RecognizerBatch>,
-    ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
+    ) -> Vec<Result<RecognizerOutput, OronoError>> {
         run_recognizer_batches_serial(batches, |request| {
             self.run_recognizer(
                 request.orientation,
@@ -409,9 +510,9 @@ pub(crate) trait InferenceBackend: Send + Sync {
 fn run_recognizer_batches_serial<F>(
     batches: Vec<RecognizerBatch>,
     mut run: F,
-) -> Vec<Result<(usize, Vec<f32>), OronoError>>
+) -> Vec<Result<RecognizerOutput, OronoError>>
 where
-    F: FnMut(&RecognizerBatch) -> Result<(usize, Vec<f32>), OronoError>,
+    F: FnMut(&RecognizerBatch) -> Result<RecognizerOutput, OronoError>,
 {
     batches
         .into_iter()
@@ -430,7 +531,7 @@ where
 /// is wrapped in [`SerializedBackend`] at construction time.
 #[cfg(feature = "ort")]
 pub(crate) trait ExclusiveInferenceBackend: Send {
-    fn run_detector(&mut self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError>;
+    fn run_detector(&mut self, x: &[f32], valid: &[bool]) -> Result<DetectorLogits, OronoError>;
 
     fn run_recognizer(
         &mut self,
@@ -438,7 +539,7 @@ pub(crate) trait ExclusiveInferenceBackend: Send {
         batch: usize,
         frames: usize,
         x: &[f32],
-    ) -> Result<(usize, Vec<f32>), OronoError>;
+    ) -> Result<RecognizerOutput, OronoError>;
 
     fn recognizer_parallelism(&self) -> usize {
         1
@@ -447,7 +548,7 @@ pub(crate) trait ExclusiveInferenceBackend: Send {
     fn run_recognizer_batches(
         &mut self,
         batches: Vec<RecognizerBatch>,
-    ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
+    ) -> Vec<Result<RecognizerOutput, OronoError>> {
         run_recognizer_batches_serial(batches, |request| {
             self.run_recognizer(
                 request.orientation,
@@ -485,7 +586,7 @@ impl SerializedBackend {
 
 #[cfg(feature = "ort")]
 impl InferenceBackend for SerializedBackend {
-    fn run_detector(&self, x: &[f32], valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+    fn run_detector(&self, x: &[f32], valid: &[bool]) -> Result<DetectorLogits, OronoError> {
         self.lock().run_detector(x, valid)
     }
 
@@ -495,7 +596,7 @@ impl InferenceBackend for SerializedBackend {
         batch: usize,
         frames: usize,
         x: &[f32],
-    ) -> Result<(usize, Vec<f32>), OronoError> {
+    ) -> Result<RecognizerOutput, OronoError> {
         self.lock().run_recognizer(orientation, batch, frames, x)
     }
 
@@ -510,7 +611,7 @@ impl InferenceBackend for SerializedBackend {
     fn run_recognizer_batches(
         &self,
         batches: Vec<RecognizerBatch>,
-    ) -> Vec<Result<(usize, Vec<f32>), OronoError>> {
+    ) -> Vec<Result<RecognizerOutput, OronoError>> {
         self.lock().run_recognizer_batches(batches)
     }
 }
@@ -583,7 +684,7 @@ mod tests {
     struct PanickingDetector;
 
     impl InferenceBackend for PanickingDetector {
-        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<DetectorLogits, OronoError> {
             panic!("mock detector crash");
         }
 
@@ -593,7 +694,7 @@ mod tests {
             _batch: usize,
             _frames: usize,
             _x: &[f32],
-        ) -> Result<(usize, Vec<f32>), OronoError> {
+        ) -> Result<RecognizerOutput, OronoError> {
             panic!("mock recognizer crash");
         }
     }
@@ -617,8 +718,12 @@ mod tests {
 
     #[cfg(feature = "ort")]
     impl ExclusiveInferenceBackend for NoopExclusiveBackend {
-        fn run_detector(&mut self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
-            Ok(Vec::new())
+        fn run_detector(
+            &mut self,
+            _x: &[f32],
+            _valid: &[bool],
+        ) -> Result<DetectorLogits, OronoError> {
+            Ok(Vec::new().into())
         }
 
         fn run_recognizer(
@@ -627,8 +732,8 @@ mod tests {
             _batch: usize,
             frames: usize,
             _x: &[f32],
-        ) -> Result<(usize, Vec<f32>), OronoError> {
-            Ok((frames, Vec::new()))
+        ) -> Result<RecognizerOutput, OronoError> {
+            Ok((frames, Vec::new()).into())
         }
     }
 
@@ -680,16 +785,28 @@ mod tests {
             if request.input == [2.0] {
                 panic!("simulated batch panic");
             }
-            Ok((request.frames, request.input.clone()))
+            Ok((request.frames, request.input.clone()).into())
         });
         assert_eq!(results.len(), 3);
-        assert_eq!(results[0].as_ref().unwrap(), &(1, vec![1.0]));
+        assert_eq!(
+            results[0].as_ref().unwrap(),
+            &RecognizerOutput {
+                steps: 1,
+                logits: vec![1.0].into(),
+            }
+        );
         assert!(matches!(
             results[1],
             Err(OronoError::Inference(ref message))
                 if message == "parallel worker panicked: simulated batch panic"
         ));
-        assert_eq!(results[2].as_ref().unwrap(), &(3, vec![3.0]));
+        assert_eq!(
+            results[2].as_ref().unwrap(),
+            &RecognizerOutput {
+                steps: 3,
+                logits: vec![3.0].into(),
+            }
+        );
     }
 
     #[cfg(any(feature = "tract", feature = "ort"))]
@@ -796,7 +913,8 @@ mod tests {
         data[0] = 1.25;
         data[len - 1] = -2.5;
         let shape = [1, 2, KOUME_INPUT_SIZE, KOUME_INPUT_SIZE];
-        assert_eq!(extract_detector_logits(&shape, &data).unwrap(), data);
+        let extracted = extract_detector_logits(&shape, &data).unwrap();
+        assert_eq!(extracted.as_slice(), data.as_slice());
 
         let err = extract_detector_logits(&[1, 1, KOUME_INPUT_SIZE, KOUME_INPUT_SIZE], &data)
             .unwrap_err();
@@ -831,10 +949,9 @@ mod tests {
         let mut data: Vec<f32> = (0..len).map(|index| (index % 11) as f32 * 0.5).collect();
         data[len - 1] = -3.0;
         let shape = [batch, steps, VOCAB_SIZE];
-        let (extracted_steps, extracted) =
-            extract_recognizer_logits(&shape, &data, batch, length).unwrap();
-        assert_eq!(extracted_steps, steps);
-        assert_eq!(extracted, data);
+        let extracted = extract_recognizer_logits(&shape, &data, batch, length).unwrap();
+        assert_eq!(extracted.steps, steps);
+        assert_eq!(extracted.logits.as_slice(), data.as_slice());
 
         for bad_shape in [
             vec![batch, steps, VOCAB_SIZE - 1],

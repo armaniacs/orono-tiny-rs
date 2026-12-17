@@ -33,12 +33,12 @@ Scenario: ort バックエンドでも同じ抽出契約を満たす
 ```
 
 ## 受け入れ基準
-- [ ] backend 内部境界の戻り値を、所有ロジットバッファを持つ型（例: `RecognizerOutput { steps, logits: LogitsBuffer }` / `DetectorLogits`）へ変更する
-- [ ] tract の検出器・認識器は `TValue` を消費して所有バッファを取り出し、`data.to_vec()` によるフルコピーを行わない
-- [ ] ort は既存出力の借用 API に合わせて 1 回のコピーに留め、値と検証を維持する
-- [ ] `validate_koume_text_logits_shape` / `validate_kibinago_logits_shape` / C-order 契約（`plain_view_slice`）の検証は維持する
-- [ ] `src/recognize/mod.rs` のデコード・行文脈エラー・CTC 等価性の結果とエラー文言が変わらない
-- [ ] バッチ計画のメモリ予算式は**当面変更しない**（`to_vec` 分の 2 倍計上を保守的余裕として残し、バッチ分割と出力を不変にする）。コメントと `max_batch_size_doc_matches_internal_constants` テストの文言を実態に合わせる
+- [x] backend 内部境界の戻り値を、所有ロジットバッファを持つ型（例: `RecognizerOutput { steps, logits: LogitsBuffer }` / `DetectorLogits`）へ変更する
+- [x] tract の検出器・認識器は `TValue` を消費して所有バッファを取り出し、`data.to_vec()` によるフルコピーを行わない
+- [x] ort は既存出力の借用 API に合わせて 1 回のコピーに留め、値と検証を維持する
+- [x] `validate_koume_text_logits_shape` / `validate_kibinago_logits_shape` / C-order 契約（`plain_view_slice`）の検証は維持する
+- [x] `src/recognize/mod.rs` のデコード・行文脈エラー・CTC 等価性の結果とエラー文言が変わらない
+- [x] バッチ計画のメモリ予算式は**当面変更しない**（`to_vec` 分の 2 倍計上を保守的余裕として残し、バッチ分割と出力を不変にする）。コメントと `max_batch_size_doc_matches_internal_constants` テストの文言を実態に合わせる
 - [ ] 実モデルでのピーク RSS と処理時間を計測し、`docs/eval/` に記録する
 
 ## テスト戦略（t_wadaスタイル）
@@ -101,9 +101,9 @@ grep -n "fn extract_\|fn decode_logits\|type.*Vec<f32>" src/backend/mod.rs src/b
 - `src/recognize/mod.rs` の `decode_batch_output` は `output: Result<(usize, Vec<f32>), OronoError>` を直接受け取るため、新型へ合わせる際にスライス長の検証箇所を二重化しない。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] tract の本番経路からフルサイズの `to_vec()` コピーが消えている
-- [ ] 既存テスト・必須チェック（feature 組み合わせ含む）が通る
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] tract の本番経路からフルサイズの `to_vec()` コピーが消えている
+- [x] 既存テスト・必須チェック（feature 組み合わせ含む）が通る
 - [ ] 実モデル計測結果が `docs/eval/` に記録されている
 - [ ] コードレビュー完了
 - [ ] ドキュメント（コメント / CHANGELOG）更新済み
