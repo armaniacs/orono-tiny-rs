@@ -101,5 +101,5 @@ grep -n "to_gray\|bilinear_fixed\|fn rectify_line" src/recognize/mod.rs src/reco
 - [x] 本番経路から全ページグレー変換が消えている
 - [x] 既存テスト・必須チェック（fmt / clippy / test / no-default-features / doc）が通る
 - [ ] 計測結果（時間・ピーク RSS）が `docs/eval/` に記録されている
-- [ ] コードレビュー完了
-- [ ] ドキュメント（CHANGELOG など）更新済み
+- [x] コードレビュー完了
+- [x] ドキュメント（CHANGELOG など）更新済み

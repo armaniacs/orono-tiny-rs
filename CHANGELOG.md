@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+No breaking API changes. These internal changes keep public APIs, normal output, and error order; the `from_bytes` size limit is a new input validation boundary.
+
+### Changed
+
+- **RGB ページから行 crop を直接サンプリング**: 認識時の全ページグレースケール変換を廃止し、各行の射影変換で RGB の 4 近傍から BT.601 グレーを計算して補間するようにしました。最大 134 MB のページ全体バッファと全画素走査を削減し、crop の値は従来の全ページグレー変換経路とビット一致します（PBI-100）。
+
+### Fixed
+
+- **モデル読み込みと warmup の panic を `OronoError` に変換**: 単一コア相当の直列 `load_models` 経路でもローダーの panic を `BackendInit` に変換し、`OronoOcr::warmup` の recognizer 呼び出しの panic を `Inference` に変換するようにしました。並列経路と同じメッセージ形式を維持します。公開 API・成功時の挙動は変更していません（PBI-101）。
+- **`from_bytes` に資産ごとのサイズ上限を適用**: `from_dir` と同様に、検出器・認識器は 64 MiB、`vocab.json` は 8 MiB を超える入力を SHA-256 検証やパース前に `ModelFormat` で拒否するようにしました。`verify_sha256` の有無にかかわらず適用され、0 バイト ONNX の既存エラー理由は維持します（PBI-102）。
+
 ## [0.2.5] - 2026-12-16
 
 No breaking API changes. Internal refactors and fixes keep public APIs, normal output, error order, and CER unchanged; page RGB conversion is shared between detection and recognition and tract plan prebuilding is limited to remaining cache capacity.

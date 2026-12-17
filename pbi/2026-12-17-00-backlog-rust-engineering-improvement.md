@@ -107,6 +107,14 @@ RICE スコア = (Reach × Impact × Confidence) / Effort。
 実行順: **PBI-100 → 101 → 102 → 103 → 104 → 105 → 106 → 107 → 108 → 109 →（計測後）110 →（再開条件待ち）111**。
 ファイル共有の注意: 100 / 106 / 107 / 108 は `src/recognize/`、107 / 109 は `src/lib.rs` と `src/recognize/` を触るため、並列実装時は排他を取るか順次着手すること。
 
+## フェーズE: 実装結果
+
+### Wave 1（2026-12-17）
+
+- PBI-100: RGB 直接サンプリングへ移行し、全ページ `to_gray` を廃止。新旧参照実装のビット一致テストと統合テストを追加。PR #116（コミット `dda6726`）。計測結果の `docs/eval/` 記録は未実施。
+- PBI-101: 直列 `load_models` の panic を `BackendInit` に、`warmup` の recognizer panic を `Inference` に変換。両モード・非文字列 payload のテストを追加。PR #115（コミット `94bb644`）。
+- PBI-102: `from_bytes` に資産ごとの 64 MiB / 8 MiB 上限を追加し、境界テストと公開 API テストを追加。PR #114（コミット `c2a9022`）。
+
 ## フェーズD: 共通検証ゲート
 
 各 PBI 完了時に以下を実行する（feature を触る PBI では該当組み合わせを追加）:
