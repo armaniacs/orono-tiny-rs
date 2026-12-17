@@ -440,16 +440,8 @@ impl OronoOcr {
         if detected.is_empty() {
             return Ok(Vec::new());
         }
-        let vocab = self.vocab.as_ref().ok_or_else(|| {
-            OronoError::Inference("recognition vocabulary is not loaded".to_string())
-        })?;
-        crate::recognize::recognize_lines_on_page(
-            self.backend.as_ref(),
-            vocab,
-            &page,
-            &detected,
-            &self.config,
-        )
+        let vocab = self.require_vocab()?;
+        self.recognize_prepared(vocab, &page, &detected)
     }
 
     /// Runs Koume line detection only, returning raw line geometries and orientations.
@@ -490,13 +482,40 @@ impl OronoOcr {
         image: &DynamicImage,
         lines: &[DetectedLine],
     ) -> Result<Vec<TextLine>, OronoError> {
+        // Order matters and is pinned by tests: empty lines short-circuit before
+        // vocabulary, and the vocabulary check precedes size/line validation.
         if lines.is_empty() {
             return Ok(Vec::new());
         }
-        let vocab = self.vocab.as_ref().ok_or_else(|| {
+        let vocab = self.require_vocab()?;
+        let Some(prepared) = crate::recognize::prepare_detected_input(image, lines, &self.config)?
+        else {
+            return Ok(Vec::new());
+        };
+        self.recognize_prepared(vocab, &prepared.page, prepared.lines())
+    }
+
+    /// Single source of the vocabulary-not-loaded error shared by recognition paths.
+    fn require_vocab(&self) -> Result<&Vocab, OronoError> {
+        self.vocab.as_ref().ok_or_else(|| {
             OronoError::Inference("recognition vocabulary is not loaded".to_string())
-        })?;
-        recognize::recognize_lines(self.backend.as_ref(), vocab, image, lines, &self.config)
+        })
+    }
+
+    /// Private recognition core for a validated page and line list.
+    fn recognize_prepared(
+        &self,
+        vocab: &Vocab,
+        page: &crate::page::PreparedPage,
+        lines: &[DetectedLine],
+    ) -> Result<Vec<TextLine>, OronoError> {
+        crate::recognize::recognize_lines_on_page(
+            self.backend.as_ref(),
+            vocab,
+            page,
+            lines,
+            &self.config,
+        )
     }
 
     fn ensure_runtime_compiled(runtime: RuntimeKind) -> Result<(), OronoError> {
@@ -1264,6 +1283,47 @@ mod tests {
         let tall =
             DynamicImage::ImageLuma8(image::GrayImage::new(1, crate::page::MAX_INPUT_SIDE + 1));
         let err = line_engine.recognize_shared(&tall).unwrap_err();
+        assert!(matches!(err, OronoError::InputTooLarge { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn recognize_detected_shared_preserves_empty_vocabulary_and_size_ordering() {
+        let line = DetectedLine {
+            quad: [[10.0, 10.0], [100.0, 10.0], [100.0, 40.0], [10.0, 40.0]],
+            polygon: vec![[10.0, 10.0], [100.0, 40.0]],
+            orientation: Orientation::Horizontal,
+            detection_score: 0.9,
+        };
+        let tall =
+            DynamicImage::ImageLuma8(image::GrayImage::new(1, crate::page::MAX_INPUT_SIDE + 1));
+        let no_vocab =
+            OronoOcr::from_backend(Box::new(BlankDetectorBackend), OronoConfig::default())
+                .expect("valid config must construct");
+
+        assert!(no_vocab
+            .recognize_detected_shared(&tall, &[])
+            .expect("empty lines short-circuit before image validation")
+            .is_empty());
+
+        let err = no_vocab
+            .recognize_detected_shared(&tall, std::slice::from_ref(&line))
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                OronoError::Inference(ref message)
+                    if message == "recognition vocabulary is not loaded"
+            ),
+            "{err:?}"
+        );
+
+        let with_vocab =
+            OronoOcr::from_backend(Box::new(BlankDetectorBackend), OronoConfig::default())
+                .expect("valid config must construct")
+                .with_vocab(shared_test_vocab());
+        let err = with_vocab
+            .recognize_detected_shared(&tall, std::slice::from_ref(&line))
+            .unwrap_err();
         assert!(matches!(err, OronoError::InputTooLarge { .. }), "{err:?}");
     }
 

@@ -33,12 +33,12 @@ Scenario: 語彙チェックと認識呼び出しが 1 か所の私有コアに�
 ```
 
 ## 受け入れ基準
-- [ ] 語彙未ロード時の `OronoError::Inference("recognition vocabulary is not loaded")` 生成と、検証済みページ＋行を認識コアへ渡す処理を 1 か所の私有ヘルパに集約する
-- [ ] `recognize_shared` の契約「0 寸法 → 空、サイズ検証 → 検出（空なら語彙チェックより先に空を返す）→ 語彙チェック → 認識」を維持する
-- [ ] `recognize_detected_shared` の契約「空行 → 語彙チェック → サイズ検証 → 行検証 → ルビ除外（空なら RGB 変換前に返す）→ RGB 変換 → 認識」を維持する
-- [ ] 既存テストに加え、語彙未ロードのエンジン（`from_backend` テスト経路）で両 API の順序を固定する回帰テストを置く
-- [ ] 重複していた前処理・エラー生成が消え、`tokio` 等の新規依存や公開 API 変更がない
-- [ ] `recognize_shared` と `recognize_detected_shared` の通常結果が一致する既存テストが通る
+- [x] 語彙未ロード時の `OronoError::Inference("recognition vocabulary is not loaded")` 生成と、検証済みページ＋行を認識コアへ渡す処理を 1 か所の私有ヘルパに集約する
+- [x] `recognize_shared` の契約「0 寸法 → 空、サイズ検証 → 検出（空なら語彙チェックより先に空を返す）→ 語彙チェック → 認識」を維持する
+- [x] `recognize_detected_shared` の契約「空行 → 語彙チェック → サイズ検証 → 行検証 → ルビ除外（空なら RGB 変換前に返す）→ RGB 変換 → 認識」を維持する
+- [x] 既存テストに加え、語彙未ロードのエンジン（`from_backend` テスト経路）で両 API の順序を固定する回帰テストを置く
+- [x] 重複していた前処理・エラー生成が消え、`tokio` 等の新規依存や公開 API 変更がない
+- [x] `recognize_shared` と `recognize_detected_shared` の通常結果が一致する既存テストが通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -98,9 +98,9 @@ grep -n "vocabulary\|empty.*order\|error order" src/lib.rs
 - `from_loaded_bundle` は必ず `Some(vocab)` を設定するので、通常構築経路では語彙エラーが発生しないこと（到達可能性はテスト用 `from_backend` のみ）を認識しておく。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] 語彙エラー処理と認識呼び出しが私有コアに集約されている
-- [ ] 既存のエラー順序回帰テストと必須チェックが通る
-- [ ] 公開 API・出力・エラー文言は不変
-- [ ] コードレビュー完了
-- [ ] ドキュメント（コメント / CHANGELOG 必要時）更新済み
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] 語彙エラー処理と認識呼び出しが私有コアに集約されている
+- [x] 既存のエラー順序回帰テストと必須チェックが通る
+- [x] 公開 API・出力・エラー文言は不変
+- [x] コードレビュー完了
+- [x] ドキュメント（コメント / CHANGELOG 必要時）更新済み

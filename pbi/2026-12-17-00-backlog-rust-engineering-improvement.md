@@ -126,6 +126,8 @@ RICE スコア = (Reach × Impact × Confidence) / Effort。
 
 - PBI-108: `recognize_detected` の `validate_lines` に polygon 上限（1 行 16,384 頂点）と合計バイト上限（64 MiB、checked 演算）を追加し、ルビ除外・複製・0 寸法ページ早期 return でも複製前に拒否。`estimated_request_bytes` を飽和演算化し、極端入力の非 panic と `inflight_window` の clamp をテスト。PR #125。
 
+- PBI-109: `OronoOcr::require_vocab` と私有コア `recognize_prepared` を追加し、検出済み入力の検証・ルビ除外・ページ準備を `recognize::prepare_recognition` / `prepare_detected_input` に集約。`recognize_shared` と `recognize_detected_shared` の既存エラー順序（空判定・語彙・サイズ検証）を維持し、語彙未ロード/上限超過/空行の順序回帰テストを追加。PR #126。
+
 ### Wave 3（2026-12-17）
 
 - PBI-104: `.part` を `create_new` の排他作成（衝突時 16 回まで再試行）にし、`TempFileGuard` の所有パス限定、Unix 新規ディレクトリ 0700・一時ファイル 0600、共有 `env::temp_dir()` フォールバック廃止（`ORONO_CACHE_DIR` 案内の Download エラー）、`Location` 8 KiB 上限を実装。衝突・シンボリックリンク・パーミッション・境界テストを追加。PR #122（コミット `340070c`）。
