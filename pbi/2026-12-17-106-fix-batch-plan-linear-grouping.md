@@ -33,12 +33,12 @@ Scenario: 予算超過・バッチサイズ上限のエラー挙動は変わら�
 ```
 
 ## 受け入れ基準
-- [ ] `plan_batches` のグループ探索を、順序を保持する連想構造（例: `HashMap<(Orientation, usize), usize>` でグループ index を引く）に置き換え、O(n²) の線形探索を除去する
-- [ ] グループのベクタ順は初出順、`members` は入力順を維持する
-- [ ] `mixed_frames` 判定、`parallel_chunk_size`、`chunk_size`、`BudgetExceeded` 判定、`inflight` 計算を変更しない
-- [ ] 既存の計画テストに加え、複数グループ・混在長・大量行で従来実装と `BatchPlan` が一致することを固定する
-- [ ] `Orientation` は既に `Hash` を実装しているため公開型の変更は不要
-- [ ] 追加依存なし
+- [x] `plan_batches` のグループ探索を、順序を保持する連想構造（例: `HashMap<(Orientation, usize), usize>` でグループ index を引く）に置き換え、O(n²) の線形探索を除去する
+- [x] グループのベクタ順は初出順、`members` は入力順を維持する
+- [x] `mixed_frames` 判定、`parallel_chunk_size`、`chunk_size`、`BudgetExceeded` 判定、`inflight` 計算を変更しない
+- [x] 既存の計画テストに加え、複数グループ・混在長・大量行で従来実装と `BatchPlan` が一致することを固定する
+- [x] `Orientation` は既に `Hash` を実装しているため公開型の変更は不要
+- [x] 追加依存なし
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -91,8 +91,8 @@ grep -n "let mut groups\|groups.iter_mut().find\|fn plan_batches" -A30 src/recog
 - 予算計算（`max_items_within_budget` / `request_retained_bytes`）やエラーメッセージはこの PBI では変更しない。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] `plan_batches` から O(n²) の線形探索が除去されている
-- [ ] 既存の出力不変性・バッチ計画テストと必須チェックが通る
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] `plan_batches` から O(n²) の線形探索が除去されている
+- [x] 既存の出力不変性・バッチ計画テストと必須チェックが通る
 - [ ] コードレビュー完了
-- [ ] ドキュメント（コメント必要時 / CHANGELOG 必要時）更新済み
+- [x] ドキュメント（コメント必要時 / CHANGELOG 必要時）更新済み
