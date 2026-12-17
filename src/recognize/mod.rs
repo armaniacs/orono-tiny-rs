@@ -219,7 +219,7 @@ pub(crate) struct MemoryBudget {
 }
 
 impl MemoryBudget {
-    /// Production budgets used by [`recognize_lines`] and [`recognize_lines_with`].
+    /// Production budgets used by the recognition entry points.
     const PRODUCTION: Self = Self {
         inflight: RECOGNIZER_INFLIGHT_BUDGET_BYTES,
         retained: RECOGNIZER_RETAINED_BUDGET_BYTES,
@@ -395,6 +395,7 @@ fn append_padded_crop(
 ///
 /// Lines sharing `(orientation, frame bucket)` are batched up to `config.max_batch_size`.
 /// Lines that cannot be rectified are returned with empty text and confidence `0.0`.
+#[cfg(test)]
 pub(crate) fn recognize_lines(
     backend: &dyn InferenceBackend,
     vocab: &Vocab,
@@ -414,6 +415,7 @@ pub(crate) fn recognize_lines(
 ///
 /// `grouping` only changes the batching key (and therefore the padded tensor
 /// width); rectification, decoding and the returned line order are identical.
+#[cfg(test)]
 pub(crate) fn recognize_lines_with(
     backend: &dyn InferenceBackend,
     vocab: &Vocab,
@@ -562,6 +564,75 @@ fn decode_batch_output(
     Ok(())
 }
 
+/// Lines prepared for the recognizer after validation and ruby filtering.
+enum PreparedLines<'a> {
+    Borrowed(&'a [DetectedLine]),
+    Filtered(Vec<DetectedLine>),
+}
+
+impl PreparedLines<'_> {
+    fn as_slice(&self) -> &[DetectedLine] {
+        match self {
+            Self::Borrowed(lines) => lines,
+            Self::Filtered(lines) => lines,
+        }
+    }
+}
+
+/// Validated page and line list ready for the recognizer core.
+pub(crate) struct PreparedRecognition<'a> {
+    pub(crate) page: PreparedPage,
+    lines: PreparedLines<'a>,
+}
+
+impl PreparedRecognition<'_> {
+    pub(crate) fn lines(&self) -> &[DetectedLine] {
+        self.lines.as_slice()
+    }
+}
+
+/// Validates the size, line list and ruby filter, then prepares the RGB8 page.
+///
+/// The order is preserved: size check before line validation (so `InputTooLarge`
+/// wins over `BudgetExceeded`), ruby filtering before the full-page RGB8 copy,
+/// and all-ruby pages return `None` without allocating the page buffer.
+fn prepare_recognition<'a>(
+    image: &DynamicImage,
+    lines: &'a [DetectedLine],
+    config: &OronoConfig,
+    retained_budget: usize,
+) -> Result<Option<PreparedRecognition<'a>>, OronoError> {
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    crate::page::check_input_size(image.width(), image.height())?;
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    validate_lines(width, height, lines, retained_budget)?;
+    let filtered_lines = if config.exclude_ruby_lines {
+        let filtered = crate::ruby::retain_non_ruby(lines);
+        if filtered.is_empty() {
+            return Ok(None);
+        }
+        PreparedLines::Filtered(filtered)
+    } else {
+        PreparedLines::Borrowed(lines)
+    };
+    let page = PreparedPage::from_dynamic(image)?;
+    Ok(Some(PreparedRecognition {
+        page,
+        lines: filtered_lines,
+    }))
+}
+
+/// Prepares detected lines and the page after the caller's vocabulary check.
+pub(crate) fn prepare_detected_input<'a>(
+    image: &DynamicImage,
+    lines: &'a [DetectedLine],
+    config: &OronoConfig,
+) -> Result<Option<PreparedRecognition<'a>>, OronoError> {
+    prepare_recognition(image, lines, config, MemoryBudget::PRODUCTION.retained)
+}
+
 /// Recognizes lines from a validated page prepared once for the page APIs.
 pub(crate) fn recognize_lines_on_page(
     backend: &dyn InferenceBackend,
@@ -588,10 +659,11 @@ pub(crate) fn recognize_lines_on_page(
     )
 }
 
-/// Implementation of [`recognize_lines_with`] with injectable options.
+/// Implementation of the test recognition helpers with injectable options.
 ///
 /// Tests use a tiny budget to force a serial window and compare outputs with the
 /// unbounded run; production passes [`MemoryBudget::PRODUCTION`].
+#[cfg(test)]
 fn recognize_lines_with_budget(
     backend: &dyn InferenceBackend,
     vocab: &Vocab,
@@ -600,28 +672,17 @@ fn recognize_lines_with_budget(
     config: &OronoConfig,
     options: RecognizeOptions,
 ) -> Result<Vec<TextLine>, OronoError> {
-    if lines.is_empty() {
+    let Some(prepared) = prepare_recognition(image, lines, config, options.budget.retained)? else {
         return Ok(Vec::new());
-    }
-    // Before any RGB/gray conversion: both the image and the line list are
-    // untrusted. The size check precedes the line/crop budget, so InputTooLarge
-    // wins over BudgetExceeded, and invalid lines/all-ruby pages avoid allocating
-    // the full-page RGB8 buffer.
-    crate::page::check_input_size(image.width(), image.height())?;
-    let (width, height) = (image.width() as usize, image.height() as usize);
-    validate_lines(width, height, lines, options.budget.retained)?;
-    let filtered_lines;
-    let lines = if config.exclude_ruby_lines {
-        filtered_lines = crate::ruby::retain_non_ruby(lines);
-        &filtered_lines[..]
-    } else {
-        lines
     };
-    if lines.is_empty() {
-        return Ok(Vec::new());
-    }
-    let page = PreparedPage::from_dynamic(image)?;
-    recognize_lines_on_page_with_options(backend, vocab, &page, lines, config, options)
+    recognize_lines_on_page_with_options(
+        backend,
+        vocab,
+        &prepared.page,
+        prepared.lines(),
+        config,
+        options,
+    )
 }
 
 fn recognize_lines_on_page_with_options(
