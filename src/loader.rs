@@ -107,7 +107,22 @@ impl<'a> ModelBundle<'a> {
         verify_sha256: bool,
         expected: &ExpectedChecksums<'_>,
     ) -> Result<Self, OronoError> {
-        let vocab = verify_all_and_parse(bundle, verify_sha256, expected)?;
+        Self::from_bytes_with_checksums_and_limits(
+            bundle,
+            verify_sha256,
+            expected,
+            AssetByteLimits::OFFICIAL,
+        )
+    }
+
+    /// Internal testable helper for `from_bytes` with injectable checksums and size limits.
+    pub(crate) fn from_bytes_with_checksums_and_limits(
+        bundle: ModelBytes<'a>,
+        verify_sha256: bool,
+        expected: &ExpectedChecksums<'_>,
+        limits: AssetByteLimits,
+    ) -> Result<Self, OronoError> {
+        let vocab = verify_all_and_parse_with_limits(bundle, verify_sha256, expected, limits)?;
         Ok(Self {
             detector_onnx: Cow::Borrowed(bundle.detector_onnx),
             recognizer_vertical_onnx: Cow::Borrowed(bundle.recognizer_vertical_onnx),
@@ -115,6 +130,22 @@ impl<'a> ModelBundle<'a> {
             vocab,
         })
     }
+}
+
+/// Per-asset byte limits shared by directory loading and in-memory loading.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AssetByteLimits {
+    detector_onnx: u64,
+    recognizer_onnx: u64,
+    vocab_json: u64,
+}
+
+impl AssetByteLimits {
+    const OFFICIAL: Self = Self {
+        detector_onnx: DETECTOR_MAX_BYTES,
+        recognizer_onnx: RECOGNIZER_MAX_BYTES,
+        vocab_json: VOCAB_MAX_BYTES,
+    };
 }
 
 /// Symlinks are followed, so the checks apply to the link target. The type and size checks
@@ -179,11 +210,53 @@ fn check_onnx_not_empty(file: &str, bytes: &[u8]) -> Result<(), OronoError> {
     Ok(())
 }
 
+fn check_asset_size(file: &str, bytes: &[u8], max_bytes: u64) -> Result<(), OronoError> {
+    if bytes.len() as u64 > max_bytes {
+        return Err(OronoError::ModelFormat {
+            file: file.to_string(),
+            reason: format!(
+                "file is {} bytes, exceeding the {max_bytes}-byte limit",
+                bytes.len()
+            ),
+        });
+    }
+    Ok(())
+}
+
 fn verify_all_and_parse(
     bundle: ModelBytes<'_>,
     verify_sha256: bool,
     expected: &ExpectedChecksums<'_>,
 ) -> Result<Vocab, OronoError> {
+    verify_all_and_parse_with_limits(bundle, verify_sha256, expected, AssetByteLimits::OFFICIAL)
+}
+
+fn verify_all_and_parse_with_limits(
+    bundle: ModelBytes<'_>,
+    verify_sha256: bool,
+    expected: &ExpectedChecksums<'_>,
+    limits: AssetByteLimits,
+) -> Result<Vocab, OronoError> {
+    // Size limits run first, before hashing or parsing, so an oversized buffer cannot
+    // force CPU or memory work proportional to its length. A zero-byte ONNX passes this
+    // check and still fails the empty check below with the existing `file is empty` reason.
+    check_asset_size(
+        DETECTOR_FILENAME,
+        bundle.detector_onnx,
+        limits.detector_onnx,
+    )?;
+    check_asset_size(
+        RECOGNIZER_VERTICAL_FILENAME,
+        bundle.recognizer_vertical_onnx,
+        limits.recognizer_onnx,
+    )?;
+    check_asset_size(
+        RECOGNIZER_HORIZONTAL_FILENAME,
+        bundle.recognizer_horizontal_onnx,
+        limits.recognizer_onnx,
+    )?;
+    check_asset_size(VOCAB_FILENAME, bundle.vocab_json, limits.vocab_json)?;
+
     // Runs even with verify_sha256=false so an empty or truncated-to-nothing file is not
     // reported later as a backend failure. ONNX has no magic bytes, so this does not prove
     // the file is a valid model.
@@ -399,10 +472,157 @@ mod tests {
         )
         .unwrap_err();
         match err {
-            OronoError::ModelFormat { file, .. } => {
-                assert_eq!(file, RECOGNIZER_HORIZONTAL_FILENAME)
+            OronoError::ModelFormat { file, reason } => {
+                assert_eq!(file, RECOGNIZER_HORIZONTAL_FILENAME);
+                assert_eq!(reason, "file is empty");
             }
             other => panic!("expected ModelFormat, got {other:?}"),
+        }
+    }
+
+    fn limits_with(asset: &str, max_bytes: u64) -> AssetByteLimits {
+        let mut limits = AssetByteLimits {
+            detector_onnx: u64::MAX,
+            recognizer_onnx: u64::MAX,
+            vocab_json: u64::MAX,
+        };
+        match asset {
+            DETECTOR_FILENAME => limits.detector_onnx = max_bytes,
+            RECOGNIZER_VERTICAL_FILENAME | RECOGNIZER_HORIZONTAL_FILENAME => {
+                limits.recognizer_onnx = max_bytes
+            }
+            VOCAB_FILENAME => limits.vocab_json = max_bytes,
+            other => panic!("unexpected asset {other}"),
+        }
+        limits
+    }
+
+    fn bundle_fields<'a>(
+        asset: &str,
+        target: &'a [u8],
+        base_det: &'a [u8],
+        base_rec_v: &'a [u8],
+        base_rec_h: &'a [u8],
+        valid_vocab: &'a [u8],
+    ) -> ModelBytes<'a> {
+        match asset {
+            DETECTOR_FILENAME => ModelBytes {
+                detector_onnx: target,
+                recognizer_vertical_onnx: base_rec_v,
+                recognizer_horizontal_onnx: base_rec_h,
+                vocab_json: valid_vocab,
+            },
+            RECOGNIZER_VERTICAL_FILENAME => ModelBytes {
+                detector_onnx: base_det,
+                recognizer_vertical_onnx: target,
+                recognizer_horizontal_onnx: base_rec_h,
+                vocab_json: valid_vocab,
+            },
+            RECOGNIZER_HORIZONTAL_FILENAME => ModelBytes {
+                detector_onnx: base_det,
+                recognizer_vertical_onnx: base_rec_v,
+                recognizer_horizontal_onnx: target,
+                vocab_json: valid_vocab,
+            },
+            VOCAB_FILENAME => ModelBytes {
+                detector_onnx: base_det,
+                recognizer_vertical_onnx: base_rec_v,
+                recognizer_horizontal_onnx: base_rec_h,
+                vocab_json: target,
+            },
+            other => panic!("unexpected asset {other}"),
+        }
+    }
+
+    #[test]
+    fn from_bytes_enforces_size_boundary_for_all_four_assets() {
+        let base_det = b"det".to_vec();
+        let base_rec_v = b"rec-v".to_vec();
+        let base_rec_h = b"rec-h".to_vec();
+        let valid_vocab = synthetic_vocab_bytes();
+
+        for asset in [
+            DETECTOR_FILENAME,
+            RECOGNIZER_VERTICAL_FILENAME,
+            RECOGNIZER_HORIZONTAL_FILENAME,
+            VOCAB_FILENAME,
+        ] {
+            let target_exact = if asset == VOCAB_FILENAME {
+                valid_vocab.clone()
+            } else {
+                vec![b'x'; 24]
+            };
+            let limit = target_exact.len() as u64;
+            let exact = bundle_fields(
+                asset,
+                &target_exact,
+                &base_det,
+                &base_rec_v,
+                &base_rec_h,
+                &valid_vocab,
+            );
+            let hashes = [
+                sha256_hex(exact.detector_onnx),
+                sha256_hex(exact.recognizer_vertical_onnx),
+                sha256_hex(exact.recognizer_horizontal_onnx),
+                sha256_hex(exact.vocab_json),
+            ];
+            let expected = ExpectedChecksums {
+                detector_onnx: &hashes[0],
+                recognizer_vertical_onnx: &hashes[1],
+                recognizer_horizontal_onnx: &hashes[2],
+                vocab_json: &hashes[3],
+            };
+
+            for verify_sha256 in [true, false] {
+                ModelBundle::from_bytes_with_checksums_and_limits(
+                    exact,
+                    verify_sha256,
+                    &expected,
+                    limits_with(asset, limit),
+                )
+                .unwrap_or_else(|err| {
+                    panic!(
+                        "{asset} at exact limit must be accepted (verify={verify_sha256}): {err:?}"
+                    )
+                });
+            }
+
+            // Append an invalid-JSON byte for vocab so reaching the parser would produce
+            // InvalidVocab instead of ModelFormat. The expected hashes are those of the
+            // exact bundle, so reaching SHA-256 verification first would produce
+            // ChecksumMismatch; getting ModelFormat proves the size check runs earlier.
+            let mut target_over = target_exact.clone();
+            target_over.push(b'x');
+            let over = bundle_fields(
+                asset,
+                &target_over,
+                &base_det,
+                &base_rec_v,
+                &base_rec_h,
+                &valid_vocab,
+            );
+            for verify_sha256 in [true, false] {
+                let err = ModelBundle::from_bytes_with_checksums_and_limits(
+                    over,
+                    verify_sha256,
+                    &expected,
+                    limits_with(asset, limit),
+                )
+                .unwrap_err();
+                match err {
+                    OronoError::ModelFormat { file, reason } => {
+                        assert_eq!(file, asset);
+                        assert!(
+                            reason.contains(&format!("{limit}-byte limit")),
+                            "reason must mention the limit for {asset}: {reason}"
+                        );
+                    }
+                    other => panic!(
+                        "expected ModelFormat for oversized {asset} (verify={verify_sha256}), got {other:?}"
+                    ),
+                }
+            }
         }
     }
 

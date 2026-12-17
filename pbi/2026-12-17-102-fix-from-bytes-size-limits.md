@@ -33,12 +33,12 @@ Scenario: 上限ちょうどのバイト列は従来どおり受け入れられ�
 ```
 
 ## 受け入れ基準
-- [ ] `from_bytes` 経路で `DETECTOR_MAX_BYTES` / `RECOGNIZER_MAX_BYTES` / `VOCAB_MAX_BYTES` を各資産に適用し、超過時は読み込み・SHA-256・JSON パース前に拒否する
-- [ ] 拒否時のエラーは資産名と理由が分かる `OronoError::ModelFormat { file, reason }`（または既存方針と整合する形）で、早期に返る
-- [ ] 上限ちょうどは受け入れ、上限 +1 は拒否する境界テストを追加する
-- [ ] 0 バイトの ONNX は従来どおり `ModelFormat`（`file is empty`）で、理由が維持される
-- [ ] `verify_sha256` の true/false どちらでも上限が適用される
-- [ ] `from_dir` の既存上限・エラー挙動は変更しない
+- [x] `from_bytes` 経路で `DETECTOR_MAX_BYTES` / `RECOGNIZER_MAX_BYTES` / `VOCAB_MAX_BYTES` を各資産に適用し、超過時は読み込み・SHA-256・JSON パース前に拒否する
+- [x] 拒否時のエラーは資産名と理由が分かる `OronoError::ModelFormat { file, reason }`（または既存方針と整合する形）で、早期に返る
+- [x] 上限ちょうどは受け入れ、上限 +1 は拒否する境界テストを追加する
+- [x] 0 バイトの ONNX は従来どおり `ModelFormat`（`file is empty`）で、理由が維持される
+- [x] `verify_sha256` の true/false どちらでも上限が適用される
+- [x] `from_dir` の既存上限・エラー挙動は変更しない
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -94,9 +94,9 @@ grep -n "fn from_bytes\|fn verify_all_and_parse\|MAX_BYTES" src/loader.rs src/ma
 - テスト用上限注入関数が本番の公開 API に漏れないよう `pub(crate)` に留める。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] 4 資産の上限境界テストが追加されている
-- [ ] 既存テスト・必須チェックが通る
-- [ ] rustdoc にパスなし入力の上限エラー契約が記載されている
-- [ ] コードレビュー完了
-- [ ] ドキュメント（CHANGELOG 必要時）更新済み
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] 4 資産の上限境界テストが追加されている
+- [x] 既存テスト・必須チェックが通る
+- [x] rustdoc にパスなし入力の上限エラー契約が記載されている
+- [x] コードレビュー完了
+- [x] ドキュメント（CHANGELOG 必要時）更新済み

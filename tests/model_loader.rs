@@ -235,6 +235,54 @@ fn bdd_fifo_model_path_rejected_without_blocking() {
     );
 }
 
+#[test]
+fn bdd_from_bytes_rejects_oversized_vocab_before_checksum_or_parse() {
+    // VOCAB_MAX_BYTES is 8 MiB; one byte over must fail before SHA-256 or JSON parsing.
+    let oversized = vec![b' '; (8 * 1024 * 1024) + 1];
+    for verify_sha256 in [true, false] {
+        let cfg = OronoConfig::default().with_verify_sha256(verify_sha256);
+        let bundle = ModelBytes {
+            detector_onnx: b"fake-koume",
+            recognizer_vertical_onnx: b"fake-kib-v",
+            recognizer_horizontal_onnx: b"fake-kib-h",
+            vocab_json: &oversized,
+        };
+        let err = OronoOcr::from_bytes(bundle, cfg).unwrap_err();
+        match err {
+            OronoError::ModelFormat { file, reason } => {
+                assert_eq!(file, "vocab.json");
+                assert!(
+                    reason.contains("limit"),
+                    "reason must explain the size limit, got: {reason}"
+                );
+            }
+            other => panic!(
+                "expected ModelFormat for oversized vocab (verify_sha256={verify_sha256}), got {other:?}"
+            ),
+        }
+    }
+}
+
+#[test]
+fn bdd_from_bytes_empty_onnx_keeps_empty_file_reason() {
+    let vocab = valid_synthetic_vocab_json();
+    let cfg = OronoConfig::default().with_verify_sha256(false);
+    let bundle = ModelBytes {
+        detector_onnx: b"",
+        recognizer_vertical_onnx: b"fake-kib-v",
+        recognizer_horizontal_onnx: b"fake-kib-h",
+        vocab_json: &vocab,
+    };
+    let err = OronoOcr::from_bytes(bundle, cfg).unwrap_err();
+    match err {
+        OronoError::ModelFormat { file, reason } => {
+            assert_eq!(file, "koume_int8_light.onnx");
+            assert_eq!(reason, "file is empty");
+        }
+        other => panic!("expected ModelFormat for empty ONNX, got {other:?}"),
+    }
+}
+
 // Without the tract feature `from_dir` fails with UnsupportedRuntime for the
 // default runtime, so a successful load cannot be checked.
 #[cfg(feature = "tract")]
