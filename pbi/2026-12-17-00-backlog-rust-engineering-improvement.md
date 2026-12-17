@@ -111,14 +111,14 @@ RICE スコア = (Reach × Impact × Confidence) / Effort。
 
 ### Wave 1（2026-12-17）
 
-- PBI-100: RGB 直接サンプリングへ移行し、全ページ `to_gray` を廃止。新旧参照実装のビット一致テストと統合テストを追加。PR #116（コミット `dda6726`）。計測結果の `docs/eval/` 記録は未実施。
+- PBI-100: RGB 直接サンプリングへ移行し、全ページ `to_gray` を廃止。新旧参照実装のビット一致テストと統合テストを追加。PR #116（コミット `dda6726`）。計測は synthetic でページ中央値 -5.4%・認識中央値 -2.9%、127 行ページではノイズ内、出力一致 10/10（[計測記録](../docs/eval/2026-12-17-pbi100-103-105-measurements.md)）。
 - PBI-101: 直列 `load_models` の panic を `BackendInit` に、`warmup` の recognizer panic を `Inference` に変換。両モード・非文字列 payload のテストを追加。PR #115（コミット `94bb644`）。
 - PBI-102: `from_bytes` に資産ごとの 64 MiB / 8 MiB 上限を追加し、境界テストと公開 API テストを追加。PR #114（コミット `c2a9022`）。
 
 ### Wave 2（2026-12-17）
 
-- PBI-103: `DetectorLogits` / `RecognizerOutput` / `LogitsBuffer` を導入し、tract の `TValue` を所有変換してフルコピーを廃止。形状・長さ検証とエラー文言を維持し、ort は 1 回コピー。予算式と保守的 2 倍計上の doc を更新。PR #119（コミット `13937f1`）。実モデル計測の `docs/eval/` 記録は未実施。
-- PBI-105: letterbox 非整数倍率ダウンスケールの全高 `horiz` バッファを廃止し、出力行が参照する元行のみを per-worker キャッシュで水平計算して合成。旧参照実装とのビット一致テストを追加。PR #118（コミット `dae1b07`）。大画像の計測記録は未実施。
+- PBI-103: `DetectorLogits` / `RecognizerOutput` / `LogitsBuffer` を導入し、tract の `TValue` を所有変換してフルコピーを廃止。形状・長さ検証とエラー文言を維持し、ort は 1 回コピー。予算式と保守的 2 倍計上の doc を更新。PR #119（コミット `13937f1`）。計測では出力一致 10/10、synthetic 認識中央値 -2.2%、ピーク RSS の差はノイズ内（[計測記録](../docs/eval/2026-12-17-pbi100-103-105-measurements.md)）。
+- PBI-105: letterbox 非整数倍率ダウンスケールの全高 `horiz` バッファを廃止し、出力行が参照する元行のみを per-worker キャッシュで水平計算して合成。旧参照実装とのビット一致テストを追加。PR #118（コミット `dae1b07`）。3600×4800 の大画像で検出中央値 -6.2%・ピーク RSS -9.4%、出力一致 2/2（[計測記録](../docs/eval/2026-12-17-pbi100-103-105-measurements.md)）。
 
 ### 追加実装（2026-12-17・順次）
 

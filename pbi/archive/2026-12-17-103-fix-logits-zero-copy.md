@@ -39,7 +39,7 @@ Scenario: ort バックエンドでも同じ抽出契約を満たす
 - [x] `validate_koume_text_logits_shape` / `validate_kibinago_logits_shape` / C-order 契約（`plain_view_slice`）の検証は維持する
 - [x] `src/recognize/mod.rs` のデコード・行文脈エラー・CTC 等価性の結果とエラー文言が変わらない
 - [x] バッチ計画のメモリ予算式は**当面変更しない**（`to_vec` 分の 2 倍計上を保守的余裕として残し、バッチ分割と出力を不変にする）。コメントと `max_batch_size_doc_matches_internal_constants` テストの文言を実態に合わせる
-- [ ] 実モデルでのピーク RSS と処理時間を計測し、`docs/eval/` に記録する
+- [x] 実モデルでのピーク RSS と処理時間を計測し、`docs/eval/` に記録する
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -104,6 +104,6 @@ grep -n "fn extract_\|fn decode_logits\|type.*Vec<f32>" src/backend/mod.rs src/b
 - [x] 全 BDD シナリオが自動テストとして実装されパスする
 - [x] tract の本番経路からフルサイズの `to_vec()` コピーが消えている
 - [x] 既存テスト・必須チェック（feature 組み合わせ含む）が通る
-- [ ] 実モデル計測結果が `docs/eval/` に記録されている
+- [x] 実モデル計測結果が `docs/eval/` に記録されている
 - [x] コードレビュー完了
 - [x] ドキュメント（コメント / CHANGELOG）更新済み
