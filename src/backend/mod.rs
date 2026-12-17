@@ -250,6 +250,23 @@ pub(crate) fn run_detector_guarded(
         .unwrap_or_else(Err)
 }
 
+/// Runs the recognizer, converting a backend panic into [`OronoError::Inference`]
+/// that keeps the panic payload.
+pub(crate) fn run_recognizer_guarded(
+    backend: &dyn InferenceBackend,
+    orientation: Orientation,
+    batch: usize,
+    frames: usize,
+    x: &[f32],
+) -> Result<(usize, Vec<f32>), OronoError> {
+    // AssertUnwindSafe: after a panic the caller propagates the Err and never
+    // relies on backend-internal state of this call; inputs are shared slices.
+    crate::parallel::catch_with("recognizer panicked", || {
+        backend.run_recognizer(orientation, batch, frames, x)
+    })
+    .unwrap_or_else(Err)
+}
+
 /// Checks that a loaded ONNX model exposes every required output name.
 ///
 /// Catches wiring mistakes early (for example, passing recognizer bytes as the

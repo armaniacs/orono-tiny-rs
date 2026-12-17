@@ -347,8 +347,13 @@ impl OronoOcr {
         for orientation in [Orientation::Vertical, Orientation::Horizontal] {
             for frames in WARMUP_FRAMES {
                 let packed = vec![0.0f32; frames * KIBINAGO_FRAME_WIDTH * KIBINAGO_SHORT_SIDE];
-                self.backend
-                    .run_recognizer(orientation, 1, frames, &packed)?;
+                crate::backend::run_recognizer_guarded(
+                    self.backend.as_ref(),
+                    orientation,
+                    1,
+                    frames,
+                    &packed,
+                )?;
             }
         }
         Ok(())
@@ -530,6 +535,160 @@ mod tests {
         let err = backend.run_detector(&[], &[]).unwrap_err();
         assert!(matches!(err, OronoError::Inference(_)));
         assert!(err.to_string().contains("simulated failure"));
+    }
+
+    struct PanickingRecognizerBackend {
+        detector_calls: std::sync::atomic::AtomicUsize,
+        recognizer_calls: std::sync::atomic::AtomicUsize,
+        payload: PanicPayload,
+    }
+
+    enum PanicPayload {
+        Message,
+        Opaque,
+    }
+
+    impl InferenceBackend for PanickingRecognizerBackend {
+        fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+            self.detector_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(vec![0.0; 2 * 1024 * 1024])
+        }
+
+        fn run_recognizer(
+            &self,
+            _orientation: Orientation,
+            _batch: usize,
+            _frames: usize,
+            _x: &[f32],
+        ) -> Result<(usize, Vec<f32>), OronoError> {
+            self.recognizer_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match self.payload {
+                PanicPayload::Message => panic!("mock recognizer crash"),
+                PanicPayload::Opaque => std::panic::panic_any(42u8),
+            }
+        }
+    }
+
+    #[test]
+    fn warmup_converts_recognizer_panic_into_inference_error() {
+        let mut engine = OronoOcr::from_backend(
+            Box::new(PanickingRecognizerBackend {
+                detector_calls: std::sync::atomic::AtomicUsize::new(0),
+                recognizer_calls: std::sync::atomic::AtomicUsize::new(0),
+                payload: PanicPayload::Message,
+            }),
+            OronoConfig::default(),
+        )
+        .expect("valid config must construct");
+        let err = engine.warmup().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                OronoError::Inference(ref message)
+                    if message == "recognizer panicked: mock recognizer crash"
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn warmup_recognizer_panic_preserves_non_string_payload_message() {
+        let mut engine = OronoOcr::from_backend(
+            Box::new(PanickingRecognizerBackend {
+                detector_calls: std::sync::atomic::AtomicUsize::new(0),
+                recognizer_calls: std::sync::atomic::AtomicUsize::new(0),
+                payload: PanicPayload::Opaque,
+            }),
+            OronoConfig::default(),
+        )
+        .expect("valid config must construct");
+        let err = engine.warmup().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                OronoError::Inference(ref message)
+                    if message == "recognizer panicked: non-string panic payload"
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn warmup_preserves_detector_then_recognizer_call_order() {
+        #[derive(Debug, PartialEq)]
+        struct Call {
+            kind: &'static str,
+            orientation: Orientation,
+            batch: usize,
+            frames: usize,
+            input_len: usize,
+        }
+
+        struct SharedCalls(Arc<Mutex<Vec<Call>>>);
+
+        impl InferenceBackend for SharedCalls {
+            fn run_detector(&self, _x: &[f32], _valid: &[bool]) -> Result<Vec<f32>, OronoError> {
+                self.0.lock().unwrap().push(Call {
+                    kind: "detector",
+                    orientation: Orientation::Horizontal,
+                    batch: 0,
+                    frames: 0,
+                    input_len: 0,
+                });
+                Ok(vec![0.0; 2 * 1024 * 1024])
+            }
+
+            fn run_recognizer(
+                &self,
+                orientation: Orientation,
+                batch: usize,
+                frames: usize,
+                x: &[f32],
+            ) -> Result<(usize, Vec<f32>), OronoError> {
+                self.0.lock().unwrap().push(Call {
+                    kind: "recognizer",
+                    orientation,
+                    batch,
+                    frames,
+                    input_len: x.len(),
+                });
+                Ok((frames, vec![0.0; batch * frames * VOCAB_SIZE]))
+            }
+        }
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut engine = OronoOcr::from_backend(
+            Box::new(SharedCalls(Arc::clone(&calls))),
+            OronoConfig::default(),
+        )
+        .expect("valid config must construct");
+        engine.warmup().expect("warmup must succeed");
+
+        let calls = calls.lock().unwrap();
+        let per_frame = crate::backend::KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE;
+        let recognizer = |orientation, frames| Call {
+            kind: "recognizer",
+            orientation,
+            batch: 1,
+            frames,
+            input_len: frames * per_frame,
+        };
+        let expected = [
+            Call {
+                kind: "detector",
+                orientation: Orientation::Horizontal,
+                batch: 0,
+                frames: 0,
+                input_len: 0,
+            },
+            recognizer(Orientation::Vertical, 8),
+            recognizer(Orientation::Vertical, 32),
+            recognizer(Orientation::Horizontal, 8),
+            recognizer(Orientation::Horizontal, 32),
+        ];
+        assert_eq!(*calls, expected);
     }
 
     #[test]
