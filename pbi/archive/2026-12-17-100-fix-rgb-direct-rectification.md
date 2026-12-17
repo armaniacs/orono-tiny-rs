@@ -39,7 +39,7 @@ Scenario: 大きなページでもページ全体のグレー配列を確保せ�
 - [x] 新旧経路のビット一致を、ランダム quad・回転・境界・スケール違いの表駆動テストで固定する
 - [x] 既存のゴールデン・CTC 等価・実モデル e2e・公開 API 契約テストがすべて同じ結果で通る
 - [x] 公開 API とエラー挙動は変更しない
-- [ ] 計測基盤で代表ページの認識時間とピーク RSS を前後比較し、結果を `docs/eval/` に記録する
+- [x] 計測基盤で代表ページの認識時間とピーク RSS を前後比較し、結果を `docs/eval/` に記録する
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -100,6 +100,6 @@ grep -n "to_gray\|bilinear_fixed\|fn rectify_line" src/recognize/mod.rs src/reco
 - [x] 全 BDD シナリオが自動テストとして実装されパスする
 - [x] 本番経路から全ページグレー変換が消えている
 - [x] 既存テスト・必須チェック（fmt / clippy / test / no-default-features / doc）が通る
-- [ ] 計測結果（時間・ピーク RSS）が `docs/eval/` に記録されている
+- [x] 計測結果（時間・ピーク RSS）が `docs/eval/` に記録されている
 - [x] コードレビュー完了
 - [x] ドキュメント（CHANGELOG など）更新済み
