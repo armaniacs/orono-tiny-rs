@@ -23,6 +23,11 @@ const ENV_CACHE_DIR: &str = "ORONO_CACHE_DIR";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_REDIRECTS: u32 = 10;
+/// Bounded retry count for `.part` name collisions. Names already include pid, sequence,
+/// and nanoseconds; an exhausted retry loop indicates persistent interference or exhaustion.
+const MAX_PART_CREATE_ATTEMPTS: u32 = 16;
+/// Upper bound for the redirect `Location` header value in bytes.
+const MAX_LOCATION_BYTES: usize = 8 * 1024;
 const STREAM_BUF_SIZE: usize = 64 * 1024;
 /// Per-asset body cap; the largest official asset is ~9.6 MB, so this leaves wide headroom
 /// while still bounding disk use before SHA-256 verification can run.
@@ -39,28 +44,47 @@ const ALLOWED_REDIRECT_HOST_SUFFIX: &str = ".cdn.hf.co";
 
 static PART_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// RAII guard that removes the `.part` temporary file on drop. After a successful rename the
-/// path no longer exists, so the removal is a harmless no-op.
+/// RAII guard that removes only the `.part` path that this process successfully created.
+///
+/// The guard is constructed exclusively after an exclusive (`create_new`) open succeeds;
+/// collision paths and pre-existing files/symlinks are never handed to it. After a successful
+/// install the guard is disarmed so it cannot remove a file later placed at the old path.
+#[derive(Debug)]
 struct TempFileGuard {
     path: PathBuf,
+    armed: bool,
 }
 
 impl TempFileGuard {
     fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self { path, armed: true }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
     }
 }
 
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
 /// Resolves the model cache directory according to precedence:
 /// explicit argument > `ORONO_CACHE_DIR` environment variable > OS standard cache
 /// (`<os_cache>/orono-tiny/<revision>`).
-pub(crate) fn resolve_cache_dir(explicit: Option<PathBuf>) -> PathBuf {
+///
+/// Unlike earlier versions this never falls back to the shared `env::temp_dir()`; when no
+/// trusted cache base can be determined it returns an [`OronoError::Download`] telling the
+/// caller to set `ORONO_CACHE_DIR`.
+pub(crate) fn resolve_cache_dir(explicit: Option<PathBuf>) -> Result<PathBuf, OronoError> {
     let env_override = env::var(ENV_CACHE_DIR).ok();
     resolve_cache_dir_with(
         explicit,
@@ -70,23 +94,27 @@ pub(crate) fn resolve_cache_dir(explicit: Option<PathBuf>) -> PathBuf {
     )
 }
 
-fn resolve_cache_dir_with(
+pub(crate) fn resolve_cache_dir_with(
     explicit: Option<PathBuf>,
     env_override: Option<&str>,
     platform_cache_base: Option<PathBuf>,
     revision: &str,
-) -> PathBuf {
+) -> Result<PathBuf, OronoError> {
     if let Some(dir) = explicit {
-        return dir;
+        return Ok(dir);
     }
     if let Some(val) = env_override {
         let trimmed = val.trim();
         if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+            return Ok(PathBuf::from(trimmed));
         }
     }
-    let base = platform_cache_base.unwrap_or_else(env::temp_dir);
-    base.join("orono-tiny").join(revision)
+    let base = platform_cache_base.ok_or_else(|| {
+        OronoError::Download(format!(
+            "could not determine a model cache directory; set {ENV_CACHE_DIR} to a writable directory"
+        ))
+    })?;
+    Ok(base.join("orono-tiny").join(revision))
 }
 
 fn platform_cache_base_dir() -> Option<PathBuf> {
@@ -125,7 +153,7 @@ pub(crate) fn asset_url(base_url: &str, filename: &str) -> String {
 }
 
 /// Generates a unique `.part` temporary path inside `cache_dir` (same filesystem for atomic rename).
-fn temp_part_path(cache_dir: &Path, filename: &str) -> PathBuf {
+pub(crate) fn temp_part_path(cache_dir: &Path, filename: &str) -> PathBuf {
     let seq = PART_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let nanos = SystemTime::now()
@@ -133,6 +161,68 @@ fn temp_part_path(cache_dir: &Path, filename: &str) -> PathBuf {
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
     cache_dir.join(format!(".{filename}.{pid}.{seq}.{nanos}.part"))
+}
+
+/// Creates `cache_dir` and any missing ancestors, applying mode 0700 to newly created
+/// directories on Unix without modifying existing directories.
+///
+/// Limitation: standard library APIs cannot verify the owner of an existing directory or
+/// reject a pre-existing world-writable directory without platform uid calls; this function
+/// only guarantees that directories it creates itself are owner-only.
+fn ensure_cache_dir(cache_dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(cache_dir)
+}
+
+/// Opens `path` exclusively for writing, never following or truncating an existing file or
+/// symlink. On Unix the new file is created with mode 0600.
+fn open_part_exclusive(path: &Path) -> io::Result<File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// Creates a new `.part` file using an exclusive open, retrying with a fresh candidate path
+/// on collisions up to [`MAX_PART_CREATE_ATTEMPTS`] times.
+///
+/// The [`TempFileGuard`] is only created for the path that was actually opened by this
+/// process, so a collision or failure never causes another owner's file to be removed.
+fn create_part_file_with(
+    cache_dir: &Path,
+    filename: &str,
+    next_path: &mut dyn FnMut(&Path, &str) -> PathBuf,
+) -> Result<(File, TempFileGuard), OronoError> {
+    let mut last_collision = None;
+    for _ in 0..MAX_PART_CREATE_ATTEMPTS {
+        let path = next_path(cache_dir, filename);
+        match open_part_exclusive(&path) {
+            Ok(file) => return Ok((file, TempFileGuard::new(path))),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                last_collision = Some(path);
+            }
+            Err(e) => {
+                return Err(OronoError::io("creating temporary download file", &path, e));
+            }
+        }
+    }
+    let last = last_collision
+        .map(|p| format!(" (last collision: `{}`)", p.display()))
+        .unwrap_or_default();
+    Err(OronoError::Download(format!(
+        "could not create a unique temporary file for `{filename}` in `{}` after {MAX_PART_CREATE_ATTEMPTS} attempts{last}",
+        cache_dir.display()
+    )))
 }
 
 /// Computes the lowercase hexadecimal SHA-256 digest of a file via streaming I/O.
@@ -171,7 +261,7 @@ fn cached_file_valid(path: &Path, expected_sha256: &str) -> bool {
 /// Ensures all four official Orono Tiny assets exist and match their pinned SHA-256 digests
 /// in the resolved cache directory, downloading missing or invalid files from Hugging Face.
 pub(crate) fn ensure_official_models(cache_dir: Option<PathBuf>) -> Result<PathBuf, OronoError> {
-    let target_dir = resolve_cache_dir(cache_dir);
+    let target_dir = resolve_cache_dir(cache_dir)?;
     let base_url = hf_resolve_base_url(OFFICIAL_HF_REPO, OFFICIAL_HF_REVISION);
     ensure_assets_from_base_url(&target_dir, &base_url, &OFFICIAL_ASSETS)?;
     Ok(target_dir)
@@ -194,6 +284,23 @@ pub(crate) fn ensure_assets_with_max_bytes(
     assets: &[(&str, &str)],
     max_bytes: u64,
 ) -> Result<(), OronoError> {
+    ensure_assets_with_max_bytes_and_part_path(
+        cache_dir,
+        base_url,
+        assets,
+        max_bytes,
+        &mut |dir, name| temp_part_path(dir, name),
+    )
+}
+
+/// Same as [`ensure_assets_with_max_bytes`] with an injectable `.part` path provider for tests.
+pub(crate) fn ensure_assets_with_max_bytes_and_part_path(
+    cache_dir: &Path,
+    base_url: &str,
+    assets: &[(&str, &str)],
+    max_bytes: u64,
+    next_part_path: &mut dyn FnMut(&Path, &str) -> PathBuf,
+) -> Result<(), OronoError> {
     for (name, _) in assets {
         validate_asset_filename(name)?;
     }
@@ -208,7 +315,7 @@ pub(crate) fn ensure_assets_with_max_bytes(
         return Ok(());
     }
 
-    fs::create_dir_all(cache_dir)
+    ensure_cache_dir(cache_dir)
         .map_err(|e| OronoError::io("creating cache directory", cache_dir, e))?;
 
     let agent = ureq::AgentBuilder::new()
@@ -232,6 +339,7 @@ pub(crate) fn ensure_assets_with_max_bytes(
             filename,
             expected_sha256,
             max_bytes,
+            next_part_path,
         )?;
     }
 
@@ -359,6 +467,15 @@ fn resolve_redirect(current: &str, origin: &str, location: &str) -> Result<Strin
     Ok(target)
 }
 
+fn check_location_length(location: &str, filename: &str) -> Result<(), OronoError> {
+    if location.len() > MAX_LOCATION_BYTES {
+        return Err(OronoError::Download(format!(
+            "Location header while fetching `{filename}` exceeds the {MAX_LOCATION_BYTES} byte limit"
+        )));
+    }
+    Ok(())
+}
+
 fn fetch_following_redirects(
     agent: &ureq::Agent,
     url: &str,
@@ -389,6 +506,7 @@ fn fetch_following_redirects(
                     "redirect without Location while fetching `{filename}`"
                 ))
             })?;
+            check_location_length(location, filename)?;
             current = resolve_redirect(&current, url, location)?;
             continue;
         }
@@ -399,6 +517,7 @@ fn fetch_following_redirects(
     )))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn download_and_verify_one(
     agent: &ureq::Agent,
     url: &str,
@@ -407,6 +526,7 @@ fn download_and_verify_one(
     filename: &str,
     expected_sha256: &str,
     max_bytes: u64,
+    next_part_path: &mut dyn FnMut(&Path, &str) -> PathBuf,
 ) -> Result<(), OronoError> {
     let response = fetch_following_redirects(agent, url, filename)?;
 
@@ -421,15 +541,14 @@ fn download_and_verify_one(
         }
     }
 
-    let part_path = temp_part_path(cache_dir, filename);
-    let _guard = TempFileGuard::new(part_path.clone());
+    let (out, mut guard) = create_part_file_with(cache_dir, filename, next_part_path)?;
+    let part_path = guard.path().to_path_buf();
 
     let mut hasher = Sha256::new();
     let mut total_bytes = 0u64;
 
     {
-        let mut out = File::create(&part_path)
-            .map_err(|e| OronoError::io("creating temporary download file", &part_path, e))?;
+        let mut out = out;
         // Content-Length is untrusted; the cap applies to bytes actually read (+1 to detect overflow).
         let mut reader = response.into_reader().take(max_bytes.saturating_add(1));
         let mut buf = [0u8; STREAM_BUF_SIZE];
@@ -475,7 +594,11 @@ fn download_and_verify_one(
 
     install_part(&part_path, dest, expected_sha256, |from, to| {
         fs::rename(from, to)
-    })
+    })?;
+    // The verified file was renamed away; disarm so a later file placed at the old
+    // `.part` path by another process is not removed when the guard drops.
+    guard.disarm();
+    Ok(())
 }
 
 /// Moves a verified `.part` file into place. `rename` is injectable for fault-injection tests.
@@ -524,25 +647,226 @@ mod tests {
                 Some("/from/env"),
                 platform.clone(),
                 "rev123"
-            ),
+            )
+            .unwrap(),
             explicit
         );
 
         // Env wins over platform when explicit is None
         assert_eq!(
-            resolve_cache_dir_with(None, Some("/from/env"), platform.clone(), "rev123"),
+            resolve_cache_dir_with(None, Some("/from/env"), platform.clone(), "rev123").unwrap(),
             PathBuf::from("/from/env")
         );
 
         // Blank env falls back to platform standard `<base>/orono-tiny/<revision>`
         assert_eq!(
-            resolve_cache_dir_with(None, Some("   "), platform.clone(), "rev123"),
+            resolve_cache_dir_with(None, Some("   "), platform.clone(), "rev123").unwrap(),
             PathBuf::from("/os/cache/orono-tiny/rev123")
         );
         assert_eq!(
-            resolve_cache_dir_with(None, None, platform, "rev123"),
+            resolve_cache_dir_with(None, Some(""), platform.clone(), "rev123").unwrap(),
             PathBuf::from("/os/cache/orono-tiny/rev123")
         );
+        assert_eq!(
+            resolve_cache_dir_with(None, None, platform, "rev123").unwrap(),
+            PathBuf::from("/os/cache/orono-tiny/rev123")
+        );
+    }
+
+    #[test]
+    fn cache_dir_resolution_errors_without_shared_temp_fallback() {
+        for (env_override, platform) in [(None, None), (Some(""), None), (Some("   \t"), None)] {
+            let err = resolve_cache_dir_with(None, env_override, platform, "rev123").unwrap_err();
+            let OronoError::Download(message) = &err else {
+                panic!("expected Download error, got {err:?}");
+            };
+            assert!(
+                message.contains("ORONO_CACHE_DIR"),
+                "error must tell user to set ORONO_CACHE_DIR: {message}"
+            );
+        }
+        // Explicit argument and non-blank env still succeed without a platform base.
+        assert_eq!(
+            resolve_cache_dir_with(Some("/x".into()), None, None, "rev").unwrap(),
+            PathBuf::from("/x")
+        );
+        assert_eq!(
+            resolve_cache_dir_with(None, Some(" /env "), None, "rev").unwrap(),
+            PathBuf::from("/env")
+        );
+    }
+
+    fn unique_test_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!(
+            "orono_tiny_unit_{label}_{}_{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn create_part_file_retries_on_collision_without_touching_existing_file() {
+        let dir = unique_test_dir("collision_file");
+        let existing = dir.join(".vocab.json.collide.part");
+        fs::write(&existing, b"other-owner").unwrap();
+        let fresh = dir.join(".vocab.json.fresh.part");
+
+        let mut candidates = vec![existing.clone(), fresh.clone()].into_iter();
+        let (file, guard) = create_part_file_with(&dir, "vocab.json", &mut |_, _| {
+            candidates.next().expect("candidate path")
+        })
+        .expect("collision must be retried with a fresh name");
+        drop(file);
+        assert_eq!(guard.path(), fresh.as_path());
+        assert_eq!(fs::read(&existing).unwrap(), b"other-owner");
+        assert!(fresh.exists());
+        drop(guard);
+        assert!(existing.exists(), "existing file must never be deleted");
+        assert_eq!(fs::read(&existing).unwrap(), b"other-owner");
+        assert!(!fresh.exists(), "own file must be removed on failure/drop");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_part_file_does_not_follow_or_replace_symlink_on_collision() {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_test_dir("collision_symlink");
+        let target = dir.join("precious.bin");
+        fs::write(&target, b"precious").unwrap();
+        let link = dir.join(".vocab.json.link.part");
+        symlink(&target, &link).unwrap();
+        let fresh = dir.join(".vocab.json.retry.part");
+
+        let mut candidates = vec![link.clone(), fresh.clone()].into_iter();
+        let (file, guard) = create_part_file_with(&dir, "vocab.json", &mut |_, _| {
+            candidates.next().expect("candidate path")
+        })
+        .expect("symlink collision must retry");
+        drop(file);
+        assert_eq!(guard.path(), fresh.as_path());
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "colliding symlink must be preserved as a symlink"
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"precious");
+        drop(guard);
+        assert!(fs::symlink_metadata(&link).is_ok());
+        assert_eq!(fs::read(&target).unwrap(), b"precious");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_part_file_fails_after_bounded_collisions_and_preserves_files() {
+        let dir = unique_test_dir("collision_limit");
+        let paths: Vec<PathBuf> = (0..MAX_PART_CREATE_ATTEMPTS)
+            .map(|i| dir.join(format!(".vocab.json.{i}.part")))
+            .collect();
+        for path in &paths {
+            fs::write(path, b"keep").unwrap();
+        }
+
+        let err = create_part_file_with(&dir, "vocab.json", &mut |_, _| {
+            // Always collide on the first existing candidate.
+            paths[0].clone()
+        })
+        .unwrap_err();
+        assert!(
+            matches!(err, OronoError::Download(_)),
+            "expected Download error, got {err:?}"
+        );
+        for path in &paths {
+            assert_eq!(fs::read(path).unwrap(), b"keep");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guard_removes_only_the_path_it_created() {
+        let dir = unique_test_dir("guard_own_only");
+        let own = dir.join("own.part");
+        let other = dir.join("other.part");
+        fs::write(&other, b"other").unwrap();
+
+        let file = File::create(&own).unwrap();
+        let guard = TempFileGuard::new(own.clone());
+        drop(file);
+        assert!(own.exists());
+        drop(guard);
+        assert!(!own.exists());
+        assert_eq!(fs::read(&other).unwrap(), b"other");
+
+        // A disarmed guard leaves even its own path alone.
+        let own2 = dir.join("own2.part");
+        fs::write(&own2, b"renamed-away-then-recreated").unwrap();
+        let mut guard = TempFileGuard::new(own2.clone());
+        guard.disarm();
+        drop(guard);
+        assert!(own2.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_new_cache_dirs_are_0700_parts_0600_and_existing_dirs_unchanged() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = unique_test_dir("perms");
+        let existing_parent = root.join("existing");
+        fs::create_dir_all(&existing_parent).unwrap();
+        fs::set_permissions(&existing_parent, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let new_cache = existing_parent.join("a").join("b");
+        ensure_cache_dir(&new_cache).unwrap();
+        for dir in [existing_parent.join("a"), new_cache.clone()] {
+            let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "new dir {} mode", dir.display());
+        }
+        let parent_mode = fs::metadata(&existing_parent).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            parent_mode, 0o755,
+            "existing directory permissions must not change"
+        );
+
+        let (file, guard) = create_part_file_with(&new_cache, "vocab.json", &mut |dir, name| {
+            temp_part_path(dir, name)
+        })
+        .expect("create part file");
+        let mode = fs::metadata(guard.path()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "part file must be created with 0600");
+        drop(file);
+        drop(guard);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn redirect_location_length_boundary_is_enforced() {
+        let at_limit = format!("/{}", "a".repeat(MAX_LOCATION_BYTES - 1));
+        assert_eq!(at_limit.len(), MAX_LOCATION_BYTES);
+        assert!(check_location_length(&at_limit, "f.bin").is_ok());
+
+        let over_limit = format!("/{}", "a".repeat(MAX_LOCATION_BYTES));
+        assert_eq!(over_limit.len(), MAX_LOCATION_BYTES + 1);
+        let err = check_location_length(&over_limit, "f.bin").unwrap_err();
+        assert!(
+            matches!(err, OronoError::Download(_)),
+            "expected Download error, got {err:?}"
+        );
+        assert!(err.to_string().contains(&MAX_LOCATION_BYTES.to_string()));
     }
 
     #[test]
