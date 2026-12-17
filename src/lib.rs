@@ -247,6 +247,13 @@ impl OronoOcr {
     }
 
     /// Initializes the OCR engine directly from in-memory model and vocabulary bytes.
+    ///
+    /// Each asset must be no larger than its per-file limit (64 MiB for each ONNX model
+    /// and 8 MiB for `vocab.json`). This check runs before SHA-256 verification and JSON
+    /// parsing, and applies regardless of [`OronoConfig::verify_sha256`]. An oversized
+    /// asset returns [`OronoError::ModelFormat`] whose `file` names the asset and whose
+    /// `reason` states the byte limit. A zero-byte ONNX input still returns
+    /// [`OronoError::ModelFormat`] with the reason `file is empty`.
     pub fn from_bytes(bundle: ModelBytes<'_>, config: OronoConfig) -> Result<Self, OronoError> {
         config.validate()?;
         Self::ensure_runtime_compiled(config.runtime)?;
