@@ -33,13 +33,13 @@ Scenario: 巨大な設定値や行数でもバッチ計画のメモリ見積も�
 ```
 
 ## 受け入れ基準
-- [ ] `validate_lines`（`src/recognize/mod.rs:371-394`）で `line.polygon.len()` の上限または合計バイト数を検査し、超過時は複製前に既存のエラー種別（`BudgetExceeded` など）で拒否する
-- [ ] polygon 上限値は検出器の実出力（キャンバス 1024×1024 の近似輪郭）を十分包含する定数として文書化し、必要なら保持予算に `[f32; 2]` のサイズを計上する
-- [ ] `ruby::retain_non_ruby` や出力 `TextLine` 構築で polygon を複製する前に上記検証が走ることを保証する（必要なら検証とフィルタの順序をテストで固定）
-- [ ] `estimated_request_bytes` の乗算を `checked_mul` / `saturating_mul` 等に変更し、overflow 時は安全な飽和値（例: `usize::MAX`、結果として inflight が最小値に clamp される）を返す
-- [ ] `request_retained_bytes` / `crop_bytes` / `max_items_within_budget` の既存の checked 演算と予算判定の契約を維持する
-- [ ] 通常サイズの入力に対するバッチ構成・出力・エラー文言は変更しない
-- [ ] 公開 API の型・シグネチャは変更しない
+- [x] `validate_lines`（`src/recognize/mod.rs:371-394`）で `line.polygon.len()` の上限または合計バイト数を検査し、超過時は複製前に既存のエラー種別（`BudgetExceeded` など）で拒否する
+- [x] polygon 上限値は検出器の実出力（キャンバス 1024×1024 の近似輪郭）を十分包含する定数として文書化し、必要なら保持予算に `[f32; 2]` のサイズを計上する
+- [x] `ruby::retain_non_ruby` や出力 `TextLine` 構築で polygon を複製する前に上記検証が走ることを保証する（必要なら検証とフィルタの順序をテストで固定）
+- [x] `estimated_request_bytes` の乗算を `checked_mul` / `saturating_mul` 等に変更し、overflow 時は安全な飽和値（例: `usize::MAX`、結果として inflight が最小値に clamp される）を返す
+- [x] `request_retained_bytes` / `crop_bytes` / `max_items_within_budget` の既存の checked 演算と予算判定の契約を維持する
+- [x] 通常サイズの入力に対するバッチ構成・出力・エラー文言は変更しない
+- [x] 公開 API の型・シグネチャは変更しない
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -103,8 +103,8 @@ sed -n '635,655p' src/recognize/mod.rs
 - polygon 上限を公開定数にしない場合、根拠をコメントに残す。将来 `DetectedLine` に別のベクタフィールドが増えたら同じ検証が必要になる旨も記す。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] polygon 検証と checked なメモリ見積もりのテストがある
-- [ ] 通常入出力の回帰テストと必須チェックが通る
-- [ ] コードレビュー完了
-- [ ] ドキュメント（rustdoc / コメント / CHANGELOG 必要時）更新済み
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] polygon 検証と checked なメモリ見積もりのテストがある
+- [x] 通常入出力の回帰テストと必須チェックが通る
+- [x] コードレビュー完了
+- [x] ドキュメント（rustdoc / コメント / CHANGELOG 必要時）更新済み
