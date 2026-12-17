@@ -115,5 +115,5 @@ grep -n "resolve_cache_dir" src/download.rs src/lib.rs
 - [x] `download` feature の既存テスト・clippy・doc が通る
 - [x] 安全でない共有 temp フォールバックが消えている
 - [x] `from_pretrained` の rustdoc にキャッシュ先未決定時のエラーが記載されている
-- [ ] コードレビュー完了
-- [ ] ドキュメント（CHANGELOG 必要時）更新済み
+- [x] コードレビュー完了
+- [x] ドキュメント（CHANGELOG 必要時）更新済み

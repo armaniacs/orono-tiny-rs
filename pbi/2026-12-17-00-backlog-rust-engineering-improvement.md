@@ -120,6 +120,11 @@ RICE スコア = (Reach × Impact × Confidence) / Effort。
 - PBI-103: `DetectorLogits` / `RecognizerOutput` / `LogitsBuffer` を導入し、tract の `TValue` を所有変換してフルコピーを廃止。形状・長さ検証とエラー文言を維持し、ort は 1 回コピー。予算式と保守的 2 倍計上の doc を更新。PR #119（コミット `13937f1`）。実モデル計測の `docs/eval/` 記録は未実施。
 - PBI-105: letterbox 非整数倍率ダウンスケールの全高 `horiz` バッファを廃止し、出力行が参照する元行のみを per-worker キャッシュで水平計算して合成。旧参照実装とのビット一致テストを追加。PR #118（コミット `dae1b07`）。大画像の計測記録は未実施。
 
+### Wave 3（2026-12-17）
+
+- PBI-104: `.part` を `create_new` の排他作成（衝突時 16 回まで再試行）にし、`TempFileGuard` の所有パス限定、Unix 新規ディレクトリ 0700・一時ファイル 0600、共有 `env::temp_dir()` フォールバック廃止（`ORONO_CACHE_DIR` 案内の Download エラー）、`Location` 8 KiB 上限を実装。衝突・シンボリックリンク・パーミッション・境界テストを追加。PR #122（コミット `340070c`）。
+- PBI-106: `plan_batches` のグループ探索を `HashMap` のインデックス引きに変更し、グループ初出順・メンバー順・mixed 判定・チャンク・予算・エラーを維持。旧 O(n²) 参照実装との 1,000 行一致テストを追加。PR #121（コミット `6ee339e`）。
+
 ## フェーズD: 共通検証ゲート
 
 各 PBI 完了時に以下を実行する（feature を触る PBI では該当組み合わせを追加）:
