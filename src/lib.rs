@@ -144,7 +144,7 @@ use crate::vocab::Vocab;
 #[cfg(feature = "download")]
 #[doc(hidden)]
 pub mod __download_test_support {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use crate::error::OronoError;
 
@@ -167,6 +167,41 @@ pub mod __download_test_support {
 
     pub fn sha256_hex(bytes: &[u8]) -> String {
         crate::manifest::sha256_hex(bytes)
+    }
+
+    pub fn resolve_cache_dir_with(
+        explicit: Option<PathBuf>,
+        env_override: Option<&str>,
+        platform_cache_base: Option<PathBuf>,
+        revision: &str,
+    ) -> Result<PathBuf, OronoError> {
+        crate::download::resolve_cache_dir_with(
+            explicit,
+            env_override,
+            platform_cache_base,
+            revision,
+        )
+    }
+
+    pub fn ensure_asset_with_initial_part_path(
+        cache_dir: &Path,
+        base_url: &str,
+        filename: &str,
+        expected_sha256: &str,
+        initial_part_path: PathBuf,
+    ) -> Result<(), OronoError> {
+        let mut first = Some(initial_part_path);
+        let mut provider = |dir: &Path, name: &str| match first.take() {
+            Some(path) => path,
+            None => crate::download::temp_part_path(dir, name),
+        };
+        crate::download::ensure_assets_with_max_bytes_and_part_path(
+            cache_dir,
+            base_url,
+            &[(filename, expected_sha256)],
+            crate::download::MAX_ASSET_BYTES,
+            &mut provider,
+        )
     }
 }
 
@@ -266,8 +301,18 @@ impl OronoOcr {
     ///
     /// Cache directory resolution order:
     /// 1. Explicit `cache_dir` argument (`Some(dir)`)
-    /// 2. `ORONO_CACHE_DIR` environment variable (when set and non-empty)
+    /// 2. `ORONO_CACHE_DIR` environment variable (when set and non-blank)
     /// 3. Platform standard cache directory (`<os_cache>/orono-tiny/<revision>`)
+    ///
+    /// Unlike earlier versions there is no fallback to the shared system temporary directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OronoError::Download`] when no cache directory can be determined (explicit
+    /// argument absent, `ORONO_CACHE_DIR` unset or blank, and no platform cache base such as
+    /// `HOME`/`XDG_CACHE_HOME`/`LOCALAPPDATA`). Set `ORONO_CACHE_DIR` to a writable directory
+    /// to select the cache location explicitly. Also returns download and cache-load errors
+    /// as described below.
     ///
     /// A cache-load failure triggers a download and reload only when re-downloading can fix
     /// it ([`OronoError::MissingModelFile`], [`OronoError::ChecksumMismatch`], or
@@ -280,7 +325,7 @@ impl OronoOcr {
     ) -> Result<Self, OronoError> {
         config.validate()?;
         Self::ensure_runtime_compiled(config.runtime)?;
-        let dir = download::resolve_cache_dir(cache_dir);
+        let dir = download::resolve_cache_dir(cache_dir)?;
         // Hash and read each cached file in a single pass; the downloader's own pre-check
         // would read and hash every file a second time. Only cache failures that a fresh
         // download can repair fall back to the network.

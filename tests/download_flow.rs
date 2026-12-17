@@ -15,7 +15,8 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use orono_tiny::__download_test_support::{
-    ensure_assets_from_base_url, ensure_assets_with_max_bytes, sha256_hex,
+    ensure_asset_with_initial_part_path, ensure_assets_from_base_url, ensure_assets_with_max_bytes,
+    resolve_cache_dir_with, sha256_hex,
 };
 use orono_tiny::{OronoConfig, OronoError, OronoOcr};
 
@@ -413,4 +414,128 @@ fn filename_escaping_cache_dir_is_rejected() {
     assert!(!parent.join("escape.bin").exists());
     assert_eq!(server.requests(), 0);
     let _ = fs::remove_dir_all(&parent);
+}
+
+#[test]
+fn existing_part_path_collision_is_retried_without_overwriting_existing_file() {
+    let dir = temp_cache_dir("collision_existing");
+    let body = b"fresh-download-body".to_vec();
+    let hash = sha256_hex(&body);
+    let colliding = dir.join(".f.bin.collision.part");
+    fs::write(&colliding, b"other-owner-data").unwrap();
+
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/resolve/pinned-rev/f.bin".to_string(),
+        MockResponse::Ok(body.clone()),
+    );
+    let server = MockServer::start(routes);
+
+    ensure_asset_with_initial_part_path(&dir, &server.base_url, "f.bin", &hash, colliding.clone())
+        .expect("collision must retry and finish download");
+    assert_eq!(fs::read(dir.join("f.bin")).unwrap(), body);
+    assert_eq!(
+        fs::read(&colliding).unwrap(),
+        b"other-owner-data",
+        "pre-existing colliding path must not be overwritten or removed"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_part_symlink_collision_is_not_followed_and_link_target_is_preserved() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_cache_dir("collision_symlink");
+    let body = b"fresh-download-body".to_vec();
+    let hash = sha256_hex(&body);
+    let target = dir.join("precious.bin");
+    fs::write(&target, b"precious-target").unwrap();
+    let colliding = dir.join(".f.bin.link.part");
+    symlink(&target, &colliding).unwrap();
+
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/resolve/pinned-rev/f.bin".to_string(),
+        MockResponse::Ok(body.clone()),
+    );
+    let server = MockServer::start(routes);
+
+    ensure_asset_with_initial_part_path(&dir, &server.base_url, "f.bin", &hash, colliding.clone())
+        .expect("symlink collision must retry and finish download");
+    assert_eq!(fs::read(dir.join("f.bin")).unwrap(), body);
+    assert!(
+        fs::symlink_metadata(&colliding)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "colliding symlink must be left untouched"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"precious-target");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resolve_cache_dir_precedence_and_missing_base_error() {
+    let platform = Some(PathBuf::from("/os/cache"));
+    assert_eq!(
+        resolve_cache_dir_with(
+            Some(PathBuf::from("/explicit")),
+            Some("/env"),
+            platform.clone(),
+            "rev"
+        )
+        .unwrap(),
+        PathBuf::from("/explicit")
+    );
+    assert_eq!(
+        resolve_cache_dir_with(None, Some("/env"), platform.clone(), "rev").unwrap(),
+        PathBuf::from("/env")
+    );
+    assert_eq!(
+        resolve_cache_dir_with(None, Some("  "), platform, "rev").unwrap(),
+        PathBuf::from("/os/cache/orono-tiny/rev")
+    );
+    let err = resolve_cache_dir_with(None, None, None, "rev").unwrap_err();
+    assert!(matches!(err, OronoError::Download(_)), "{err:?}");
+    assert!(err.to_string().contains("ORONO_CACHE_DIR"), "{err}");
+}
+
+#[test]
+fn oversized_redirect_location_is_rejected() {
+    let dir = temp_cache_dir("long_location");
+    let hash = sha256_hex(b"x");
+    let location = format!("/{}", "a".repeat(8 * 1024));
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/resolve/pinned-rev/f.bin".to_string(),
+        MockResponse::Redirect(location),
+    );
+    let server = MockServer::start(routes);
+    let err = ensure_assets_from_base_url(&dir, &server.base_url, &[("f.bin", &hash)]).unwrap_err();
+    assert!(matches!(err, OronoError::Download(_)), "{err:?}");
+    assert!(part_files(&dir).is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn redirect_location_at_limit_is_accepted() {
+    let dir = temp_cache_dir("limit_location");
+    let body = b"ok".to_vec();
+    let hash = sha256_hex(&body);
+    let location = format!("/{}", "a".repeat(8 * 1024 - 1));
+    assert_eq!(location.len(), 8 * 1024);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/resolve/pinned-rev/f.bin".to_string(),
+        MockResponse::Redirect(location.clone()),
+    );
+    routes.insert(location, MockResponse::Ok(body.clone()));
+    let server = MockServer::start(routes);
+    ensure_assets_from_base_url(&dir, &server.base_url, &[("f.bin", &hash)]).unwrap();
+    assert_eq!(fs::read(dir.join("f.bin")).unwrap(), body);
+    let _ = fs::remove_dir_all(&dir);
 }

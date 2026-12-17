@@ -39,14 +39,14 @@ Scenario: 正常なダウンロードと既存キャッシュの高速パスは�
 ```
 
 ## 受け入れ基準
-- [ ] `.part` ファイル作成を `OpenOptions::new().write(true).create_new(true)`（または同等の排他作成）にし、既存パスとの衝突時は別名で再試行する。シンボリックリンクを追従・上書きしない
-- [ ] `.part` の作成失敗時に既存ファイルを削除しない（RAII ガードの Drop が他人のファイルを消さないよう、自分が作成したパスだけを対象にする）
-- [ ] Unix では新規作成するキャッシュディレクトリを 0700、一時ファイルを 0600 にする（既存ディレクトリのパーミッションは変更しない）
-- [ ] `resolve_cache_dir` は共有 `env::temp_dir()` へフォールバックせず、キャッシュ先が決定できない場合は `OronoError::Download` を返す（`from_pretrained` / `ensure_official_models` の `Result` 伝播を更新）
-- [ ] `ORONO_CACHE_DIR` の優先順位、空文字フォールバック、明示引数優先の既存テストを維持・更新する
-- [ ] リダイレクト先 `Location` ヘッダの長さにも上限（例: 8 KiB）を設け、異常に長いヘッダを拒否する（既存 `MAX_REDIRECTS` 等の制限と整合）
-- [ ] 相対 `Location` の RFC 3986 解決は既存 PBI-53 の担当とし、この PBI では扱わない
-- [ ] 既存の `download_flow` 統合テスト・セキュリティ関連テストが通る
+- [x] `.part` ファイル作成を `OpenOptions::new().write(true).create_new(true)`（または同等の排他作成）にし、既存パスとの衝突時は別名で再試行する。シンボリックリンクを追従・上書きしない
+- [x] `.part` の作成失敗時に既存ファイルを削除しない（RAII ガードの Drop が他人のファイルを消さないよう、自分が作成したパスだけを対象にする）
+- [x] Unix では新規作成するキャッシュディレクトリを 0700、一時ファイルを 0600 にする（既存ディレクトリのパーミッションは変更しない）
+- [x] `resolve_cache_dir` は共有 `env::temp_dir()` へフォールバックせず、キャッシュ先が決定できない場合は `OronoError::Download` を返す（`from_pretrained` / `ensure_official_models` の `Result` 伝播を更新）
+- [x] `ORONO_CACHE_DIR` の優先順位、空文字フォールバック、明示引数優先の既存テストを維持・更新する
+- [x] リダイレクト先 `Location` ヘッダの長さにも上限（例: 8 KiB）を設け、異常に長いヘッダを拒否する（既存 `MAX_REDIRECTS` 等の制限と整合）
+- [x] 相対 `Location` の RFC 3986 解決は既存 PBI-53 の担当とし、この PBI では扱わない
+- [x] 既存の `download_flow` 統合テスト・セキュリティ関連テストが通る
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -111,9 +111,9 @@ grep -n "resolve_cache_dir" src/download.rs src/lib.rs
 - `install_part` の Windows 向け削除→rename 分岐は変えない。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] `download` feature の既存テスト・clippy・doc が通る
-- [ ] 安全でない共有 temp フォールバックが消えている
-- [ ] `from_pretrained` の rustdoc にキャッシュ先未決定時のエラーが記載されている
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+- [x] `download` feature の既存テスト・clippy・doc が通る
+- [x] 安全でない共有 temp フォールバックが消えている
+- [x] `from_pretrained` の rustdoc にキャッシュ先未決定時のエラーが記載されている
 - [ ] コードレビュー完了
 - [ ] ドキュメント（CHANGELOG 必要時）更新済み
