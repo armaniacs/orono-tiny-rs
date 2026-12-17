@@ -105,5 +105,5 @@ grep -n "fn extract_\|fn decode_logits\|type.*Vec<f32>" src/backend/mod.rs src/b
 - [x] tract の本番経路からフルサイズの `to_vec()` コピーが消えている
 - [x] 既存テスト・必須チェック（feature 組み合わせ含む）が通る
 - [ ] 実モデル計測結果が `docs/eval/` に記録されている
-- [ ] コードレビュー完了
-- [ ] ドキュメント（コメント / CHANGELOG）更新済み
+- [x] コードレビュー完了
+- [x] ドキュメント（コメント / CHANGELOG）更新済み
