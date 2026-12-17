@@ -94,5 +94,5 @@ grep -n "let mut groups\|groups.iter_mut().find\|fn plan_batches" -A30 src/recog
 - [x] 全 BDD シナリオが自動テストとして実装されパスする
 - [x] `plan_batches` から O(n²) の線形探索が除去されている
 - [x] 既存の出力不変性・バッチ計画テストと必須チェックが通る
-- [ ] コードレビュー完了
+- [x] コードレビュー完了
 - [x] ドキュメント（コメント必要時 / CHANGELOG 必要時）更新済み
