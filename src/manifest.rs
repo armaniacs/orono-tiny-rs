@@ -50,6 +50,7 @@ impl AssetByteLimits {
     };
 
     /// Largest per-asset limit, for callers that take one cap.
+    #[cfg(feature = "download")]
     pub(crate) const fn max_bytes(self) -> u64 {
         let mut max = self.detector_onnx;
         if self.recognizer_onnx > max {
@@ -62,6 +63,7 @@ impl AssetByteLimits {
     }
 
     /// Limit for an official asset filename.
+    #[cfg(feature = "download")]
     pub(crate) fn for_asset(self, filename: &str) -> Option<u64> {
         match filename {
             DETECTOR_FILENAME => Some(self.detector_onnx),
