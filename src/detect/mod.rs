@@ -41,19 +41,26 @@ pub(crate) fn detect_lines_on_page(
         return Ok(Vec::new());
     }
     let size = KOUME_INPUT_SIZE;
-    let inputs = letterbox::build_detector_inputs(page.data, page.width, page.height, size)?;
+    let letterbox::DetectorInputs { x, valid, geometry } =
+        letterbox::build_detector_inputs(page.data, page.width, page.height, size)?;
 
-    let logits = run_detector_guarded(backend, &inputs.x, &inputs.valid)?;
+    // `x` is only needed by the inference call; dropping it before PSE keeps
+    // its 3-plane f32 buffer out of the postprocessing peak.
+    let logits = run_detector_guarded(backend, &x, &valid)?;
+    drop(x);
 
     let regions = pse::expand_detector_logits(
         &logits,
-        &inputs.valid,
+        &valid,
         size,
         size,
         config.det_score_threshold,
         config.det_min_area,
     )?;
-    let (scale_x, scale_y) = (inputs.geometry.scale_x, inputs.geometry.scale_y);
+    // The detector map is no longer needed once the regions are traced.
+    drop(logits);
+    drop(valid);
+    let (scale_x, scale_y) = (geometry.scale_x, geometry.scale_y);
     let (width, height) = (page.width, page.height);
 
     let lines: Vec<DetectedLine> = map_ordered(&regions, default_worker_count(), |region| {
