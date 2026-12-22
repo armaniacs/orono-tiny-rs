@@ -372,9 +372,7 @@ impl OronoOcr {
         let backend = create_backend(
             config.runtime,
             &bundle,
-            config.intra_threads,
-            config.plan_cache_capacity,
-            config.detector_threads,
+            crate::backend::BackendOptions::from(&config),
         )?;
         Ok(Self {
             backend,

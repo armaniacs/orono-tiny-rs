@@ -1,3 +1,4 @@
+use crate::config::OronoConfig;
 use crate::error::OronoError;
 use crate::loader::ModelBundle;
 use crate::types::{Orientation, RuntimeKind};
@@ -411,6 +412,27 @@ pub(crate) fn require_output_names(
     Ok(())
 }
 
+/// Backend construction options derived once from [`OronoConfig`].
+///
+/// Grouping them keeps the three `Option<usize>` values from being passed as
+/// interchangeable positional arguments.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct BackendOptions {
+    pub(crate) intra_threads: Option<usize>,
+    pub(crate) plan_cache_capacity: Option<usize>,
+    pub(crate) detector_threads: Option<usize>,
+}
+
+impl From<&OronoConfig> for BackendOptions {
+    fn from(config: &OronoConfig) -> Self {
+        Self {
+            intra_threads: config.intra_threads,
+            plan_cache_capacity: config.plan_cache_capacity,
+            detector_threads: config.detector_threads,
+        }
+    }
+}
+
 /// Builds the configured [`InferenceBackend`] from an already verified bundle.
 ///
 /// Returns [`OronoError::UnsupportedRuntime`] when the requested runtime was not
@@ -419,12 +441,16 @@ pub(crate) fn require_output_names(
 pub(crate) fn create_backend(
     runtime: RuntimeKind,
     bundle: &ModelBundle,
-    intra_threads: Option<usize>,
-    plan_cache_capacity: Option<usize>,
-    detector_threads: Option<usize>,
+    options: BackendOptions,
 ) -> Result<Box<dyn InferenceBackend>, OronoError> {
-    // Every parameter is read by at least one feature-gated arm below; this
-    // keeps all four feature combinations warning-free.
+    // Every option is read by at least one feature-gated arm below; the
+    // destructuring plus `let _` keeps all four feature combinations
+    // warning-free.
+    let BackendOptions {
+        intra_threads,
+        plan_cache_capacity,
+        detector_threads,
+    } = options;
     let _ = (bundle, intra_threads, plan_cache_capacity, detector_threads);
     // `RuntimeCapabilities` is the single source for runtime availability
     // (checked by `ensure_runtime_compiled` before models load). This match
@@ -454,8 +480,7 @@ pub(crate) fn create_backend(
             {
                 Some(
                     OrtBackend::from_bundle(bundle, intra_threads).map(|backend| {
-                        Box::new(SerializedBackend::new(Box::new(backend)))
-                            as Box<dyn InferenceBackend>
+                        Box::new(SerializedBackend::new(backend)) as Box<dyn InferenceBackend>
                     }),
                 )
             }
@@ -651,6 +676,23 @@ impl InferenceBackend for SerializedBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backend_options_mirror_the_config_fields() {
+        let config = OronoConfig::default()
+            .with_plan_cache_capacity(Some(7))
+            .with_detector_threads(Some(3));
+        let options = BackendOptions::from(&config);
+        assert_eq!(options.intra_threads, config.intra_threads);
+        assert_eq!(options.plan_cache_capacity, Some(7));
+        assert_eq!(options.detector_threads, Some(3));
+        let default = BackendOptions::default();
+        assert!(
+            default.intra_threads.is_none()
+                && default.plan_cache_capacity.is_none()
+                && default.detector_threads.is_none()
+        );
+    }
 
     #[test]
     fn kibinago_output_steps_matches_onnx_contract() {
@@ -1084,7 +1126,7 @@ mod tests {
             if runtime.capabilities().compiled {
                 continue;
             }
-            match create_backend(runtime, &bundle, None, None, None) {
+            match create_backend(runtime, &bundle, BackendOptions::default()) {
                 Ok(_) => panic!("{runtime:?} must not build without its feature"),
                 Err(err) => assert!(
                     matches!(&err, OronoError::UnsupportedRuntime(requested) if *requested == runtime),
