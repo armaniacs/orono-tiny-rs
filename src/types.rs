@@ -70,6 +70,15 @@ impl std::fmt::Debug for ModelBytes<'_> {
 }
 
 /// Internal capability flags derived from a [`RuntimeKind`] and compiled features.
+///
+/// This table is the single source of truth for whether a runtime is available
+/// in this build and which `OronoConfig` options apply to it; configuration
+/// validation and the early constructor check read it. Backend construction
+/// still needs `#[cfg(feature = ...)]` because each backend type only exists
+/// under its feature, but those arms never re-implement availability or option
+/// policy: a runtime without a constructor falls through to one
+/// `UnsupportedRuntime` error. The unit test below pins `compiled` to the Cargo
+/// features and is the tripwire for a new runtime variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RuntimeCapabilities {
     /// Whether the runtime's Cargo feature is compiled into this build.
@@ -134,14 +143,26 @@ mod tests {
 
     #[test]
     fn runtime_capabilities_match_compiled_features_and_option_support() {
+        // Extend this list with every new `RuntimeKind`: the exhaustive match
+        // then fails to compile until the capability table is decided.
+        for runtime in [RuntimeKind::Tract, RuntimeKind::Ort] {
+            let expected_compiled = match runtime {
+                RuntimeKind::Tract => cfg!(feature = "tract"),
+                RuntimeKind::Ort => cfg!(feature = "ort"),
+            };
+            assert_eq!(
+                runtime.capabilities().compiled,
+                expected_compiled,
+                "{runtime:?}"
+            );
+        }
+
         let tract = RuntimeKind::Tract.capabilities();
-        assert_eq!(tract.compiled, cfg!(feature = "tract"));
         assert!(!tract.intra_threads);
         assert!(tract.plan_cache_capacity);
         assert!(tract.detector_threads);
 
         let ort = RuntimeKind::Ort.capabilities();
-        assert_eq!(ort.compiled, cfg!(feature = "ort"));
         assert!(ort.intra_threads);
         assert!(!ort.plan_cache_capacity);
         assert!(!ort.detector_threads);
