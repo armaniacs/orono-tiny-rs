@@ -135,11 +135,8 @@ fn match_dyrelu(model: &TypedModel, reduce: usize) -> Option<DyRelu> {
     let einsum_op = model.node(einsum).op_as::<EinSum>()?;
     let expected: AxesMapping = "bmk,akn->amn".parse().ok()?;
     if einsum_op.axes != expected
-        || einsum_op.quantized
-        || einsum_op.out_dt != f32::datum_type()
-        || einsum_op
-            .compute_dt
-            .is_some_and(|dt| dt != f32::datum_type())
+        || einsum_op.q_params.is_some()
+        || einsum_op.operating_dt != f32::datum_type()
         || model.node(einsum).inputs.len() != 2
     {
         return None;
