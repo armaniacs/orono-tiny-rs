@@ -12,28 +12,28 @@ pub(crate) use letterbox::round_half_even;
 use crate::backend::{run_detector_guarded, InferenceBackend, KOUME_INPUT_SIZE};
 use crate::config::OronoConfig;
 use crate::error::OronoError;
-use crate::page::PreparedPage;
+use crate::page::{PageDims, PreparedPage};
 use crate::parallel::{default_worker_count, map_ordered};
 use crate::types::{DetectedLine, Orientation};
 
-/// Runs the full detection pipeline for one page image.
+/// Runs the full detection pipeline for one page image with validated dimensions.
 pub(crate) fn detect_lines(
     backend: &dyn InferenceBackend,
     image: &DynamicImage,
     config: &OronoConfig,
+    dims: PageDims,
 ) -> Result<Vec<DetectedLine>, OronoError> {
-    let (width, height) = (image.width() as usize, image.height() as usize);
-    if width == 0 || height == 0 {
+    if dims.width == 0 || dims.height == 0 {
         return Ok(Vec::new());
     }
-    let page = PreparedPage::from_dynamic(image)?;
+    let page = PreparedPage::from_dynamic(image, dims)?;
     detect_lines_on_page(backend, &page, config)
 }
 
 /// Runs detection on a validated page prepared once for the page APIs.
 pub(crate) fn detect_lines_on_page(
     backend: &dyn InferenceBackend,
-    prepared: &PreparedPage,
+    prepared: &PreparedPage<'_>,
     config: &OronoConfig,
 ) -> Result<Vec<DetectedLine>, OronoError> {
     let page = prepared.as_rgb_page();

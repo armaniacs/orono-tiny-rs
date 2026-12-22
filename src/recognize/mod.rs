@@ -12,7 +12,7 @@ use crate::backend::{
 };
 use crate::config::OronoConfig;
 use crate::error::OronoError;
-use crate::page::PreparedPage;
+use crate::page::{PageDims, PreparedPage};
 use crate::parallel::map_ordered;
 use crate::types::{DetectedLine, Orientation, TextLine};
 use crate::vocab::Vocab;
@@ -581,7 +581,7 @@ impl PreparedLines<'_> {
 
 /// Validated page and line list ready for the recognizer core.
 pub(crate) struct PreparedRecognition<'a> {
-    pub(crate) page: PreparedPage,
+    pub(crate) page: PreparedPage<'a>,
     lines: PreparedLines<'a>,
 }
 
@@ -591,22 +591,23 @@ impl PreparedRecognition<'_> {
     }
 }
 
-/// Validates the size, line list and ruby filter, then prepares the RGB8 page.
+/// Validates the line list and ruby filter, then prepares the RGB8 page.
 ///
-/// The order is preserved: size check before line validation (so `InputTooLarge`
-/// wins over `BudgetExceeded`), ruby filtering before the full-page RGB8 copy,
-/// and all-ruby pages return `None` without allocating the page buffer.
+/// The size limits were already checked when `dims` was constructed, so
+/// `InputTooLarge` still wins over `BudgetExceeded` at the caller's boundary.
+/// Ruby filtering happens before the full-page RGB8 conversion, and all-ruby
+/// pages return `None` without preparing the page buffer.
 fn prepare_recognition<'a>(
-    image: &DynamicImage,
+    image: &'a DynamicImage,
     lines: &'a [DetectedLine],
     config: &OronoConfig,
     retained_budget: usize,
+    dims: PageDims,
 ) -> Result<Option<PreparedRecognition<'a>>, OronoError> {
     if lines.is_empty() {
         return Ok(None);
     }
-    crate::page::check_input_size(image.width(), image.height())?;
-    let (width, height) = (image.width() as usize, image.height() as usize);
+    let (width, height) = (dims.width, dims.height);
     validate_lines(width, height, lines, retained_budget)?;
     let filtered_lines = if config.exclude_ruby_lines {
         let filtered = crate::ruby::retain_non_ruby(lines);
@@ -617,7 +618,7 @@ fn prepare_recognition<'a>(
     } else {
         PreparedLines::Borrowed(lines)
     };
-    let page = PreparedPage::from_dynamic(image)?;
+    let page = PreparedPage::from_dynamic(image, dims)?;
     Ok(Some(PreparedRecognition {
         page,
         lines: filtered_lines,
@@ -626,18 +627,25 @@ fn prepare_recognition<'a>(
 
 /// Prepares detected lines and the page after the caller's vocabulary check.
 pub(crate) fn prepare_detected_input<'a>(
-    image: &DynamicImage,
+    image: &'a DynamicImage,
     lines: &'a [DetectedLine],
     config: &OronoConfig,
+    dims: PageDims,
 ) -> Result<Option<PreparedRecognition<'a>>, OronoError> {
-    prepare_recognition(image, lines, config, MemoryBudget::PRODUCTION.retained)
+    prepare_recognition(
+        image,
+        lines,
+        config,
+        MemoryBudget::PRODUCTION.retained,
+        dims,
+    )
 }
 
 /// Recognizes lines from a validated page prepared once for the page APIs.
 pub(crate) fn recognize_lines_on_page(
     backend: &dyn InferenceBackend,
     vocab: &Vocab,
-    page: &PreparedPage,
+    page: &PreparedPage<'_>,
     lines: &[DetectedLine],
     config: &OronoConfig,
 ) -> Result<Vec<TextLine>, OronoError> {
@@ -672,7 +680,9 @@ fn recognize_lines_with_budget(
     config: &OronoConfig,
     options: RecognizeOptions,
 ) -> Result<Vec<TextLine>, OronoError> {
-    let Some(prepared) = prepare_recognition(image, lines, config, options.budget.retained)? else {
+    let dims = PageDims::checked(image.width(), image.height())?;
+    let Some(prepared) = prepare_recognition(image, lines, config, options.budget.retained, dims)?
+    else {
         return Ok(Vec::new());
     };
     recognize_lines_on_page_with_options(
@@ -688,7 +698,7 @@ fn recognize_lines_with_budget(
 fn recognize_lines_on_page_with_options(
     backend: &dyn InferenceBackend,
     vocab: &Vocab,
-    prepared: &PreparedPage,
+    prepared: &PreparedPage<'_>,
     lines: &[DetectedLine],
     config: &OronoConfig,
     options: RecognizeOptions,
@@ -2396,7 +2406,8 @@ mod tests {
             TractBackend::from_bundle(&bundle, crate::backend::MAX_PLAN_CACHE_ENTRIES)
                 .expect("tract backend must build");
         let image = image::open(&page).expect("fixture page must decode");
-        let detected = crate::detect::detect_lines(&backend, &image, &OronoConfig::default())
+        let dims = PageDims::checked(image.width(), image.height()).unwrap();
+        let detected = crate::detect::detect_lines(&backend, &image, &OronoConfig::default(), dims)
             .expect("detection must succeed");
         assert!(
             !detected.is_empty(),

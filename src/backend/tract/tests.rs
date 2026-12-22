@@ -1730,8 +1730,9 @@ fn real_pages_plan_key_distribution_is_recorded() {
     for page in &pages {
         let image = image::open(page).expect("page must decode");
         backend.reset_plan_stats();
-        let detected =
-            crate::detect::detect_lines(&backend, &image, &config).expect("detection must succeed");
+        let dims = crate::page::PageDims::checked(image.width(), image.height()).unwrap();
+        let detected = crate::detect::detect_lines(&backend, &image, &config, dims)
+            .expect("detection must succeed");
         crate::recognize::recognize_lines(&backend, &vocab, &image, &detected, &config)
             .expect("recognition must succeed");
         let stats = backend.plan_stats_snapshot();
