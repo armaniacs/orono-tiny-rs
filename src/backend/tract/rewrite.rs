@@ -653,6 +653,63 @@ pub(super) fn relu_to_unary(model: &mut TypedModel) -> TractResult<usize> {
     Ok(candidates.len())
 }
 
+/// Replaces `ReduceMax` over a length-2 axis with an element-wise `Max` of the
+/// two slices, returning how many nodes were rewritten.
+///
+/// tract 0.23 evaluates `Reduce<Max>` by calling a reduction kernel once per
+/// output element; with a 2-element axis that per-call overhead dominates (about
+/// 100 ms per node on the 1M-output Koume activations, six such nodes per page).
+/// The element-wise form is exact: both pick the larger of two f32 values.
+pub(super) fn rewrite_pairwise_max_reduces(model: &mut TypedModel) -> TractResult<usize> {
+    use tract_onnx::tract_core::ops::array::Slice;
+    use tract_onnx::tract_core::ops::nn::{Reduce, Reducer};
+
+    let mut rewritten = 0;
+    let candidates: Vec<usize> = model
+        .nodes()
+        .iter()
+        .filter(|node| {
+            node.op_as::<Reduce>().is_some_and(|reduce| {
+                reduce.reducer == Reducer::Max
+                    && reduce.axes.len() == 1
+                    && model.outlet_fact(node.inputs[0]).is_ok_and(|fact| {
+                        fact.datum_type == f32::datum_type()
+                            && fact.shape[reduce.axes[0]] == 2.to_dim()
+                    })
+            })
+        })
+        .map(|node| node.id)
+        .collect();
+    for id in candidates {
+        let node = &model.nodes()[id];
+        let axis = node
+            .op_as::<Reduce>()
+            .map(|reduce| reduce.axes[0])
+            .unwrap_or(0);
+        let mut patch = TypedModelPatch::default();
+        let input = patch.tap_model(model, node.inputs[0])?;
+        let low = patch.wire_node(
+            format!("{}.pair_lo", node.name),
+            Slice::new(axis, 0, 1),
+            &[input],
+        )?[0];
+        let high = patch.wire_node(
+            format!("{}.pair_hi", node.name),
+            Slice::new(axis, 1, 2),
+            &[input],
+        )?[0];
+        let max = patch.wire_node(
+            format!("{}.pair_max", node.name),
+            tract_onnx::tract_core::ops::math::max(),
+            &[low, high],
+        )?[0];
+        patch.shunt_outside(model, id.into(), max)?;
+        patch.apply(model)?;
+        rewritten += 1;
+    }
+    Ok(rewritten)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
