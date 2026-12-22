@@ -620,21 +620,23 @@ pub(crate) trait ExclusiveInferenceBackend: Send {
 /// Serializes an [`ExclusiveInferenceBackend`] behind `&self`.
 ///
 /// This keeps the `ort` runtime's behavior (one inference call at a time per
-/// engine) while letting `OronoOcr` expose the shared API uniformly.
+/// engine) while letting `OronoOcr` expose the shared API uniformly. The
+/// adapter is generic over the exclusive backend so no extra trait object is
+/// allocated.
 #[cfg(feature = "ort")]
-struct SerializedBackend {
-    inner: std::sync::Mutex<Box<dyn ExclusiveInferenceBackend>>,
+struct SerializedBackend<B: ExclusiveInferenceBackend> {
+    inner: std::sync::Mutex<B>,
 }
 
 #[cfg(feature = "ort")]
-impl SerializedBackend {
-    fn new(inner: Box<dyn ExclusiveInferenceBackend>) -> Self {
+impl<B: ExclusiveInferenceBackend> SerializedBackend<B> {
+    fn new(inner: B) -> Self {
         Self {
             inner: std::sync::Mutex::new(inner),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Box<dyn ExclusiveInferenceBackend>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, B> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -642,7 +644,7 @@ impl SerializedBackend {
 }
 
 #[cfg(feature = "ort")]
-impl InferenceBackend for SerializedBackend {
+impl<B: ExclusiveInferenceBackend + 'static> InferenceBackend for SerializedBackend<B> {
     fn run_detector(&self, x: &[f32], valid: &[bool]) -> Result<DetectorLogits, OronoError> {
         self.lock().run_detector(x, valid)
     }
@@ -814,7 +816,7 @@ mod tests {
     #[cfg(feature = "ort")]
     #[test]
     fn serialized_backend_does_not_support_parallel_pages() {
-        let serialized = SerializedBackend::new(Box::new(NoopExclusiveBackend));
+        let serialized = SerializedBackend::new(NoopExclusiveBackend);
         assert!(!serialized.supports_parallel_pages());
     }
 
