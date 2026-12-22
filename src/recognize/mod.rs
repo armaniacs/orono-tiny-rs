@@ -50,23 +50,56 @@ pub(crate) const RECOGNIZER_INFLIGHT_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 /// and one request's packed input plus logits, counting the logits twice as
 /// conservative headroom now that backends hand over owned logits. Batches are
 /// shrunk to fit; inputs that cannot fit return [`OronoError::BudgetExceeded`].
+/// The two checks are independent: the budget applies to the crop set and to
+/// one request separately, not to their sum.
 pub(crate) const RECOGNIZER_RETAINED_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
-/// Bytes of one rectified crop with `frames` frames, or `None` on overflow.
-fn crop_bytes(frames: usize) -> Option<usize> {
-    frames
-        .checked_mul(KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE)?
-        .checked_mul(std::mem::size_of::<f32>())
-}
+/// Byte model shared by recognizer planning and validation.
+///
+/// One place for the three size formulas. The retained budget applies to the
+/// crop set and to one request independently: the two checks are not summed.
+#[derive(Debug, Clone, Copy)]
+struct MemoryModel;
 
-/// Bytes held by one request of `batch` items: packed input plus logits counted
-/// twice as conservative headroom. `None` on overflow.
-fn request_retained_bytes(batch: usize, frames: usize) -> Option<usize> {
-    let input = crop_bytes(frames)?.checked_mul(batch)?;
-    let logits = batch
-        .checked_mul(frames)?
-        .checked_mul(VOCAB_SIZE * std::mem::size_of::<f32>())?;
-    input.checked_add(logits.checked_mul(2)?)
+impl MemoryModel {
+    /// Bytes of one rectified crop with `frames` frames, or `None` on overflow.
+    fn item_bytes(frames: usize) -> Option<usize> {
+        frames
+            .checked_mul(KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE)?
+            .checked_mul(std::mem::size_of::<f32>())
+    }
+
+    /// Bytes held by one request of `batch` items: packed input plus logits
+    /// counted twice as conservative headroom. `None` on overflow.
+    fn request_bytes(batch: usize, frames: usize) -> Option<usize> {
+        let input = Self::item_bytes(frames)?.checked_mul(batch)?;
+        let logits = batch
+            .checked_mul(frames)?
+            .checked_mul(VOCAB_SIZE * std::mem::size_of::<f32>())?;
+        input.checked_add(logits.checked_mul(2)?)
+    }
+
+    /// Approximate transient bytes for one request.
+    ///
+    /// Covers the packed input, the returned logits and the `tract` working
+    /// set. The estimate is deliberately conservative: it is used only to bound
+    /// concurrency, never to change batching or outputs. Extreme values
+    /// saturate at `usize::MAX` so debug builds cannot overflow.
+    fn estimated_request_bytes(batch: usize, frames: usize) -> usize {
+        let pixels_per_item = frames
+            .saturating_mul(KIBINAGO_FRAME_WIDTH)
+            .saturating_mul(crate::backend::KIBINAGO_SHORT_SIDE);
+        let input = batch
+            .saturating_mul(pixels_per_item)
+            .saturating_mul(std::mem::size_of::<f32>());
+        let logits = batch
+            .saturating_mul(frames)
+            .saturating_mul(VOCAB_SIZE)
+            .saturating_mul(std::mem::size_of::<f32>());
+        input
+            .saturating_add(logits)
+            .saturating_mul(TRACT_WORKING_SET_MULTIPLIER)
+    }
 }
 
 /// Rejects the page before any crop is allocated when the crops alone exceed `budget`.
@@ -76,7 +109,7 @@ fn check_crops_budget(
 ) -> Result<(), OronoError> {
     let mut total = 0usize;
     for frames in frame_counts {
-        total = crop_bytes(frames)
+        total = MemoryModel::item_bytes(frames)
             .and_then(|bytes| total.checked_add(bytes))
             .filter(|&t| t <= budget)
             .ok_or_else(|| {
@@ -90,7 +123,7 @@ fn check_crops_budget(
 
 /// Largest batch of `frames`-wide items whose retained bytes fit `budget`.
 fn max_items_within_budget(frames: usize, budget: usize) -> usize {
-    match request_retained_bytes(1, frames) {
+    match MemoryModel::request_bytes(1, frames) {
         Some(per_item) if per_item > 0 => budget / per_item,
         Some(_) => usize::MAX,
         None => 0,
@@ -149,28 +182,6 @@ fn check_polygon_budget_with_limit(
 
 fn check_polygon_budget(lines: &[DetectedLine]) -> Result<(), OronoError> {
     check_polygon_budget_with_limit(lines, MAX_TOTAL_POLYGON_BYTES)
-}
-
-/// Approximate transient bytes for one recognizer request.
-///
-/// Covers the packed input, the returned logits and the `tract` working set.
-/// The estimate is deliberately conservative: it is used only to bound
-/// concurrency, never to change batching or outputs. Extreme values saturate
-/// at `usize::MAX` so debug builds cannot overflow.
-fn estimated_request_bytes(batch: usize, frames: usize) -> usize {
-    let pixels_per_item = frames
-        .saturating_mul(KIBINAGO_FRAME_WIDTH)
-        .saturating_mul(crate::backend::KIBINAGO_SHORT_SIDE);
-    let input = batch
-        .saturating_mul(pixels_per_item)
-        .saturating_mul(std::mem::size_of::<f32>());
-    let logits = batch
-        .saturating_mul(frames)
-        .saturating_mul(VOCAB_SIZE)
-        .saturating_mul(std::mem::size_of::<f32>());
-    input
-        .saturating_add(logits)
-        .saturating_mul(TRACT_WORKING_SET_MULTIPLIER)
 }
 
 /// Caps concurrent recognizer requests to the memory budget and parallelism.
@@ -311,7 +322,9 @@ pub(crate) fn plan_batches(
             // models, a short line run at its own exact width loses trailing
             // characters (`(5` vs `(5)`), so the text would depend on how the
             // line happened to be chunked.
-            if !request_retained_bytes(chunk.len(), *frames).is_some_and(|b| b <= budget.retained) {
+            if !MemoryModel::request_bytes(chunk.len(), *frames)
+                .is_some_and(|b| b <= budget.retained)
+            {
                 return Err(OronoError::BudgetExceeded(format!(
                     "a recognizer request of {} line(s) x {frames} frames exceeds the {}-byte budget",
                     chunk.len(),
@@ -327,7 +340,7 @@ pub(crate) fn plan_batches(
     }
     let max_request_bytes = batches
         .iter()
-        .map(|batch| estimated_request_bytes(batch.members.len(), batch.frames))
+        .map(|batch| MemoryModel::estimated_request_bytes(batch.members.len(), batch.frames))
         .max()
         .unwrap_or(0);
     let inflight = inflight_window(parallelism, max_request_bytes, budget.inflight);
@@ -495,7 +508,7 @@ fn decode_batch_output(
     output: Result<RecognizerOutput, OronoError>,
     batch: &PlannedBatch,
     lines: &[DetectedLine],
-    crops: &[Option<rectify::RectifiedLine>],
+    crop_frames: &[Option<usize>],
     vocab: &Vocab,
     parallelism: usize,
     results: &mut [(String, f32)],
@@ -534,7 +547,9 @@ fn decode_batch_output(
         .collect();
     let decoded = map_ordered(&decode_jobs, parallelism, |(slot, index)| {
         let row = &logits[slot * steps * VOCAB_SIZE..(slot + 1) * steps * VOCAB_SIZE];
-        let original_frames = crops[*index].as_ref().map(|crop| crop.frames).unwrap_or(0);
+        // Unrectified lines are never batched, so a batched index has a frame
+        // count; `unwrap_or(0)` keeps the pre-existing defensive default.
+        let original_frames = crop_frames[*index].unwrap_or(0);
         // Bucket padding makes `steps` larger than `original_frames`; fewer
         // steps than the line has frames would silently drop its tail.
         if steps < original_frames {
@@ -723,7 +738,7 @@ fn recognize_lines_on_page_with_options(
     let parallelism = backend.recognizer_parallelism().max(1);
 
     let mut results: Vec<(String, f32)> = vec![(String::new(), 0.0); lines.len()];
-    let crops: Vec<Option<rectify::RectifiedLine>> = map_ordered(lines, parallelism, |line| {
+    let mut crops: Vec<Option<rectify::RectifiedLine>> = map_ordered(lines, parallelism, |line| {
         Ok(if width == 0 || height == 0 {
             None
         } else {
@@ -747,6 +762,13 @@ fn recognize_lines_on_page_with_options(
 
     for batches in plan.batches.chunks(plan.inflight) {
         let requests = pack_requests(batches, &crops)?;
+        // The packed inputs own their data, so this window's crops can go
+        // before inference; decoding only needs their frame counts.
+        for batch in batches {
+            for &index in &batch.members {
+                drop(crops[index].take());
+            }
+        }
         let outputs = backend.run_recognizer_batches(requests);
         if outputs.len() != batches.len() {
             return Err(OronoError::Inference(format!(
@@ -761,7 +783,7 @@ fn recognize_lines_on_page_with_options(
                 output,
                 batch,
                 lines,
-                &crops,
+                &crop_frames,
                 vocab,
                 parallelism,
                 &mut results,
@@ -1500,13 +1522,13 @@ mod tests {
 
     #[test]
     fn crops_budget_boundary_and_overflow() {
-        let one = crop_bytes(24).unwrap();
+        let one = MemoryModel::item_bytes(24).unwrap();
         assert!(check_crops_budget([24, 24].into_iter(), 2 * one).is_ok());
         assert!(check_crops_budget([24, 24].into_iter(), 2 * one - 1).is_err());
         assert!(check_crops_budget([usize::MAX].into_iter(), usize::MAX).is_err());
         assert!(check_crops_budget(std::iter::empty(), 0).is_ok());
-        assert!(request_retained_bytes(usize::MAX, 2).is_none());
-        assert!(request_retained_bytes(2, usize::MAX).is_none());
+        assert!(MemoryModel::request_bytes(usize::MAX, 2).is_none());
+        assert!(MemoryModel::request_bytes(2, usize::MAX).is_none());
         assert_eq!(max_items_within_budget(usize::MAX, usize::MAX), 0);
     }
 
@@ -1516,7 +1538,7 @@ mod tests {
         let input = batch * frames * KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE * 4;
         let logits = batch * frames * VOCAB_SIZE * 4;
         assert_eq!(
-            request_retained_bytes(batch, frames),
+            MemoryModel::request_bytes(batch, frames),
             Some(input + 2 * logits)
         );
     }
@@ -1562,7 +1584,7 @@ mod tests {
             (out, sizes)
         };
         let frames = 24;
-        let per_item = request_retained_bytes(1, frames).unwrap();
+        let per_item = MemoryModel::request_bytes(1, frames).unwrap();
         let (unbounded, unbounded_sizes) = run(usize::MAX);
         let (tight, tight_sizes) = run(per_item);
         assert!(unbounded_sizes.iter().any(|&n| n > 1));
@@ -1581,24 +1603,33 @@ mod tests {
 
     #[test]
     fn estimated_request_bytes_counts_input_logits_and_working_set() {
-        let one = estimated_request_bytes(1, 1);
+        let one = MemoryModel::estimated_request_bytes(1, 1);
         let expected = (KIBINAGO_FRAME_WIDTH * crate::backend::KIBINAGO_SHORT_SIDE + VOCAB_SIZE)
             * std::mem::size_of::<f32>()
             * TRACT_WORKING_SET_MULTIPLIER;
         assert_eq!(one, expected);
-        assert_eq!(estimated_request_bytes(2, 1), 2 * one);
-        assert_eq!(estimated_request_bytes(1, 2), 2 * one);
+        assert_eq!(MemoryModel::estimated_request_bytes(2, 1), 2 * one);
+        assert_eq!(MemoryModel::estimated_request_bytes(1, 2), 2 * one);
     }
 
     #[test]
     fn estimated_request_bytes_saturates_on_extreme_inputs_without_panicking() {
-        assert_eq!(estimated_request_bytes(usize::MAX, usize::MAX), usize::MAX);
-        assert_eq!(estimated_request_bytes(usize::MAX, 1), usize::MAX);
-        assert_eq!(estimated_request_bytes(1, usize::MAX), usize::MAX);
+        assert_eq!(
+            MemoryModel::estimated_request_bytes(usize::MAX, usize::MAX),
+            usize::MAX
+        );
+        assert_eq!(
+            MemoryModel::estimated_request_bytes(usize::MAX, 1),
+            usize::MAX
+        );
+        assert_eq!(
+            MemoryModel::estimated_request_bytes(1, usize::MAX),
+            usize::MAX
+        );
         assert_eq!(
             inflight_window(
                 4,
-                estimated_request_bytes(usize::MAX, usize::MAX),
+                MemoryModel::estimated_request_bytes(usize::MAX, usize::MAX),
                 RECOGNIZER_INFLIGHT_BUDGET_BYTES
             ),
             1
@@ -1668,8 +1699,8 @@ mod tests {
 
     #[test]
     fn production_budget_serializes_large_batches_but_keeps_small_ones_parallel() {
-        let large = estimated_request_bytes(32, 32);
-        let small = estimated_request_bytes(8, 32);
+        let large = MemoryModel::estimated_request_bytes(32, 32);
+        let small = MemoryModel::estimated_request_bytes(8, 32);
         assert_eq!(
             inflight_window(4, large, RECOGNIZER_INFLIGHT_BUDGET_BYTES),
             1
@@ -2685,7 +2716,7 @@ mod tests {
     fn plan_batches_enforces_retained_budget_boundaries() {
         let lines = vec![horizontal(10.0); 4];
         let frames = [Some(24), Some(24), Some(24), Some(24)];
-        let per_item = request_retained_bytes(1, 24).unwrap();
+        let per_item = MemoryModel::request_bytes(1, 24).unwrap();
 
         let plan = plan_for(
             &lines,
@@ -2723,7 +2754,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, OronoError::BudgetExceeded(_)), "{err:?}");
 
-        let two_items = request_retained_bytes(2, 24).unwrap();
+        let two_items = MemoryModel::request_bytes(2, 24).unwrap();
         let plan = plan_for(
             &lines[..2],
             &frames[..2],
@@ -2762,7 +2793,7 @@ mod tests {
             retained: usize::MAX,
         };
         let plan = plan_for(&lines, &frames, Grouping::Bucket, 32, 4, budget).unwrap();
-        let max_request = estimated_request_bytes(1, 24);
+        let max_request = MemoryModel::estimated_request_bytes(1, 24);
         assert_eq!(
             plan.inflight,
             inflight_window(4, max_request, budget.inflight)
@@ -2828,7 +2859,7 @@ mod tests {
                 .min(max_items_within_budget(*frames, budget.retained))
                 .max(1);
             for chunk in members.chunks(chunk_size) {
-                if !request_retained_bytes(chunk.len(), *frames)
+                if !MemoryModel::request_bytes(chunk.len(), *frames)
                     .is_some_and(|b| b <= budget.retained)
                 {
                     return Err(OronoError::BudgetExceeded(format!(
@@ -2846,7 +2877,7 @@ mod tests {
         }
         let max_request_bytes = batches
             .iter()
-            .map(|batch| estimated_request_bytes(batch.members.len(), batch.frames))
+            .map(|batch| MemoryModel::estimated_request_bytes(batch.members.len(), batch.frames))
             .max()
             .unwrap_or(0);
         let inflight = inflight_window(parallelism, max_request_bytes, budget.inflight);
@@ -2933,7 +2964,7 @@ mod tests {
             crop_frames.push(frames);
         }
 
-        let retained_small = request_retained_bytes(2, 32).unwrap();
+        let retained_small = MemoryModel::request_bytes(2, 32).unwrap();
         for &(grouping, max_batch_size, parallelism, budget) in &[
             (Grouping::Bucket, 32, 4, HUGE_BUDGET),
             (Grouping::Bucket, 7, 3, HUGE_BUDGET),
@@ -2992,7 +3023,7 @@ mod tests {
         // Explicit budget-too-small error parity.
         let error_budget = MemoryBudget {
             inflight: usize::MAX,
-            retained: request_retained_bytes(1, 64).unwrap() - 1,
+            retained: MemoryModel::request_bytes(1, 64).unwrap() - 1,
         };
         let expected = reference_plan_batches(
             &lines,
