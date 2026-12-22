@@ -144,6 +144,21 @@ pub struct OronoConfig {
     /// shape keys and would build roughly 20 MiB plans per line shape. The
     /// default cache capacity (`None`/`Some(0)`) is compatible.
     pub exact_frame_width: bool,
+    /// Optional cross-page memory budget in bytes for this engine.
+    ///
+    /// `None` (the default) keeps the previous behavior: pages do not share a
+    /// memory limit. With `Some(bytes)`, every page processed by the engine
+    /// (including pages run concurrently by [`crate::OronoOcr::recognize_pages`])
+    /// reserves an estimate of its transient memory before the RGB8 conversion
+    /// and releases it when processing finishes, so the reserved sum never
+    /// exceeds the budget. A page larger than the whole budget reserves the
+    /// whole budget and runs alone instead of waiting forever.
+    ///
+    /// The estimate is `width * height * 3` for the RGB8 page plus fixed
+    /// per-page working sets for the detector and recognizer. It is an
+    /// upper-bound heuristic, not an allocator limit: it bounds concurrency,
+    /// never outputs or batching. [`OronoConfig::validate`] rejects `Some(0)`.
+    pub page_memory_budget_bytes: Option<usize>,
 }
 
 impl Default for OronoConfig {
@@ -159,6 +174,7 @@ impl Default for OronoConfig {
             detector_threads: None,
             exclude_ruby_lines: false,
             exact_frame_width: false,
+            page_memory_budget_bytes: None,
         }
     }
 }
@@ -236,6 +252,13 @@ impl OronoConfig {
         self
     }
 
+    /// Sets the cross-page memory budget in bytes (`None` disables it).
+    #[must_use]
+    pub fn with_page_memory_budget_bytes(mut self, budget: Option<usize>) -> Self {
+        self.page_memory_budget_bytes = budget;
+        self
+    }
+
     /// Validates all configuration parameters.
     ///
     /// Returns [`OronoError::InvalidConfig`] if any parameter is out of its valid range.
@@ -294,6 +317,11 @@ impl OronoConfig {
                     .to_string(),
             ));
         }
+        if let Some(0) = self.page_memory_budget_bytes {
+            return Err(OronoError::InvalidConfig(
+                "page_memory_budget_bytes must be at least 1 when specified".to_string(),
+            ));
+        }
         Ok(())
     }
 }
@@ -310,13 +338,15 @@ mod tests {
             .with_det_min_area(3)
             .with_max_batch_size(7)
             .with_verify_sha256(false)
-            .with_intra_threads(Some(2));
+            .with_intra_threads(Some(2))
+            .with_page_memory_budget_bytes(Some(1024));
         assert_eq!(cfg.runtime, RuntimeKind::Ort);
         assert!((cfg.det_score_threshold - 0.5).abs() < f32::EPSILON);
         assert_eq!(cfg.det_min_area, 3);
         assert_eq!(cfg.max_batch_size, 7);
         assert!(!cfg.verify_sha256);
         assert_eq!(cfg.intra_threads, Some(2));
+        assert_eq!(cfg.page_memory_budget_bytes, Some(1024));
         assert!(cfg.validate().is_ok());
         assert!(!cfg.exclude_ruby_lines);
         assert!(!cfg.exact_frame_width);
@@ -463,6 +493,7 @@ mod tests {
         assert_eq!(cfg.detector_threads, None);
         assert!(!cfg.exclude_ruby_lines);
         assert!(!cfg.exact_frame_width);
+        assert_eq!(cfg.page_memory_budget_bytes, None);
         assert!(cfg.validate().is_ok());
     }
 
@@ -505,6 +536,10 @@ mod tests {
             },
             OronoConfig {
                 detector_threads: Some(0),
+                ..OronoConfig::default()
+            },
+            OronoConfig {
+                page_memory_budget_bytes: Some(0),
                 ..OronoConfig::default()
             },
         ];

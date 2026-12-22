@@ -119,6 +119,7 @@ mod error;
 mod loader;
 mod manifest;
 mod page;
+mod page_budget;
 mod pages;
 mod parallel;
 mod recognize;
@@ -254,6 +255,8 @@ pub struct OronoOcr {
     config: OronoConfig,
     #[allow(dead_code)]
     vocab: Option<Vocab>,
+    /// Cross-page memory accounting shared by every call on this engine.
+    page_budget: crate::page_budget::PageBudget,
 }
 
 impl fmt::Debug for OronoOcr {
@@ -345,10 +348,12 @@ impl OronoOcr {
         config: OronoConfig,
     ) -> Result<Self, OronoError> {
         config.validate()?;
+        let page_budget = crate::page_budget::PageBudget::new(config.page_memory_budget_bytes);
         Ok(Self {
             backend,
             config,
             vocab: None,
+            page_budget,
         })
     }
 
@@ -363,6 +368,7 @@ impl OronoOcr {
         bundle: ModelBundle<'_>,
         config: OronoConfig,
     ) -> Result<Self, OronoError> {
+        let page_budget = crate::page_budget::PageBudget::new(config.page_memory_budget_bytes);
         let backend = create_backend(
             config.runtime,
             &bundle,
@@ -374,6 +380,7 @@ impl OronoOcr {
             backend,
             config,
             vocab: Some(bundle.vocab),
+            page_budget,
         })
     }
 
@@ -434,6 +441,7 @@ impl OronoOcr {
         if width == 0 || height == 0 {
             return Ok(Vec::new());
         }
+        let _reservation = self.reserve_page_memory(width, height)?;
         let page = crate::page::PreparedPage::from_dynamic(image)?;
         let detected =
             crate::detect::detect_lines_on_page(self.backend.as_ref(), &page, &self.config)?;
@@ -452,6 +460,7 @@ impl OronoOcr {
     /// [`OronoOcr::detect`] through a shared reference, safe to call from
     /// several threads at once with the same engine.
     pub fn detect_shared(&self, image: &DynamicImage) -> Result<Vec<DetectedLine>, OronoError> {
+        let _reservation = self.reserve_page_memory(image.width(), image.height())?;
         detect::detect_lines(self.backend.as_ref(), image, &self.config)
     }
 
@@ -488,11 +497,28 @@ impl OronoOcr {
             return Ok(Vec::new());
         }
         let vocab = self.require_vocab()?;
+        let _reservation = self.reserve_page_memory(image.width(), image.height())?;
         let Some(prepared) = crate::recognize::prepare_detected_input(image, lines, &self.config)?
         else {
             return Ok(Vec::new());
         };
         self.recognize_prepared(vocab, &prepared.page, prepared.lines())
+    }
+
+    /// Reserves one page's estimated memory from the engine-wide budget.
+    ///
+    /// The guard releases the reservation on drop, so success, error and panic
+    /// paths all return the bytes. Oversized pages reserve the whole budget and
+    /// run alone instead of waiting forever.
+    fn reserve_page_memory(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> Result<crate::page_budget::PageReservation<'_>, OronoError> {
+        crate::page::check_input_size(width, height)?;
+        Ok(self
+            .page_budget
+            .reserve(crate::page_budget::estimated_page_bytes(width, height)))
     }
 
     /// Single source of the vocabulary-not-loaded error shared by recognition paths.
