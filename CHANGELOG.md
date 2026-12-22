@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **plan 事前構築の選択ロジックを純関数化**: `prebuild_missing_plans` の欠落収集・重複キー除外・残り容量切り詰め・2 件しきい値判定を、モデル不要の純関数 `select_prebuild_keys` に切り出しました。空 / 一部充填 / 満杯 / 容量 0 / 重複キー / 不正 shape 混在などを表駆動テストで固定し、実モデルの `#[ignore]` テストは配線確認として維持します（PBI-111）。
+- **未コンパイル runtime のバックエンド生成エラーを単一化**: `create_backend` の `#[cfg(not(feature = ...))]` アームを、要求された `RuntimeKind` をそのまま名指す単一のフォールバックへ整理しました。`RuntimeCapabilities` を可用性の単一情報源とし、`#[cfg]` はバックエンド型の存在だけを制御します。エラー文言・公開 API・挙動は変更していません（PBI-111）。
+
 ## [0.2.6] - 2026-12-17
 
 No breaking API changes. These internal changes keep public APIs, normal output, and error order; the `from_bytes` size limit is a new input validation boundary. Release comparison against v0.2.5 confirmed identical text, line counts, and CER on all 46 evaluated pages (`docs/eval/2026-12-17-release-comparison.md`).

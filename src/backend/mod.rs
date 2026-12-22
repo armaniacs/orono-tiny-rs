@@ -399,41 +399,49 @@ pub(crate) fn create_backend(
     plan_cache_capacity: Option<usize>,
     detector_threads: Option<usize>,
 ) -> Result<Box<dyn InferenceBackend>, OronoError> {
-    if !runtime.capabilities().compiled {
-        return Err(OronoError::UnsupportedRuntime(runtime));
-    }
-    match runtime {
+    // Every parameter is read by at least one feature-gated arm below; this
+    // keeps all four feature combinations warning-free.
+    let _ = (bundle, intra_threads, plan_cache_capacity, detector_threads);
+    // `RuntimeCapabilities` is the single source for runtime availability
+    // (checked by `ensure_runtime_compiled` before models load). This match
+    // only offers the constructors that exist in the current build: a runtime
+    // whose Cargo feature is off yields `None` and falls through to one shared
+    // error that takes its name from `runtime`, so no per-arm message can drift.
+    let backend: Option<Result<Box<dyn InferenceBackend>, OronoError>> = match runtime {
         RuntimeKind::Tract => {
             #[cfg(feature = "tract")]
             {
-                TractBackend::from_bundle_with_threads(
-                    bundle,
-                    plan_cache_capacity.unwrap_or(DEFAULT_PLAN_CACHE_CAPACITY),
-                    detector_threads,
+                Some(
+                    TractBackend::from_bundle_with_threads(
+                        bundle,
+                        plan_cache_capacity.unwrap_or(DEFAULT_PLAN_CACHE_CAPACITY),
+                        detector_threads,
+                    )
+                    .map(|backend| Box::new(backend) as Box<dyn InferenceBackend>),
                 )
-                .map(|backend| Box::new(backend) as Box<dyn InferenceBackend>)
             }
             #[cfg(not(feature = "tract"))]
             {
-                let _ = (bundle, plan_cache_capacity, detector_threads);
-                Err(OronoError::UnsupportedRuntime(RuntimeKind::Tract))
+                None
             }
         }
         RuntimeKind::Ort => {
             #[cfg(feature = "ort")]
             {
-                let _ = detector_threads;
-                OrtBackend::from_bundle(bundle, intra_threads).map(|backend| {
-                    Box::new(SerializedBackend::new(Box::new(backend))) as Box<dyn InferenceBackend>
-                })
+                Some(
+                    OrtBackend::from_bundle(bundle, intra_threads).map(|backend| {
+                        Box::new(SerializedBackend::new(Box::new(backend)))
+                            as Box<dyn InferenceBackend>
+                    }),
+                )
             }
             #[cfg(not(feature = "ort"))]
             {
-                let _ = (bundle, intra_threads, detector_threads);
-                Err(OronoError::UnsupportedRuntime(RuntimeKind::Ort))
+                None
             }
         }
-    }
+    };
+    backend.unwrap_or_else(|| Err(OronoError::UnsupportedRuntime(runtime)))
 }
 
 /// Internal abstraction over ONNX inference runtimes (`tract`, `ort`, or test mocks).
@@ -1004,6 +1012,41 @@ mod tests {
                 assert!(message.contains("text_logits"));
             }
             other => panic!("expected BackendInit, got {other:?}"),
+        }
+    }
+
+    /// Minimal valid vocabulary plus garbage model bytes: enough to call
+    /// `create_backend`, which never reads the bundle for an uncompiled runtime.
+    #[cfg(any(not(feature = "tract"), not(feature = "ort")))]
+    fn garbage_bundle() -> ModelBundle<'static> {
+        let mut entries = vec![String::new(), "あ".to_string()];
+        entries.extend((2..VOCAB_SIZE).map(|index| format!("v{index}")));
+        let json = serde_json::to_vec(&entries).unwrap();
+        ModelBundle {
+            detector_onnx: b"not-an-onnx-model".to_vec().into(),
+            recognizer_vertical_onnx: b"not-an-onnx-model".to_vec().into(),
+            recognizer_horizontal_onnx: b"not-an-onnx-model".to_vec().into(),
+            vocab: crate::vocab::Vocab::from_json_bytes(&json).unwrap(),
+        }
+    }
+
+    /// A runtime whose Cargo feature is off is rejected by the one fallback that
+    /// names the requested runtime, without relying on per-arm duplicate errors.
+    #[cfg(any(not(feature = "tract"), not(feature = "ort")))]
+    #[test]
+    fn create_backend_reports_uncompiled_runtime_with_one_error() {
+        let bundle = garbage_bundle();
+        for runtime in [RuntimeKind::Tract, RuntimeKind::Ort] {
+            if runtime.capabilities().compiled {
+                continue;
+            }
+            match create_backend(runtime, &bundle, None, None, None) {
+                Ok(_) => panic!("{runtime:?} must not build without its feature"),
+                Err(err) => assert!(
+                    matches!(&err, OronoError::UnsupportedRuntime(requested) if *requested == runtime),
+                    "{runtime:?}: {err:?}"
+                ),
+            }
         }
     }
 }

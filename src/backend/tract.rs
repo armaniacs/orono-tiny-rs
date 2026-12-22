@@ -117,6 +117,46 @@ fn prebuild_slots(cached: usize, capacity: usize) -> usize {
     capacity.saturating_sub(cached)
 }
 
+/// Minimum number of missing plans worth building ahead of inference.
+///
+/// A single plan would be optimized on a worker thread only to be awaited
+/// immediately, so prebuilding starts at two plans.
+const MIN_PREBUILD_PLANS: usize = 2;
+
+/// Selects the plan keys to prebuild for `batches`.
+///
+/// Requests that fail [`validate_recognizer_input`] are skipped here; the
+/// serial path reports their errors. Keeps the first occurrence of every
+/// distinct key that `contains` reports as not cached, truncates to the cache's
+/// remaining capacity (so prebuilding never evicts a plan this call still
+/// needs), and returns nothing below [`MIN_PREBUILD_PLANS`] keys.
+fn select_prebuild_keys(
+    batches: &[RecognizerBatch],
+    cached_len: usize,
+    capacity: usize,
+    contains: impl Fn(&PlanKey) -> bool,
+) -> Vec<PlanKey> {
+    let mut missing: Vec<PlanKey> = Vec::new();
+    for request in batches {
+        if validate_recognizer_input(request.batch, request.frames, request.input.len()).is_err() {
+            continue;
+        }
+        let key = PlanKey {
+            vertical: request.orientation == Orientation::Vertical,
+            batch: request.batch,
+            frames: request.frames,
+        };
+        if !contains(&key) && !missing.contains(&key) {
+            missing.push(key);
+        }
+    }
+    missing.truncate(prebuild_slots(cached_len, capacity));
+    if missing.len() < MIN_PREBUILD_PLANS {
+        return Vec::new();
+    }
+    missing
+}
+
 /// Shared-ownership runnable plan (`into_runnable` returns `Arc`-wrapped plans).
 type SharedPlan = Arc<TypedRunnableModel>;
 
@@ -353,33 +393,20 @@ impl TractBackend {
     ///
     /// Without this, each miss is optimized on the calling thread before any
     /// inference starts, so a page with several new shapes pays for them one
-    /// after another. Keys beyond the remaining cache capacity (capacity minus
-    /// the current cache length) are left to the serial path: building them
-    /// here would evict plans this same call still needs.
+    /// after another. The selection rules (dedup, remaining capacity, minimum
+    /// count) live in [`select_prebuild_keys`]. Keys beyond the remaining cache
+    /// capacity (capacity minus the current cache length) are left to the
+    /// serial path: building them here would evict plans this same call still
+    /// needs.
     fn prebuild_missing_plans(
         &self,
         cache: &mut BoundedCache<PlanKey, SharedPlan>,
         batches: &[RecognizerBatch],
     ) -> Vec<PlanKey> {
-        let mut missing: Vec<PlanKey> = Vec::new();
-        for request in batches {
-            if validate_recognizer_input(request.batch, request.frames, request.input.len())
-                .is_err()
-            {
-                continue;
-            }
-            let key = PlanKey {
-                vertical: request.orientation == Orientation::Vertical,
-                batch: request.batch,
-                frames: request.frames,
-            };
-            if !cache.contains(&key) && !missing.contains(&key) {
-                missing.push(key);
-            }
-        }
-        let available_slots = prebuild_slots(cache.len(), self.plan_cache_capacity);
-        missing.truncate(available_slots);
-        if missing.len() < 2 {
+        let missing = select_prebuild_keys(batches, cache.len(), self.plan_cache_capacity, |key| {
+            cache.contains(key)
+        });
+        if missing.is_empty() {
             return Vec::new();
         }
         let bases = &self.recognizer_base;
@@ -1202,6 +1229,136 @@ mod tests {
                 prebuild_slots(cached, capacity),
                 expected,
                 "cached={cached} capacity={capacity}"
+            );
+        }
+    }
+
+    #[test]
+    fn select_prebuild_keys_applies_dedup_capacity_and_threshold() {
+        let v18 = || zero_batch(Orientation::Vertical, 1, 8);
+        let v28 = || zero_batch(Orientation::Vertical, 2, 8);
+        let h116 = || zero_batch(Orientation::Horizontal, 1, 16);
+        let h216 = || zero_batch(Orientation::Horizontal, 2, 16);
+        let h316 = || zero_batch(Orientation::Horizontal, 3, 16);
+        let invalid = || RecognizerBatch {
+            orientation: Orientation::Horizontal,
+            batch: 1,
+            frames: 1,
+            input: vec![0.0; 3],
+        };
+        let key = |orientation, batch, frames| PlanKey {
+            vertical: orientation == Orientation::Vertical,
+            batch,
+            frames,
+        };
+        let v18_key = key(Orientation::Vertical, 1, 8);
+        let v28_key = key(Orientation::Vertical, 2, 8);
+        let h116_key = key(Orientation::Horizontal, 1, 16);
+
+        type PrebuildCase = (
+            &'static str,
+            Vec<RecognizerBatch>,
+            usize,
+            usize,
+            Vec<PlanKey>,
+            Vec<PlanKey>,
+        );
+        let cases: [PrebuildCase; 12] = [
+            ("no requests", vec![], 0, 4, vec![], vec![]),
+            (
+                "one missing plan stays on the serial path",
+                vec![v18()],
+                0,
+                4,
+                vec![],
+                vec![],
+            ),
+            (
+                "two missing plans are prebuilt",
+                vec![v18(), v28()],
+                0,
+                4,
+                vec![],
+                vec![v18_key, v28_key],
+            ),
+            (
+                "duplicate requests count once",
+                vec![v18(), v18(), v28()],
+                0,
+                4,
+                vec![],
+                vec![v18_key, v28_key],
+            ),
+            (
+                "cached keys are skipped",
+                vec![v18(), v28(), h116()],
+                1,
+                4,
+                vec![v18_key],
+                vec![v28_key, h116_key],
+            ),
+            (
+                "invalid shapes are skipped",
+                vec![invalid(), v18(), v28()],
+                0,
+                4,
+                vec![],
+                vec![v18_key, v28_key],
+            ),
+            (
+                "invalid shapes alone select nothing",
+                vec![invalid()],
+                0,
+                4,
+                vec![],
+                vec![],
+            ),
+            (
+                "capacity zero selects nothing",
+                vec![v18(), v28()],
+                0,
+                0,
+                vec![],
+                vec![],
+            ),
+            (
+                "full cache selects nothing",
+                vec![v18(), v28()],
+                2,
+                2,
+                vec![v18_key, v28_key],
+                vec![],
+            ),
+            (
+                "one remaining slot is below the threshold",
+                vec![v18(), v28()],
+                1,
+                2,
+                vec![h116_key],
+                vec![],
+            ),
+            (
+                "remaining slots truncate in first-seen order",
+                vec![h116(), h216(), h316()],
+                0,
+                2,
+                vec![],
+                vec![h116_key, key(Orientation::Horizontal, 2, 16)],
+            ),
+            (
+                "cached length above capacity saturates",
+                vec![v18(), v28()],
+                5,
+                2,
+                vec![],
+                vec![],
+            ),
+        ];
+        for (name, batches, cached_len, capacity, cached, expected) in cases {
+            assert_eq!(
+                select_prebuild_keys(&batches, cached_len, capacity, |key| cached.contains(key)),
+                expected,
+                "{name}"
             );
         }
     }
@@ -2338,6 +2495,10 @@ mod tests {
 
     /// With one slot already used, only one slot remains, which is below the
     /// prebuild threshold: nothing is built and the cached plan stays put.
+    ///
+    /// The selection rules are covered without models by
+    /// `select_prebuild_keys_applies_dedup_capacity_and_threshold`; this test
+    /// pins the real cache wiring for the partial-cache path.
     #[test]
     #[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
     fn prebuild_uses_only_remaining_capacity_when_cache_is_partial() {

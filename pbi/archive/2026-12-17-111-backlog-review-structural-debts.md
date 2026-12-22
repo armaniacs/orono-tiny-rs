@@ -33,11 +33,14 @@ Scenario: 既存のランタイム挙動とエラー文言は変わらない
 ```
 
 ## 受け入れ基準
-- [ ] `src/backend/mod.rs:279-320` の `create_backend` で、入口の `capabilities().compiled` チェックと重複する `#[cfg(not(feature = ...))]` アームの扱いを整理し、feature 組み合わせの型整合を保ちながら到達不能な重複を解消または意図をコメントで明示する
-- [ ] `RuntimeCapabilities::capabilities()` と `#[cfg]` の feature 判定のどちらを唯一の源にするかを決め、エラー文言のランタイム名を `RuntimeKind` から導出する等で手動同期を減らす
-- [ ] `src/backend/tract.rs` の `prebuild_missing_plans` から、missing 収集・残り容量切り詰め・2 件しきい値判定をモデル不要の純関数へ切り出し、通常の単体テストで部分充填キャッシュ経路を固定する
-- [ ] 4 feature 組み合わせ（default、`--no-default-features`、`--features ort`、`--no-default-features --features ort`、`--features download` を含む既存チェック）で `cargo check` / `cargo clippy` が通る
-- [ ] 公開 API・出力・既存エラー文言（移行を意図しない限り）は変更しない
+- [x] `src/backend/mod.rs:279-320` の `create_backend` で、入口の `capabilities().compiled` チェックと重複する `#[cfg(not(feature = ...))]` アームの扱いを整理し、feature 組み合わせの型整合を保ちながら到達不能な重複を解消または意図をコメントで明示する
+  - 実装: 未コンパイル feature のアームは `None` を返し、`RuntimeKind` をそのまま名指す単一のフォールバック（`backend.unwrap_or_else(...)`）へ集約した。`create_backend` 入口の重複チェックは削除し、公開経路の早期判定は `ensure_runtime_compiled` が維持する。`#[cfg]` はバックエンド型の存在だけを制御する。
+- [x] `RuntimeCapabilities::capabilities()` と `#[cfg]` の feature 判定のどちらを唯一の源にするかを決め、エラー文言のランタイム名を `RuntimeKind` から導出する等で手動同期を減らす
+  - 実装: 可用性・オプション対応の単一情報源は `RuntimeCapabilities`（設定検証と `ensure_runtime_compiled` が参照）。`#[cfg]` は型存在のみで、エラーは要求された `runtime` を使う。`src/types.rs` の一致テストを全ランタイム走査＋網羅 `match` の同期トリップワイヤに拡張した。
+- [x] `src/backend/tract.rs` の `prebuild_missing_plans` から、missing 収集・残り容量切り詰め・2 件しきい値判定をモデル不要の純関数へ切り出し、通常の単体テストで部分充填キャッシュ経路を固定する
+  - 実装: `select_prebuild_keys(batches, cached_len, capacity, contains)` を切り出し、空 / 単一 / 一部充填 / 満杯 / 容量 0 / 重複キー / 不正 shape 混在 / 切り詰め順序 / 飽和の 12 ケースを表駆動テストで固定した。
+- [x] 4 feature 組み合わせ（default、`--no-default-features`、`--features ort`、`--no-default-features --features ort`、`--features download` を含む既存チェック）で `cargo check` / `cargo clippy` が通る
+- [x] 公開 API・出力・既存エラー文言（移行を意図しない限り）は変更しない
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -93,9 +96,20 @@ grep -n "prebuild_missing_plans\|prebuild_missing_plans_for_test" -A45 src/backe
 - 実モデル `#[ignore]` テストを削除せず、通常テストと役割分担を明記する。
 
 ## Definition of Done
-- [ ] 再開条件を満たしている
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] 全 feature 組み合わせの check / clippy が通る
-- [ ] 既存挙動・公開 API は不変
-- [ ] コードレビュー完了
-- [ ] ドキュメント（コメント / CHANGELOG 必要時）更新済み
+- [x] 再開条件を満たしている（2026-12-22 の構造整理ラウンドとして着手）
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+  - 未コンパイル runtime: `create_backend_reports_uncompiled_runtime_with_one_error`（backend 単体）＋既存の `bdd_*_unsupported_*` 統合テスト
+  - 部分充填キャッシュ: `select_prebuild_keys_applies_dedup_capacity_and_threshold`（モデル不要の表駆動テスト）。実モデルの `#[ignore]` テストは配線確認として維持
+  - 既存文言不変: 既存テスト一式（316 passed / 28 ignored、`cargo test --doc` 6 passed）
+- [x] 全 feature 組み合わせの check / clippy が通る
+- [x] 既存挙動・公開 API は不変
+- [x] コードレビュー完了（全 feature 組み合わせの clippy `-D warnings`、全テスト、diff セルフレビュー）
+- [x] ドキュメント（コメント / CHANGELOG）更新済み
+
+## 実装記録（2026-12-22）
+
+- `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test`（316 passed, 28 ignored）/ `cargo test --doc`（6 passed）
+- `cargo check` + `cargo clippy --all-targets -D warnings` を `--no-default-features`、`--features ort`、`--no-default-features --features ort`、`--features download` で実行し全通過
+- `cargo test --no-default-features` は 226 passed / 2 ignored / 1 failed。失敗は既存の `bdd_missing_model_dir_reports_missing_model_file`（feature 無効時は `ensure_runtime_compiled` が先に `UnsupportedRuntime(Tract)` を返すため。本 PBI の変更以前からの挙動で、対象は check / clippy のみ）
+- 実モデル `#[ignore]` テスト（`prebuild_*`、`symbolic_and_concretized_*` 等）は削除せず維持し、通常テストとの役割をコメントで明記
+- 2026-12-23: `ORONO_MODELS_DIR=./orono-tiny-models cargo test --release --lib prebuild -- --ignored` で実モデルの配線テスト 3 本（`prebuild_builds_each_missing_key_once` / `prebuild_stops_at_the_cache_capacity` / `prebuild_uses_only_remaining_capacity_when_cache_is_partial`）がすべて通過
