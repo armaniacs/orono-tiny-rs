@@ -225,6 +225,11 @@ impl OronoOcr {
                     let result =
                         crate::parallel::catch_worker(|| self.recognize_shared(page.borrow()))
                             .unwrap_or_else(Err);
+                    // Release the page image before handing the result over and
+                    // waiting for this worker's next permit: the memory budget
+                    // was already released inside `recognize_shared`, so holding
+                    // the image longer would keep a page resident for nothing.
+                    drop(page);
                     if result_tx.send((worker, index, result)).is_err() {
                         break;
                     }
@@ -762,5 +767,37 @@ mod tests {
             max_live.load(Ordering::SeqCst)
         );
         assert_eq!(live.load(Ordering::SeqCst), 0);
+    }
+
+    /// The worker drops its page before sending the result and waiting for the
+    /// next permit, so a finished page never stays resident during the wait.
+    #[test]
+    fn finished_page_is_dropped_before_the_worker_waits() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = engine(&calls);
+        let live = Arc::new(AtomicUsize::new(0));
+        let live_iter = Arc::clone(&live);
+        let pages = (0..4).map(move |_| {
+            live_iter.fetch_add(1, Ordering::SeqCst);
+            TrackedPage {
+                image: page(),
+                live: Arc::clone(&live_iter),
+            }
+        });
+        let mut live_at_result = Vec::new();
+        engine.recognize_pages_with(
+            pages,
+            &PagesOptions::default().with_concurrency(1),
+            |_, result| {
+                result.expect("page must succeed");
+                live_at_result.push(live.load(Ordering::SeqCst));
+                ControlFlow::Continue(())
+            },
+        );
+        assert_eq!(
+            live_at_result,
+            vec![0, 0, 0, 0],
+            "the worker must not keep the finished page while waiting for its next permit"
+        );
     }
 }
