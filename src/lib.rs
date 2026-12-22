@@ -207,47 +207,6 @@ pub mod __download_test_support {
     }
 }
 
-/// Classifies errors from the initial cache load that a fresh download could fix.
-///
-/// Exhaustive without a wildcard so a newly added [`OronoError`] variant forces an explicit
-/// recovery decision at compile time.
-#[cfg(feature = "download")]
-fn is_cache_recoverable_error(err: &OronoError) -> bool {
-    match err {
-        OronoError::MissingModelFile(_)
-        | OronoError::ChecksumMismatch { .. }
-        | OronoError::ModelFormat { .. } => true,
-        OronoError::InvalidConfig(_)
-        | OronoError::InvalidVocab(_)
-        | OronoError::UnsupportedRuntime(_)
-        | OronoError::BackendInit(_)
-        | OronoError::Inference(_)
-        | OronoError::UnexpectedOutputShape { .. }
-        | OronoError::InputTooLarge { .. }
-        | OronoError::BudgetExceeded(_)
-        | OronoError::Download(_)
-        | OronoError::Io { .. } => false,
-    }
-}
-
-/// Loads the cached bundle once; only failures that re-downloading could fix fall back to
-/// `download` followed by a single reload. Any other error is returned unchanged.
-#[cfg(feature = "download")]
-fn load_with_cache_fallback<T>(
-    dir: &Path,
-    mut load: impl FnMut(&Path) -> Result<T, OronoError>,
-    mut download: impl FnMut(&Path) -> Result<(), OronoError>,
-) -> Result<T, OronoError> {
-    match load(dir) {
-        Ok(loaded) => Ok(loaded),
-        Err(err) if is_cache_recoverable_error(&err) => {
-            download(dir)?;
-            load(dir)
-        }
-        Err(err) => Err(err),
-    }
-}
-
 /// Entry point for running Orono Tiny line detection and line recognition.
 pub struct OronoOcr {
     #[allow(dead_code)]
@@ -333,7 +292,7 @@ impl OronoOcr {
         // Hash and read each cached file in a single pass; the downloader's own pre-check
         // would read and hash every file a second time. Only cache failures that a fresh
         // download can repair fall back to the network.
-        let loaded = load_with_cache_fallback(
+        let loaded = download::load_with_cache_fallback(
             &dir,
             |dir| ModelBundle::from_dir(dir, true),
             |dir| download::ensure_official_models(Some(dir.to_path_buf())).map(|_| ()),
@@ -913,6 +872,7 @@ mod tests {
     #[cfg(feature = "download")]
     mod cache_recoverable_classification {
         use super::*;
+        use crate::download::{is_cache_recoverable_error, load_with_cache_fallback};
         use std::io::{Error, ErrorKind};
         use std::path::{Path, PathBuf};
 
@@ -1034,7 +994,7 @@ mod tests {
         fn recoverable_error_downloads_then_reloads() {
             let mut attempts = 0;
             let mut download_calls = 0;
-            let loaded = load_with_cache_fallback(
+            let loaded = download::load_with_cache_fallback(
                 Path::new("/cache"),
                 |dir| {
                     assert_eq!(dir, Path::new("/cache"));
@@ -1063,7 +1023,7 @@ mod tests {
         fn success_fast_path_does_not_download_or_reload() {
             let mut attempts = 0;
             let mut download_called = false;
-            let loaded = load_with_cache_fallback(
+            let loaded = download::load_with_cache_fallback(
                 Path::new("/cache"),
                 |_| {
                     attempts += 1;

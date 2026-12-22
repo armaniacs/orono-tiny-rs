@@ -710,6 +710,47 @@ where
     Err(OronoError::io("renaming downloaded file", dest, first_err))
 }
 
+/// Classifies errors from the initial cache load that a fresh download could fix.
+///
+/// Exhaustive without a wildcard so a newly added [`OronoError`] variant forces an explicit
+/// recovery decision at compile time.
+#[cfg(feature = "download")]
+pub(crate) fn is_cache_recoverable_error(err: &OronoError) -> bool {
+    match err {
+        OronoError::MissingModelFile(_)
+        | OronoError::ChecksumMismatch { .. }
+        | OronoError::ModelFormat { .. } => true,
+        OronoError::InvalidConfig(_)
+        | OronoError::InvalidVocab(_)
+        | OronoError::UnsupportedRuntime(_)
+        | OronoError::BackendInit(_)
+        | OronoError::Inference(_)
+        | OronoError::UnexpectedOutputShape { .. }
+        | OronoError::InputTooLarge { .. }
+        | OronoError::BudgetExceeded(_)
+        | OronoError::Download(_)
+        | OronoError::Io { .. } => false,
+    }
+}
+
+/// Loads the cached bundle once; only failures that re-downloading could fix fall back to
+/// `download` followed by a single reload. Any other error is returned unchanged.
+#[cfg(feature = "download")]
+pub(crate) fn load_with_cache_fallback<T>(
+    dir: &Path,
+    mut load: impl FnMut(&Path) -> Result<T, OronoError>,
+    mut download: impl FnMut(&Path) -> Result<(), OronoError>,
+) -> Result<T, OronoError> {
+    match load(dir) {
+        Ok(loaded) => Ok(loaded),
+        Err(err) if is_cache_recoverable_error(&err) => {
+            download(dir)?;
+            load(dir)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
