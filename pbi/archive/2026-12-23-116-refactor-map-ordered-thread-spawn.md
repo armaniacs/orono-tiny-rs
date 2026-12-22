@@ -22,10 +22,10 @@ Scenario: 結果順序と panic 隔離は変わらない
 ```
 
 ## 受け入れ基準
-- [ ] `thread::scope` を 1 回だけ張り、チャンクごとのスコープ生成をなくす
-- [ ] 各要素の panic は従来どおりその要素の `Err(worker_panic)` に変換され、他の要素の結果を失わない
-- [ ] 結果順序・戻り値の型は不変
-- [ ] 既存の `map_ordered` テストが通る
+- [x] `thread::scope` を 1 回だけ張り、チャンクごとのスコープ生成をなくす
+- [x] 各要素の panic は従来どおりその要素の `Err(worker_panic)` に変換され、他の要素の結果を失わない
+- [x] 結果順序・戻り値の型は不変
+- [x] 既存の `map_ordered` テストが通る
 
 ## テスト戦略
 - 単体（parallel）: スレッド数を観測するフック（`thread::current().id()` の集合など）で上限を検証する。
@@ -35,7 +35,7 @@ Scenario: 結果順序と panic 隔離は変わらない
 3 ストーリーポイント。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオがテストとして実装されパスする
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が通る
-- [ ] 公開 API・挙動は不変
-- [ ] CHANGELOG 更新
+- [x] 全 BDD シナリオがテストとして実装されパスする
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が通る
+- [x] 公開 API・挙動は不変
+- [x] CHANGELOG 更新

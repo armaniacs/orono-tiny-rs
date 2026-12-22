@@ -22,11 +22,11 @@ Scenario: PSE の作業領域が削減される
 ```
 
 ## 受け入れ基準
-- [ ] `detect_lines_on_page` で `DetectorInputs` を分解し、推論直後に `x` を drop する
-- [ ] `text_logits` と valid マスクも PSE 後に drop する（スコープ分離）
-- [ ] `probabilities` 配列を廃止し、シグモイドを領域集計時に必要分だけ計算する（同一の式・同一の加算順でビット等価）
-- [ ] 既存の PSE テスト・検出テストがすべて通る（出力ビット一致）
-- [ ] 公開 API・エラー文言は変更しない
+- [x] `detect_lines_on_page` で `DetectorInputs` を分解し、推論直後に `x` を drop する
+- [x] `text_logits` と valid マスクも PSE 後に drop する（スコープ分離）
+- [x] `probabilities` 配列を廃止し、シグモイドを領域集計時に必要分だけ計算する（同一の式・同一の加算順でビット等価）
+- [x] 既存の PSE テスト・検出テストがすべて通る（出力ビット一致）
+- [x] 公開 API・エラー文言は変更しない
 
 ## 補足
 - `seeded` の `labels` 統合や `queue` の共有は、展開時に未採用コアを吸収する既存意味論と衝突するため見送り（次ラウンドでビットセット化を再検討）。
@@ -39,7 +39,7 @@ Scenario: PSE の作業領域が削減される
 2 ストーリーポイント。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが既存テストとの等価性で確認される
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が通る
-- [ ] 公開 API・挙動は不変
-- [ ] CHANGELOG 更新
+- [x] 全 BDD シナリオが既存テストとの等価性で確認される
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が通る
+- [x] 公開 API・挙動は不変
+- [x] CHANGELOG 更新
