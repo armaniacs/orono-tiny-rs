@@ -19,7 +19,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 use tract_onnx::prelude::*;
 
 use crate::backend::{
-    recognizer_shape4, require_output_names, validate_detector_inputs, validate_detector_logits,
+    detector_input_shape, detector_valid_shape, inference_error, recognizer_shape4,
+    require_output_names, tensor_error, validate_detector_inputs, validate_detector_logits,
     validate_recognizer_input, validate_recognizer_logits, DetectorLogits, InferenceBackend,
     LogitsBuffer, RecognizerBatch, RecognizerOutput, DETECTOR_OUTPUT, DETECTOR_OUTPUTS,
     KIBINAGO_FRAME_WIDTH, KOUME_INPUT_SIZE, RECOGNIZER_OUTPUT,
@@ -450,16 +451,15 @@ impl TractBackend {
 
 impl InferenceBackend for TractBackend {
     fn run_detector(&self, x: &[f32], valid: &[bool]) -> Result<DetectorLogits, OronoError> {
-        let size = KOUME_INPUT_SIZE;
         validate_detector_inputs(x.len(), valid.len())?;
-        let x_tensor = Tensor::from_shape(&[1, 3, size, size], x)
-            .map_err(|err| OronoError::Inference(format!("invalid koume input shape: {err}")))?;
-        let valid_tensor = Tensor::from_shape(&[1, size, size], valid)
-            .map_err(|err| OronoError::Inference(format!("invalid koume mask shape: {err}")))?;
+        let x_tensor = Tensor::from_shape(&detector_input_shape(), x)
+            .map_err(|err| tensor_error("koume input", err))?;
+        let valid_tensor = Tensor::from_shape(&detector_valid_shape(), valid)
+            .map_err(|err| tensor_error("koume mask", err))?;
         let outputs = self
             .detector
             .run(tvec!(x_tensor.into(), valid_tensor.into()))
-            .map_err(|err| OronoError::Inference(format!("koume inference failed: {err:?}")))?;
+            .map_err(|err| inference_error("koume", err))?;
         let value = outputs
             .into_iter()
             .next()
@@ -686,10 +686,8 @@ fn run_recognizer_with_plans(
 ) -> Result<RecognizerOutput, OronoError> {
     let length = validate_recognizer_input(batch, frames, x.len())?;
     let shape4 = recognizer_shape4(orientation, batch, length);
-    let build_tensor = || {
-        Tensor::from_shape(&shape4, x)
-            .map_err(|err| OronoError::Inference(format!("invalid recognizer input: {err}")))
-    };
+    let build_tensor =
+        || Tensor::from_shape(&shape4, x).map_err(|err| tensor_error("recognizer input", err));
 
     // Prefer the concretized bucket plan; fall back to the native-symbolic
     // single plan when concretization fails for an unusual shape.
@@ -704,7 +702,7 @@ fn run_recognizer_with_plans(
     let tensor = build_tensor()?;
     let outputs = fallback()?
         .run(tvec!(tensor.into()))
-        .map_err(|err| OronoError::Inference(format!("kibinago inference failed: {err:?}")))?;
+        .map_err(|err| inference_error("kibinago", err))?;
     decode_logits(outputs, batch, length)
 }
 
@@ -938,7 +936,7 @@ fn detector_logits_from_value(value: TValue) -> Result<DetectorLogits, OronoErro
     {
         let view = value
             .to_plain_array_view::<f32>()
-            .map_err(|err| OronoError::Inference(format!("invalid koume output: {err:?}")))?;
+            .map_err(|err| tensor_error("koume output", err))?;
         let data = plain_view_slice(&view)?;
         validate_detector_logits(view.shape(), data.len())?;
     }
@@ -959,7 +957,7 @@ fn decode_logits(
     let steps = {
         let view = value
             .to_plain_array_view::<f32>()
-            .map_err(|err| OronoError::Inference(format!("invalid recognizer output: {err:?}")))?;
+            .map_err(|err| tensor_error("recognizer output", err))?;
         let data = plain_view_slice(&view)?;
         validate_recognizer_logits(view.shape(), data.len(), batch, length)?
     };

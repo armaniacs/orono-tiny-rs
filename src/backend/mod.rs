@@ -197,6 +197,30 @@ pub(crate) fn recognizer_shape4(
     }
 }
 
+/// NCHW shape of the Koume detector input tensor shared by every backend.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) const fn detector_input_shape() -> [usize; 4] {
+    [1, 3, KOUME_INPUT_SIZE, KOUME_INPUT_SIZE]
+}
+
+/// Shape of the Koume detector valid mask shared by every backend.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) const fn detector_valid_shape() -> [usize; 3] {
+    [1, KOUME_INPUT_SIZE, KOUME_INPUT_SIZE]
+}
+
+/// Single wording for a malformed backend input or output tensor.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) fn tensor_error(what: &str, err: impl std::fmt::Display) -> OronoError {
+    OronoError::Inference(format!("invalid {what}: {err}"))
+}
+
+/// Single wording for a failed inference call.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) fn inference_error(model: &str, err: impl std::fmt::Display) -> OronoError {
+    OronoError::Inference(format!("{model} inference failed: {err}"))
+}
+
 /// Owned flattened logits handed from an inference backend to decoding.
 ///
 /// The `tract` backend keeps its output `TValue` directly so ownership moves
@@ -832,6 +856,26 @@ mod tests {
             assert_eq!(DETECTOR_INPUT_VALID, "valid");
             assert_eq!(RECOGNIZER_INPUT, "x");
         }
+    }
+
+    #[cfg(any(feature = "tract", feature = "ort"))]
+    #[test]
+    fn shared_backend_shapes_and_error_wording_are_single_source() {
+        assert_eq!(
+            detector_input_shape(),
+            [1, 3, KOUME_INPUT_SIZE, KOUME_INPUT_SIZE]
+        );
+        assert_eq!(
+            detector_valid_shape(),
+            [1, KOUME_INPUT_SIZE, KOUME_INPUT_SIZE]
+        );
+
+        let input = tensor_error("koume input", "boom");
+        assert!(matches!(input, OronoError::Inference(ref m) if m == "invalid koume input: boom"));
+        let inference = inference_error("kibinago", "boom");
+        assert!(
+            matches!(inference, OronoError::Inference(ref m) if m == "kibinago inference failed: boom")
+        );
     }
 
     #[cfg(any(feature = "tract", feature = "ort"))]

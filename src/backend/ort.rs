@@ -12,10 +12,11 @@ use ort::session::{HasSelectedOutputs, OutputSelector, RunOptions, Session};
 use ort::value::Tensor;
 
 use crate::backend::{
-    extract_detector_logits, extract_recognizer_logits, recognizer_shape4, require_output_names,
+    detector_input_shape, detector_valid_shape, extract_detector_logits, extract_recognizer_logits,
+    inference_error, recognizer_shape4, require_output_names, tensor_error,
     validate_detector_inputs, validate_recognizer_input, DetectorLogits, ExclusiveInferenceBackend,
     RecognizerOutput, DETECTOR_INPUT_VALID, DETECTOR_INPUT_X, DETECTOR_OUTPUT, DETECTOR_OUTPUTS,
-    KOUME_INPUT_SIZE, RECOGNIZER_INPUT, RECOGNIZER_OUTPUT,
+    RECOGNIZER_INPUT, RECOGNIZER_OUTPUT,
 };
 use crate::error::OronoError;
 use crate::loader::ModelBundle;
@@ -114,22 +115,21 @@ impl OrtBackend {
 
 impl ExclusiveInferenceBackend for OrtBackend {
     fn run_detector(&mut self, x: &[f32], valid: &[bool]) -> Result<DetectorLogits, OronoError> {
-        let size = KOUME_INPUT_SIZE;
         validate_detector_inputs(x.len(), valid.len())?;
-        let x_value = Tensor::from_array(([1usize, 3, size, size], x.to_vec()))
-            .map_err(|err| OronoError::Inference(format!("invalid koume input: {err:?}")))?;
-        let valid_value = Tensor::from_array(([1usize, size, size], valid.to_vec()))
-            .map_err(|err| OronoError::Inference(format!("invalid koume mask: {err:?}")))?;
+        let x_value = Tensor::from_array((detector_input_shape(), x.to_vec()))
+            .map_err(|err| tensor_error("koume input", err))?;
+        let valid_value = Tensor::from_array((detector_valid_shape(), valid.to_vec()))
+            .map_err(|err| tensor_error("koume mask", err))?;
         let outputs = self
             .detector
             .run_with_options(
                 ort::inputs![DETECTOR_INPUT_X => &x_value, DETECTOR_INPUT_VALID => &valid_value],
                 &self.detector_options,
             )
-            .map_err(|err| OronoError::Inference(format!("koume inference failed: {err:?}")))?;
+            .map_err(|err| inference_error("koume", err))?;
         let (shape, data) = outputs[DETECTOR_OUTPUT]
             .try_extract_tensor::<f32>()
-            .map_err(|err| OronoError::Inference(format!("invalid koume output: {err:?}")))?;
+            .map_err(|err| tensor_error("koume output", err))?;
         let shape: Vec<usize> = shape.iter().map(|&dimension| dimension as usize).collect();
         extract_detector_logits(&shape, data)
     }
@@ -145,7 +145,7 @@ impl ExclusiveInferenceBackend for OrtBackend {
         let length = validate_recognizer_input(batch, frames, x.len())?;
         let shape4 = recognizer_shape4(orientation, batch, length);
         let x_value = Tensor::from_array((shape4, x.to_vec()))
-            .map_err(|err| OronoError::Inference(format!("invalid recognizer input: {err:?}")))?;
+            .map_err(|err| tensor_error("recognizer input", err))?;
         let session = if vertical {
             &mut self.recognizer_vertical
         } else {
@@ -153,10 +153,10 @@ impl ExclusiveInferenceBackend for OrtBackend {
         };
         let outputs = session
             .run(ort::inputs![RECOGNIZER_INPUT => &x_value])
-            .map_err(|err| OronoError::Inference(format!("kibinago inference failed: {err:?}")))?;
+            .map_err(|err| inference_error("kibinago", err))?;
         let (shape, data) = outputs[RECOGNIZER_OUTPUT]
             .try_extract_tensor::<f32>()
-            .map_err(|err| OronoError::Inference(format!("invalid recognizer output: {err:?}")))?;
+            .map_err(|err| tensor_error("recognizer output", err))?;
         let shape: Vec<usize> = shape.iter().map(|&dimension| dimension as usize).collect();
         extract_recognizer_logits(&shape, data, batch, length)
     }
