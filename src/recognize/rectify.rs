@@ -131,19 +131,61 @@ fn invert_homography([a, b, c, d, e, f0, g, h]: [f64; 8]) -> Option<[f64; 9]> {
     inverse.iter().all(|v| v.is_finite()).then_some(inverse)
 }
 
+/// Geometry of one line crop, computed once and shared by validation and warping.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CropGeometry {
+    /// Crop size before frame padding.
+    pub(crate) dims: (usize, usize),
+    /// Padded frame count along the reading axis.
+    pub(crate) frames: usize,
+    /// Whether the reading axis is the crop height (vertical text).
+    vertical: bool,
+    /// Crop-to-page homography; `None` when the quad is singular.
+    homography: Option<[f64; 9]>,
+}
+
+impl CropGeometry {
+    /// Whether the homography could not be inverted.
+    pub(crate) fn is_singular(&self) -> bool {
+        self.homography.is_none()
+    }
+}
+
+/// Computes the crop geometry without allocating.
+///
+/// Returns `None` when the quad is non-finite or would need a crop longer than
+/// [`MAX_LONG_SIDE`]. [`is_degenerate`] keeps the two cases apart: a too-long
+/// quad is a budget error, not a degenerate one.
+pub(crate) fn crop_geometry(
+    quad: &[[f32; 2]; 4],
+    orientation: Orientation,
+) -> Option<CropGeometry> {
+    if quad.iter().flatten().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let (cw, ch) = crop_dims(quad, orientation)?;
+    let vertical = orientation == Orientation::Vertical;
+    let frames = (if vertical { ch } else { cw }).div_ceil(KIBINAGO_FRAME_WIDTH);
+    Some(CropGeometry {
+        dims: (cw, ch),
+        frames,
+        vertical,
+        homography: projective_map(quad, cw, ch),
+    })
+}
+
 /// Whether `quad` cannot be rectified: a non-finite coordinate (`NaN.max(2.0)` would
 /// otherwise yield a bogus 2-pixel crop) or a singular homography.
 ///
 /// A quad that is merely too long for [`MAX_LONG_SIDE`] is not degenerate; it is
-/// reported by [`crop_dims`] returning `None`.
+/// reported by [`crop_dims`] returning `None`. Test-only: production paths read
+/// the same decision from [`CropGeometry::is_singular`].
+#[cfg(test)]
 pub(crate) fn is_degenerate(quad: &[[f32; 2]; 4], orientation: Orientation) -> bool {
     if quad.iter().flatten().any(|v| !v.is_finite()) {
         return true;
     }
-    match crop_dims(quad, orientation) {
-        Some((cw, ch)) => projective_map(quad, cw, ch).is_none(),
-        None => false,
-    }
+    crop_geometry(quad, orientation).is_some_and(|geometry| geometry.is_singular())
 }
 
 /// Samples the tightly packed RGB8 page with 5-bit bilinear weights.
@@ -205,22 +247,13 @@ fn crop_dims(quad: &[[f32; 2]; 4], orientation: Orientation) -> Option<(usize, u
     Some((cw_f as usize, ch_f as usize))
 }
 
-/// Frame count [`rectify_line`] would produce for `quad`, computed without allocating.
-pub(crate) fn crop_frames(quad: &[[f32; 2]; 4], orientation: Orientation) -> Option<usize> {
-    let (cw, ch) = crop_dims(quad, orientation)?;
-    let long = if orientation == Orientation::Vertical {
-        ch
-    } else {
-        cw
-    };
-    Some(long.div_ceil(KIBINAGO_FRAME_WIDTH))
-}
-
 /// Warps and pads one line crop sampled directly from an RGB8 page to the
 /// recognizer's directional 16-pixel bucket.
 ///
 /// Returns `None` when the quad is degenerate or would require a crop longer than
-/// [`MAX_LONG_SIDE`].
+/// [`MAX_LONG_SIDE`]. Test-only: production callers compute [`CropGeometry`]
+/// once and use [`rectify_line_with_geometry`].
+#[cfg(test)]
 pub(crate) fn rectify_line(
     rgb: &[u8],
     width: usize,
@@ -228,12 +261,20 @@ pub(crate) fn rectify_line(
     quad: &[[f32; 2]; 4],
     orientation: Orientation,
 ) -> Option<RectifiedLine> {
-    if quad.iter().flatten().any(|v| !v.is_finite()) {
-        return None;
-    }
-    let (cw, ch) = crop_dims(quad, orientation)?;
-    let vertical = orientation == Orientation::Vertical;
-    let frames = (if vertical { ch } else { cw }).div_ceil(KIBINAGO_FRAME_WIDTH);
+    let geometry = crop_geometry(quad, orientation)?;
+    rectify_line_with_geometry(rgb, width, height, &geometry)
+}
+
+/// Warps and pads one line crop using an already computed [`CropGeometry`].
+pub(crate) fn rectify_line_with_geometry(
+    rgb: &[u8],
+    width: usize,
+    height: usize,
+    geometry: &CropGeometry,
+) -> Option<RectifiedLine> {
+    let (cw, ch) = geometry.dims;
+    let frames = geometry.frames;
+    let vertical = geometry.vertical;
     let (dst_w, dst_h) = if vertical {
         (KIBINAGO_SHORT_SIDE, frames * KIBINAGO_FRAME_WIDTH)
     } else {
@@ -241,7 +282,7 @@ pub(crate) fn rectify_line(
     };
     let mut data = vec![0f32; dst_h * dst_w];
 
-    let [ax, bx, cx, ay, by, cy, gx, gy, gz] = projective_map(quad, cw, ch)?;
+    let [ax, bx, cx, ay, by, cy, gx, gy, gz] = geometry.homography?;
     // OpenCV's perspective warp computes a new origin per 1,024-pixel tile.
     let tile_width = (1024 / ch.min(16)).min(cw);
     let (x_limit, y_limit) = (cw.min(dst_w), ch.min(dst_h));

@@ -457,11 +457,39 @@ fn validate_lines(
     lines: &[DetectedLine],
     retained_budget: usize,
 ) -> Result<(), OronoError> {
+    let geometries = line_geometries(width, height, lines);
+    validate_lines_with_geometry(width, height, lines, &geometries, retained_budget)
+}
+
+/// Computes each line's crop geometry once; empty for zero-sized pages.
+fn line_geometries(
+    width: usize,
+    height: usize,
+    lines: &[DetectedLine],
+) -> Vec<Option<rectify::CropGeometry>> {
+    if width == 0 || height == 0 {
+        return vec![None; lines.len()];
+    }
+    lines
+        .iter()
+        .map(|line| rectify::crop_geometry(&line.quad, line.orientation))
+        .collect()
+}
+
+/// Validates lines against already computed geometries and the crop budget.
+fn validate_lines_with_geometry(
+    width: usize,
+    height: usize,
+    lines: &[DetectedLine],
+    geometries: &[Option<rectify::CropGeometry>],
+    retained_budget: usize,
+) -> Result<(), OronoError> {
     if width == 0 || height == 0 {
         return check_polygon_budget(lines);
     }
-    for (index, line) in lines.iter().enumerate() {
-        if rectify::is_degenerate(&line.quad, line.orientation) {
+    for (index, (line, geometry)) in lines.iter().zip(geometries).enumerate() {
+        let non_finite = line.quad.iter().flatten().any(|value| !value.is_finite());
+        if non_finite || geometry.is_some_and(|geometry| geometry.is_singular()) {
             return Err(OronoError::Inference(format!(
                 "line {index} ({:?}) has a degenerate quad {:?}",
                 line.orientation, line.quad
@@ -470,9 +498,9 @@ fn validate_lines(
     }
     check_polygon_budget(lines)?;
     check_crops_budget(
-        lines
+        geometries
             .iter()
-            .filter_map(|line| rectify::crop_frames(&line.quad, line.orientation)),
+            .filter_map(|geometry| geometry.map(|geometry| geometry.frames)),
         retained_budget,
     )
 }
@@ -738,15 +766,23 @@ fn recognize_lines_on_page_with_options(
     let parallelism = backend.recognizer_parallelism().max(1);
 
     let mut results: Vec<(String, f32)> = vec![(String::new(), 0.0); lines.len()];
-    let mut crops: Vec<Option<rectify::RectifiedLine>> = map_ordered(lines, parallelism, |line| {
-        Ok(if width == 0 || height == 0 {
-            None
-        } else {
-            rectify::rectify_line(page.data, width, height, &line.quad, line.orientation)
+    // Compute each line's geometry once for the warp; validation above already
+    // checked the same lines before the ruby filter could change the set.
+    let geometries = line_geometries(width, height, lines);
+    let jobs: Vec<(&DetectedLine, Option<rectify::CropGeometry>)> =
+        lines.iter().zip(geometries).collect();
+    let mut crops: Vec<Option<rectify::RectifiedLine>> =
+        map_ordered(&jobs, parallelism, |(_, geometry)| {
+            Ok(if width == 0 || height == 0 {
+                None
+            } else {
+                geometry.as_ref().and_then(|geometry| {
+                    rectify::rectify_line_with_geometry(page.data, width, height, geometry)
+                })
+            })
         })
-    })
-    .into_iter()
-    .collect::<Result<_, _>>()?;
+        .into_iter()
+        .collect::<Result<_, _>>()?;
     let crop_frames: Vec<Option<usize>> = crops
         .iter()
         .map(|crop| crop.as_ref().map(|crop| crop.frames))
