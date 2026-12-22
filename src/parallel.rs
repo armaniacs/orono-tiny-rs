@@ -74,22 +74,39 @@ where
         });
     }
 
-    let mut results = Vec::with_capacity(items.len());
-    for batch in items.chunks(workers) {
-        let batch_results = std::thread::scope(|scope| {
-            let handles: Vec<_> = batch.iter().map(|item| scope.spawn(|| f(item))).collect();
-            handles
-                .into_iter()
-                .map(|handle| {
-                    handle
-                        .join()
-                        .unwrap_or_else(|payload| Err(worker_panic(payload.as_ref())))
+    // One scope with one thread per contiguous chunk keeps the spawn cost at
+    // `workers` for the whole call instead of once per chunk.
+    let chunk_size = items.len().div_ceil(workers);
+    let chunk_lens: Vec<usize> = items.chunks(chunk_size).map(<[T]>::len).collect();
+    let f = &f;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = items
+            .chunks(chunk_size)
+            .map(|batch| {
+                scope.spawn(move || {
+                    batch
+                        .iter()
+                        .map(|item| {
+                            // Catch per item so one panicking input only fails its
+                            // own slot, exactly like the one-thread-per-item path.
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(item)))
+                                .unwrap_or_else(|payload| Err(worker_panic(payload.as_ref())))
+                        })
+                        .collect::<Vec<_>>()
                 })
-                .collect::<Vec<_>>()
-        });
-        results.extend(batch_results);
-    }
-    results
+            })
+            .collect();
+        let mut results = Vec::with_capacity(items.len());
+        for (handle, len) in handles.into_iter().zip(chunk_lens) {
+            match handle.join() {
+                Ok(chunk) => results.extend(chunk),
+                Err(payload) => {
+                    results.extend((0..len).map(|_| Err(worker_panic(payload.as_ref()))))
+                }
+            }
+        }
+        results
+    })
 }
 
 /// Applies `f` to disjoint mutable chunks, joining every worker before returning.
@@ -262,6 +279,27 @@ mod tests {
         let results = map_ordered(&inputs, 1, |value| Ok(value * 2));
         let values: Vec<usize> = results.into_iter().map(Result::unwrap).collect();
         assert_eq!(values, [6, 2, 4]);
+    }
+
+    #[test]
+    fn map_ordered_spawns_at_most_one_thread_per_worker() {
+        let inputs: Vec<usize> = (0..128).collect();
+        let ids = Mutex::new(HashSet::new());
+        let results = map_ordered(&inputs, 4, |value| {
+            ids.lock().unwrap().insert(std::thread::current().id());
+            Ok(*value * 2)
+        });
+        assert_eq!(results.len(), inputs.len());
+        assert!(results
+            .iter()
+            .enumerate()
+            .all(|(index, result)| matches!(result, Ok(value) if *value == index * 2)));
+        let spawned = ids.into_inner().unwrap();
+        assert!(
+            spawned.len() <= 4,
+            "spawned {} threads for 4 workers",
+            spawned.len()
+        );
     }
 
     #[test]
