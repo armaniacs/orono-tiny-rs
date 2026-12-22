@@ -201,7 +201,7 @@ pub mod __download_test_support {
             cache_dir,
             base_url,
             &[(filename, expected_sha256)],
-            crate::download::MAX_ASSET_BYTES,
+            crate::manifest::AssetByteLimits::OFFICIAL.max_bytes(),
             &mut provider,
         )
     }
