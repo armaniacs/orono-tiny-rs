@@ -1,7 +1,6 @@
 //! BDD integration tests for PBI-003 (offline model bundle loader, SHA-256 verification, and vocab parser).
 
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Command;
@@ -194,16 +193,11 @@ fn bdd_oversized_model_file_rejected_before_reading() {
 
     let err = OronoOcr::from_dir(dir.path(), OronoConfig::default()).unwrap_err();
     match err {
-        OronoError::Io {
-            operation,
-            path,
-            source,
-        } => {
-            assert_eq!(operation, "reading model file");
-            assert_eq!(path, detector);
-            assert_eq!(source.kind(), io::ErrorKind::InvalidData);
+        OronoError::ModelFormat { file, reason } => {
+            assert!(file.contains("koume_int8_light.onnx"), "{file}");
+            assert!(reason.contains("exceeds the"), "{reason}");
         }
-        other => panic!("expected Io error for oversized file, got {other:?}"),
+        other => panic!("expected ModelFormat for oversized file, got {other:?}"),
     }
 }
 

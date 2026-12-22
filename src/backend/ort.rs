@@ -258,7 +258,7 @@ fn session_output_names(session: &Session) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{KIBINAGO_SHORT_SIDE, VOCAB_SIZE};
+    use crate::backend::KIBINAGO_SHORT_SIDE;
     use crate::vocab::Vocab;
 
     fn fixture_vocab() -> Vocab {

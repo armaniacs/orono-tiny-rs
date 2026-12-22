@@ -7,6 +7,10 @@ use crate::backend::VOCAB_SIZE;
 use crate::vocab::Vocab;
 
 /// Deterministic pseudo-random values in `[-1, 1)`.
+///
+/// Only the tract numerical tests use it; other feature combinations would
+/// otherwise see it as dead code.
+#[cfg_attr(not(feature = "tract"), allow(dead_code))]
 pub(crate) fn pseudo_random(len: usize, seed: u64) -> Vec<f32> {
     let mut state = seed;
     (0..len)
