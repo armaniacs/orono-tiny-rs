@@ -327,6 +327,10 @@ mod tests {
             OronoOcr::from_backend(Box::new(self), OronoConfig::default())
                 .expect("valid config must construct")
         }
+
+        fn engine_with_config(self, config: OronoConfig) -> OronoOcr {
+            OronoOcr::from_backend(Box::new(self), config).expect("valid config must construct")
+        }
     }
 
     impl InferenceBackend for OverlapBackend {
@@ -393,6 +397,121 @@ mod tests {
             1,
             "pages must not overlap when the backend does not support parallel pages"
         );
+    }
+
+    fn one_page_budget() -> usize {
+        crate::page_budget::estimated_page_bytes(64, 64)
+    }
+
+    #[test]
+    fn page_budget_serializes_pages_that_do_not_fit_together() {
+        let (backend, max_active) = OverlapBackend::new(true);
+        let engine = backend.engine_with_config(
+            OronoConfig::default().with_page_memory_budget_bytes(Some(one_page_budget())),
+        );
+        let pages: Vec<DynamicImage> = (0..2).map(|_| page()).collect();
+        let results = engine.recognize_pages(pages, &PagesOptions::default().with_concurrency(2));
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(Result::is_ok));
+        assert_eq!(
+            max_active.load(Ordering::SeqCst),
+            1,
+            "a one-page budget must serialize pages"
+        );
+    }
+
+    #[test]
+    fn page_budget_allows_pages_that_fit_together() {
+        let (backend, max_active) = OverlapBackend::new(true);
+        let engine = backend.engine_with_config(
+            OronoConfig::default().with_page_memory_budget_bytes(Some(2 * one_page_budget())),
+        );
+        let pages: Vec<DynamicImage> = (0..2).map(|_| page()).collect();
+        let results = engine.recognize_pages(pages, &PagesOptions::default().with_concurrency(2));
+        assert!(results.iter().all(Result::is_ok));
+        assert_eq!(
+            max_active.load(Ordering::SeqCst),
+            2,
+            "two pages fitting the budget must still overlap"
+        );
+    }
+
+    #[test]
+    fn oversized_pages_run_alone_under_a_small_budget() {
+        let (backend, max_active) = OverlapBackend::new(true);
+        let engine = backend.engine_with_config(
+            OronoConfig::default().with_page_memory_budget_bytes(Some(one_page_budget() - 1)),
+        );
+        let pages: Vec<DynamicImage> = (0..3).map(|_| page()).collect();
+        let results = engine.recognize_pages(pages, &PagesOptions::default().with_concurrency(2));
+        assert_eq!(results.len(), 3);
+        assert!(results.iter().all(Result::is_ok));
+        assert_eq!(
+            max_active.load(Ordering::SeqCst),
+            1,
+            "oversized pages reserve the whole budget and run alone"
+        );
+    }
+
+    #[test]
+    fn page_budget_is_released_after_a_worker_panic() {
+        struct PanicFirstPage {
+            calls: AtomicUsize,
+        }
+
+        impl InferenceBackend for PanicFirstPage {
+            fn run_detector(
+                &self,
+                _x: &[f32],
+                _valid: &[bool],
+            ) -> Result<DetectorLogits, OronoError> {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("first page detector boom");
+                }
+                Ok(vec![0.0; 2 * 1024 * 1024].into())
+            }
+
+            fn run_recognizer(
+                &self,
+                _orientation: Orientation,
+                batch: usize,
+                frames: usize,
+                _x: &[f32],
+            ) -> Result<RecognizerOutput, OronoError> {
+                Ok((frames, vec![0.0; batch * frames * VOCAB_SIZE]).into())
+            }
+        }
+
+        let engine = Arc::new(
+            OronoOcr::from_backend(
+                Box::new(PanicFirstPage {
+                    calls: AtomicUsize::new(0),
+                }),
+                OronoConfig::default().with_page_memory_budget_bytes(Some(one_page_budget())),
+            )
+            .expect("valid config must construct"),
+        );
+        let (tx, rx) = mpsc::channel();
+        let worker = {
+            let engine = Arc::clone(&engine);
+            std::thread::spawn(move || {
+                let pages: Vec<DynamicImage> = (0..2).map(|_| page()).collect();
+                let results =
+                    engine.recognize_pages(pages, &PagesOptions::default().with_concurrency(1));
+                tx.send(results).unwrap();
+            })
+        };
+        let results = rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("page budget was not released after a worker panic");
+        worker.join().unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(
+            matches!(results[0], Err(OronoError::Inference(_))),
+            "first page must report the panic: {:?}",
+            results[0]
+        );
+        assert!(results[1].is_ok(), "second page must run after the panic");
     }
 
     #[test]

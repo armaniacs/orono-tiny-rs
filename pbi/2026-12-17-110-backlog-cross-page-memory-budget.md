@@ -33,14 +33,20 @@ Scenario: 結果と公開 API は変わらない
 ```
 
 ## 受け入れ基準
-- [ ] `OronoOcr` にエンジン共有のページメモリ予約機構（`Arc` 共有のカウンタ＋Mutex/Condvar など std のみ）を導入し、ページ処理開始前に推定バイト数を予約、RAII ガードで成功・エラー・panic の全経路で解放する
-- [ ] 予約は `to_rgb8()` による大きな確保前に行い、最終的なページ準備（PBI-107 の単一生成関数）と整合させる
-- [ ] 予算値の決定方法（既定値、必要なら `OronoConfig` / `PagesOptions` への非破壊追加）を計測結果に基づいて決め、ドキュメント化する
-- [ ] 単一ページの推定確保量が総予算を超える場合は単独実行を許可し、既存の「単一リクエストは予算上限しない」方針と揃える
-- [ ] 待機中に別ページが完了すれば起床して予約を再試行する。単純なタイムアウトや busy-loop にしない
-- [ ] 既存の `PagesOptions::concurrency`、backend が並列ページ非対応時の直列化、`Break` 時の in-flight 終了契約を維持する
-- [ ] 出力不変性テストと既存ページ API テストが通る
-- [ ] 実測データ（ページサイズ・同時実行数・ピーク RSS）を `docs/eval/` に記録する
+- [x] `OronoOcr` にエンジン共有のページメモリ予約機構（`Arc` 共有のカウンタ＋Mutex/Condvar など std のみ）を導入し、ページ処理開始前に推定バイト数を予約、RAII ガードで成功・エラー・panic の全経路で解放する
+  - 実装: `src/page_budget.rs` の `PageBudget`（`Mutex<BudgetState>` + `Condvar`、std のみ）と `PageReservation`（`Drop` で解放）。`OronoOcr` が 1 つの `PageBudget` を保持し、`recognize_shared` / `detect_shared` / `recognize_detected_shared` の入口で予約する。`Arc` は不要（スコープ付きスレッドが `&self` を共有するため借用で足りる）。
+- [x] 予約は `to_rgb8()` による大きな確保前に行い、最終的なページ準備（PBI-107 の単一生成関数）と整合させる
+  - 実装: `reserve_page_memory` が `check_input_size` を通してから予約し、その後 `PreparedPage::from_dynamic` が同じ寸法で RGB8 を生成する。ゼロ寸法は 0 バイト予約。
+- [x] 予算値の決定方法（既定値、必要なら `OronoConfig` / `PagesOptions` への非破壊追加）を計測結果に基づいて決め、ドキュメント化する
+  - 実装: `OronoConfig::page_memory_budget_bytes: Option<usize>`（既定 `None`）と `with_page_memory_budget_bytes` を追加。計測は [docs/eval/2026-12-23-pbi110-page-memory-budget.md](../../docs/eval/2026-12-23-pbi110-page-memory-budget.md) に記録（4 大ページ concurrency 4: 上限なし 1059.5 MiB → 370 MiB 予算で 548.7 MiB、出力一致）。
+- [x] 単一ページの推定確保量が総予算を超える場合は単独実行を許可し、既存の「単一リクエストは予算上限しない」方針と揃える
+  - 実装: 超過ページは予算全体を予約し、他のページが終わるまで待って単独実行する（永久待機しない）。`oversized_pages_run_alone_under_a_small_budget` で固定。
+- [x] 待機中に別ページが完了すれば起床して予約を再試行する。単純なタイムアウトや busy-loop にしない
+  - 実装: 解放時の `notify_all` と `Condvar::wait` のループ再確認（偽起床対応）。`exact_fit_waits_for_release_and_wakes_up` で固定。
+- [x] 既存の `PagesOptions::concurrency`、backend が並列ページ非対応時の直列化、`Break` 時の in-flight 終了契約を維持する
+  - 既存テスト（`pages_are_serialized_when_backend_does_not_support_parallel_pages`、`break_stops_new_pages_and_waits_for_in_flight_ones`、`held_images_never_exceed_concurrency` 等）が通過。
+- [x] 出力不変性テストと既存ページ API テストが通る
+- [x] 実測データ（ページサイズ・同時実行数・ピーク RSS）を `docs/eval/` に記録する
 
 ## テスト戦略（t_wadaスタイル）
 
@@ -100,10 +106,21 @@ sed -n '190,260p' src/pages.rs
 - 公開 API 追加を伴う場合は 0.2 系の非破壊変更ルールに従う。
 
 ## Definition of Done
-- [ ] 再開条件（PBI-100/103/105 完了と計測、予算値・方式の決定）を満たしている
-- [ ] 全 BDD シナリオが自動テストとして実装されパスする
-- [ ] 予約の RAII 解放・panic 安全・デッドロック防止がテストで固定されている
-- [ ] 出力不変性と既存ページ API テスト、必須チェックが通る
-- [ ] 計測結果と既定値の根拠が `docs/eval/` に記録されている
-- [ ] コードレビュー完了
-- [ ] ドキュメント（rustdoc / CHANGELOG）更新済み
+- [x] 再開条件（PBI-100/103/105 完了と計測、予算値・方式の決定）を満たしている
+- [x] 全 BDD シナリオが自動テストとして実装されパスする
+  - 大きな 2 枚が予算を超えない: `page_budget_serializes_pages_that_do_not_fit_together` / `page_budget_allows_pages_that_fit_together`
+  - 単一ページ超過は単独実行: `oversized_pages_run_alone_under_a_small_budget` / `oversized_request_takes_the_whole_budget_and_serializes`
+  - 結果と公開 API 不変: 既存ページ API テストと `results_preserve_input_order_and_match_serial`
+- [x] 予約の RAII 解放・panic 安全・デッドロック防止がテストで固定されている（`reservation_is_released_when_dropped_during_unwind`、`page_budget_is_released_after_a_worker_panic`、`concurrent_reservations_never_exceed_capacity_or_leak`）
+- [x] 出力不変性と既存ページ API テスト、必須チェックが通る
+- [x] 計測結果と既定値の根拠が `docs/eval/` に記録されている
+- [x] コードレビュー完了（全 feature 組み合わせの clippy `-D warnings`、全テスト、diff セルフレビュー）
+- [x] ドキュメント（rustdoc / CHANGELOG）更新済み
+
+## 実装記録（2026-12-23）
+
+- 新規 `src/page_budget.rs`: 推定式 `estimated_page_bytes`、`PageBudget`、`PageReservation`。単体テストで境界（ちょうど、不足、超過単一、起床、unwind 解放、8 スレッド反復）を固定。
+- `OronoConfig::page_memory_budget_bytes`（既定 `None`、`Some(0)` は `InvalidConfig`）と `with_page_memory_budget_bytes` を追加。公開 API は非破壊の追加のみ。
+- `OronoOcr` が `PageBudget` を保持し、ページ画像を準備する 3 入口で予約。`recognize_pages` は `recognize_shared` 経由で予算を共有する。
+- 実測（3600x4800 x4、concurrency 4、release、tract）: 上限なし 1059.5 MiB / 1039 ms → 370 MiB 予算 548.7 MiB / 1549 ms。直列は 551.3 MiB / 1571 ms。出力は全条件で一致。詳細は `docs/eval/2026-12-23-pbi110-page-memory-budget.md`。
+- 検証: `cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`（326 passed / 28 ignored）、`cargo test --doc`（6 passed）、`--no-default-features` / `--features ort` / `--no-default-features --features ort` / `--features download` の `cargo check`。
