@@ -7,6 +7,7 @@
 
 use std::borrow::Borrow;
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Mutex;
 
@@ -16,13 +17,17 @@ use crate::error::OronoError;
 use crate::types::TextLine;
 use crate::OronoOcr;
 
-/// Shared page supply. The stop flag lives under the same mutex as the
-/// iterator so a `Break` cannot race with a worker that has not pulled its
-/// first page yet.
+/// Shared page supply. The stop flag is separate from the iterator lock so a
+/// `Break` never waits for a slow user iterator, while the index still advances
+/// under the same lock as the pull.
 struct PageSource<I> {
+    state: Mutex<SourceState<I>>,
+    stopped: AtomicBool,
+}
+
+struct SourceState<I> {
     iter: I,
     next_index: usize,
-    stopped: bool,
 }
 
 /// Result of polling the shared page supply.
@@ -35,43 +40,50 @@ enum PagePull<T> {
 impl<I: Iterator> PageSource<I> {
     fn new(iter: I) -> Self {
         Self {
-            iter,
-            next_index: 0,
-            stopped: false,
+            state: Mutex::new(SourceState {
+                iter,
+                next_index: 0,
+            }),
+            stopped: AtomicBool::new(false),
         }
     }
 
-    fn next_page(source: &Mutex<Self>) -> PagePull<I::Item> {
-        let mut source = source
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if source.stopped {
+    fn next_page(source: &Self) -> PagePull<I::Item> {
+        if source.stopped.load(Ordering::SeqCst) {
             return PagePull::Stopped;
         }
-        let index = source.next_index;
+        let mut state = source
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let index = state.next_index;
         // AssertUnwindSafe: a panicking iterator stops the supply, and the
         // iterator is never polled again after the panic.
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source.iter.next())) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| state.iter.next())) {
             Ok(Some(item)) => {
-                source.next_index += 1;
-                PagePull::Page(index, item)
+                state.next_index += 1;
+                drop(state);
+                // A `Break` may have raced with this pull: discard the page
+                // instead of starting it.
+                if source.stopped.load(Ordering::SeqCst) {
+                    PagePull::Stopped
+                } else {
+                    PagePull::Page(index, item)
+                }
             }
             Ok(None) => {
-                source.stopped = true;
+                source.stopped.store(true, Ordering::SeqCst);
                 PagePull::Stopped
             }
             Err(payload) => {
-                source.stopped = true;
+                source.stopped.store(true, Ordering::SeqCst);
                 PagePull::Panic(index, payload)
             }
         }
     }
 
-    fn stop(source: &Mutex<Self>) {
-        source
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stopped = true;
+    fn stop(source: &Self) {
+        source.stopped.store(true, Ordering::SeqCst);
     }
 }
 
@@ -202,7 +214,7 @@ impl OronoOcr {
         } else {
             1
         };
-        let source = Mutex::new(PageSource::new(pages.into_iter()));
+        let source = PageSource::new(pages.into_iter());
         let (result_tx, result_rx) =
             mpsc::channel::<(usize, usize, Result<Vec<TextLine>, OronoError>)>();
         let (go_txs, go_rxs): (Vec<_>, Vec<_>) =
@@ -599,7 +611,7 @@ mod tests {
 
     #[test]
     fn stopped_source_yields_no_more_pages() {
-        let source = Mutex::new(PageSource::new(0..3));
+        let source = PageSource::new(0..3);
         assert!(matches!(
             PageSource::next_page(&source),
             PagePull::Page(0, 0)
@@ -611,7 +623,7 @@ mod tests {
 
     #[test]
     fn worker_starting_after_stop_takes_no_page() {
-        let source = Mutex::new(PageSource::new(0..3));
+        let source = PageSource::new(0..3);
         PageSource::stop(&source);
         let taken = std::thread::scope(|scope| {
             scope
@@ -620,6 +632,46 @@ mod tests {
                 .expect("worker must not panic")
         });
         assert!(matches!(taken, PagePull::Stopped));
+    }
+
+    #[test]
+    fn stop_does_not_wait_for_a_slow_iterator_and_discards_the_raced_page() {
+        struct SlowIter {
+            entered: mpsc::Sender<()>,
+            release: mpsc::Receiver<()>,
+            yielded: bool,
+        }
+
+        impl Iterator for SlowIter {
+            type Item = u8;
+
+            fn next(&mut self) -> Option<u8> {
+                if self.yielded {
+                    return None;
+                }
+                self.yielded = true;
+                self.entered.send(()).unwrap();
+                self.release.recv().unwrap();
+                Some(1)
+            }
+        }
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let source = PageSource::new(SlowIter {
+            entered: entered_tx,
+            release: release_rx,
+            yielded: false,
+        });
+        std::thread::scope(|scope| {
+            let source = &source;
+            let puller = scope.spawn(move || PageSource::next_page(source));
+            entered_rx.recv().unwrap();
+            // Returns immediately even though `next()` is still blocked.
+            PageSource::stop(source);
+            release_tx.send(()).unwrap();
+            assert!(matches!(puller.join().unwrap(), PagePull::Stopped));
+        });
     }
 
     struct PanickingIter {
