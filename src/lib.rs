@@ -127,6 +127,9 @@ mod ruby;
 mod types;
 mod vocab;
 
+#[cfg(test)]
+mod test_support;
+
 use std::fmt;
 use std::path::Path;
 #[cfg(feature = "download")]
@@ -201,50 +204,9 @@ pub mod __download_test_support {
             cache_dir,
             base_url,
             &[(filename, expected_sha256)],
-            crate::download::MAX_ASSET_BYTES,
+            crate::manifest::AssetByteLimits::OFFICIAL.max_bytes(),
             &mut provider,
         )
-    }
-}
-
-/// Classifies errors from the initial cache load that a fresh download could fix.
-///
-/// Exhaustive without a wildcard so a newly added [`OronoError`] variant forces an explicit
-/// recovery decision at compile time.
-#[cfg(feature = "download")]
-fn is_cache_recoverable_error(err: &OronoError) -> bool {
-    match err {
-        OronoError::MissingModelFile(_)
-        | OronoError::ChecksumMismatch { .. }
-        | OronoError::ModelFormat { .. } => true,
-        OronoError::InvalidConfig(_)
-        | OronoError::InvalidVocab(_)
-        | OronoError::UnsupportedRuntime(_)
-        | OronoError::BackendInit(_)
-        | OronoError::Inference(_)
-        | OronoError::UnexpectedOutputShape { .. }
-        | OronoError::InputTooLarge { .. }
-        | OronoError::BudgetExceeded(_)
-        | OronoError::Download(_)
-        | OronoError::Io { .. } => false,
-    }
-}
-
-/// Loads the cached bundle once; only failures that re-downloading could fix fall back to
-/// `download` followed by a single reload. Any other error is returned unchanged.
-#[cfg(feature = "download")]
-fn load_with_cache_fallback<T>(
-    dir: &Path,
-    mut load: impl FnMut(&Path) -> Result<T, OronoError>,
-    mut download: impl FnMut(&Path) -> Result<(), OronoError>,
-) -> Result<T, OronoError> {
-    match load(dir) {
-        Ok(loaded) => Ok(loaded),
-        Err(err) if is_cache_recoverable_error(&err) => {
-            download(dir)?;
-            load(dir)
-        }
-        Err(err) => Err(err),
     }
 }
 
@@ -333,7 +295,7 @@ impl OronoOcr {
         // Hash and read each cached file in a single pass; the downloader's own pre-check
         // would read and hash every file a second time. Only cache failures that a fresh
         // download can repair fall back to the network.
-        let loaded = load_with_cache_fallback(
+        let loaded = download::load_with_cache_fallback(
             &dir,
             |dir| ModelBundle::from_dir(dir, true),
             |dir| download::ensure_official_models(Some(dir.to_path_buf())).map(|_| ()),
@@ -372,9 +334,7 @@ impl OronoOcr {
         let backend = create_backend(
             config.runtime,
             &bundle,
-            config.intra_threads,
-            config.plan_cache_capacity,
-            config.detector_threads,
+            crate::backend::BackendOptions::from(&config),
         )?;
         Ok(Self {
             backend,
@@ -441,8 +401,8 @@ impl OronoOcr {
         if width == 0 || height == 0 {
             return Ok(Vec::new());
         }
-        let _reservation = self.reserve_page_memory(width, height)?;
-        let page = crate::page::PreparedPage::from_dynamic(image)?;
+        let (dims, _reservation) = self.reserve_page_memory(width, height)?;
+        let page = crate::page::PreparedPage::from_dynamic(image, dims)?;
         let detected =
             crate::detect::detect_lines_on_page(self.backend.as_ref(), &page, &self.config)?;
         if detected.is_empty() {
@@ -460,8 +420,8 @@ impl OronoOcr {
     /// [`OronoOcr::detect`] through a shared reference, safe to call from
     /// several threads at once with the same engine.
     pub fn detect_shared(&self, image: &DynamicImage) -> Result<Vec<DetectedLine>, OronoError> {
-        let _reservation = self.reserve_page_memory(image.width(), image.height())?;
-        detect::detect_lines(self.backend.as_ref(), image, &self.config)
+        let (dims, _reservation) = self.reserve_page_memory(image.width(), image.height())?;
+        detect::detect_lines(self.backend.as_ref(), image, &self.config, dims)
     }
 
     /// Runs Kibinago line recognition on pre-detected lines.
@@ -497,8 +457,9 @@ impl OronoOcr {
             return Ok(Vec::new());
         }
         let vocab = self.require_vocab()?;
-        let _reservation = self.reserve_page_memory(image.width(), image.height())?;
-        let Some(prepared) = crate::recognize::prepare_detected_input(image, lines, &self.config)?
+        let (dims, _reservation) = self.reserve_page_memory(image.width(), image.height())?;
+        let Some(prepared) =
+            crate::recognize::prepare_detected_input(image, lines, &self.config, dims)?
         else {
             return Ok(Vec::new());
         };
@@ -507,18 +468,27 @@ impl OronoOcr {
 
     /// Reserves one page's estimated memory from the engine-wide budget.
     ///
-    /// The guard releases the reservation on drop, so success, error and panic
-    /// paths all return the bytes. Oversized pages reserve the whole budget and
-    /// run alone instead of waiting forever.
+    /// Returns the validated dimensions so the caller's page preparation does
+    /// not check the same size limits again. The guard releases the reservation
+    /// on drop, so success, error and panic paths all return the bytes.
+    /// Oversized pages reserve the whole budget and run alone instead of
+    /// waiting forever.
     fn reserve_page_memory(
         &self,
         width: u32,
         height: u32,
-    ) -> Result<crate::page_budget::PageReservation<'_>, OronoError> {
-        crate::page::check_input_size(width, height)?;
-        Ok(self
+    ) -> Result<
+        (
+            crate::page::PageDims,
+            crate::page_budget::PageReservation<'_>,
+        ),
+        OronoError,
+    > {
+        let dims = crate::page::PageDims::checked(width, height)?;
+        let reservation = self
             .page_budget
-            .reserve(crate::page_budget::estimated_page_bytes(width, height)))
+            .reserve(crate::page_budget::estimated_page_bytes(width, height));
+        Ok((dims, reservation))
     }
 
     /// Single source of the vocabulary-not-loaded error shared by recognition paths.
@@ -532,7 +502,7 @@ impl OronoOcr {
     fn recognize_prepared(
         &self,
         vocab: &Vocab,
-        page: &crate::page::PreparedPage,
+        page: &crate::page::PreparedPage<'_>,
         lines: &[DetectedLine],
     ) -> Result<Vec<TextLine>, OronoError> {
         crate::recognize::recognize_lines_on_page(
@@ -842,10 +812,7 @@ mod tests {
         }
 
         fn fixture_vocab() -> Vocab {
-            let mut entries = vec![String::new(), "あ".to_string()];
-            entries.extend((2..VOCAB_SIZE).map(|index| format!("v{index}")));
-            let json = serde_json::to_vec(&entries).expect("fixture vocab must serialize");
-            Vocab::from_json_bytes(&json).expect("fixture vocab must parse")
+            crate::test_support::vocab()
         }
 
         let config = OronoConfig::default();
@@ -905,6 +872,7 @@ mod tests {
     #[cfg(feature = "download")]
     mod cache_recoverable_classification {
         use super::*;
+        use crate::download::{is_cache_recoverable_error, load_with_cache_fallback};
         use std::io::{Error, ErrorKind};
         use std::path::{Path, PathBuf};
 
@@ -1026,7 +994,7 @@ mod tests {
         fn recoverable_error_downloads_then_reloads() {
             let mut attempts = 0;
             let mut download_calls = 0;
-            let loaded = load_with_cache_fallback(
+            let loaded = download::load_with_cache_fallback(
                 Path::new("/cache"),
                 |dir| {
                     assert_eq!(dir, Path::new("/cache"));
@@ -1055,7 +1023,7 @@ mod tests {
         fn success_fast_path_does_not_download_or_reload() {
             let mut attempts = 0;
             let mut download_called = false;
-            let loaded = load_with_cache_fallback(
+            let loaded = download::load_with_cache_fallback(
                 Path::new("/cache"),
                 |_| {
                     attempts += 1;

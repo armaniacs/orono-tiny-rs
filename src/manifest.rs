@@ -30,6 +30,52 @@ pub(crate) const RECOGNIZER_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// See [`DETECTOR_MAX_BYTES`].
 pub(crate) const VOCAB_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Per-asset byte limits shared by the loader and the downloader.
+///
+/// One table so a limit change cannot leave the download cap and the read cap
+/// disagreeing.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AssetByteLimits {
+    pub(crate) detector_onnx: u64,
+    pub(crate) recognizer_onnx: u64,
+    pub(crate) vocab_json: u64,
+}
+
+impl AssetByteLimits {
+    /// Limits matching the constants above.
+    pub(crate) const OFFICIAL: Self = Self {
+        detector_onnx: DETECTOR_MAX_BYTES,
+        recognizer_onnx: RECOGNIZER_MAX_BYTES,
+        vocab_json: VOCAB_MAX_BYTES,
+    };
+
+    /// Largest per-asset limit, for callers that take one cap.
+    #[cfg(feature = "download")]
+    pub(crate) const fn max_bytes(self) -> u64 {
+        let mut max = self.detector_onnx;
+        if self.recognizer_onnx > max {
+            max = self.recognizer_onnx;
+        }
+        if self.vocab_json > max {
+            max = self.vocab_json;
+        }
+        max
+    }
+
+    /// Limit for an official asset filename.
+    #[cfg(feature = "download")]
+    pub(crate) fn for_asset(self, filename: &str) -> Option<u64> {
+        match filename {
+            DETECTOR_FILENAME => Some(self.detector_onnx),
+            RECOGNIZER_VERTICAL_FILENAME | RECOGNIZER_HORIZONTAL_FILENAME => {
+                Some(self.recognizer_onnx)
+            }
+            VOCAB_FILENAME => Some(self.vocab_json),
+            _ => None,
+        }
+    }
+}
+
 /// Expected lowercase hexadecimal SHA-256 digests for the four required Orono Tiny assets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExpectedChecksums<'a> {

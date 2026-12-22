@@ -120,7 +120,7 @@ pub(crate) fn expand_labels(
 fn trace_regions(
     labels: &[i32],
     count: i32,
-    probabilities: &[f32],
+    logits: &[f32],
     width: usize,
     height: usize,
     score_threshold: f32,
@@ -138,7 +138,7 @@ fn trace_regions(
             first[id] = p;
         }
         sizes[id] += 1;
-        score_sums[id] += f64::from(probabilities[p]);
+        score_sums[id] += f64::from(sigmoid(logits[p]));
     }
     let mut out = Vec::new();
     for id in 1..=count {
@@ -202,7 +202,6 @@ pub(crate) fn expand_detector_logits(
     }
     let mut full = vec![false; size];
     let mut core = vec![false; size];
-    let mut probabilities = vec![0f32; size];
     for i in 0..size {
         // NaN logits fail `> 0.0` and are treated as background.
         if !valid[i] || logits[i].partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
@@ -210,18 +209,25 @@ pub(crate) fn expand_detector_logits(
         }
         full[i] = true;
         core[i] = logits[i + size] > 0.0;
-        let e = (-f64::from(logits[i])).exp() as f32;
-        probabilities[i] = 1.0 / (1.0 + e);
     }
     let (labels, count) = expand_labels(&full, &core, width, height, min_area);
     Ok(trace_regions(
         &labels,
         count,
-        &probabilities,
+        logits,
         width,
         height,
         score_threshold,
     ))
+}
+
+/// Sigmoid of one detector logit.
+///
+/// Computed on demand for the regions that survive, instead of materializing a
+/// full-page probability array that is only read for labelled pixels.
+fn sigmoid(logit: f32) -> f32 {
+    let e = (-f64::from(logit)).exp() as f32;
+    1.0 / (1.0 + e)
 }
 
 #[cfg(test)]
@@ -232,7 +238,18 @@ mod tests {
         let f: Vec<bool> = full.iter().map(|v| *v > 0.5).collect();
         let c: Vec<bool> = core.iter().map(|v| *v > 0.5).collect();
         let (labels, count) = expand_labels(&f, &c, w, h, 8);
-        trace_regions(&labels, count, full, w, h, 0.85)
+        // The production path reads logits; the fixtures state probabilities.
+        let logits: Vec<f32> = full
+            .iter()
+            .map(|&p| {
+                if p <= 0.0 {
+                    f32::NEG_INFINITY
+                } else {
+                    (p / (1.0 - p)).ln()
+                }
+            })
+            .collect();
+        trace_regions(&labels, count, &logits, w, h, 0.85)
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use crate::config::OronoConfig;
 use crate::error::OronoError;
 use crate::loader::ModelBundle;
 use crate::types::{Orientation, RuntimeKind};
@@ -197,6 +198,30 @@ pub(crate) fn recognizer_shape4(
     }
 }
 
+/// NCHW shape of the Koume detector input tensor shared by every backend.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) const fn detector_input_shape() -> [usize; 4] {
+    [1, 3, KOUME_INPUT_SIZE, KOUME_INPUT_SIZE]
+}
+
+/// Shape of the Koume detector valid mask shared by every backend.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) const fn detector_valid_shape() -> [usize; 3] {
+    [1, KOUME_INPUT_SIZE, KOUME_INPUT_SIZE]
+}
+
+/// Single wording for a malformed backend input or output tensor.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) fn tensor_error(what: &str, err: impl std::fmt::Display) -> OronoError {
+    OronoError::Inference(format!("invalid {what}: {err}"))
+}
+
+/// Single wording for a failed inference call.
+#[cfg(any(feature = "tract", feature = "ort"))]
+pub(crate) fn inference_error(model: &str, err: impl std::fmt::Display) -> OronoError {
+    OronoError::Inference(format!("{model} inference failed: {err}"))
+}
+
 /// Owned flattened logits handed from an inference backend to decoding.
 ///
 /// The `tract` backend keeps its output `TValue` directly so ownership moves
@@ -387,6 +412,27 @@ pub(crate) fn require_output_names(
     Ok(())
 }
 
+/// Backend construction options derived once from [`OronoConfig`].
+///
+/// Grouping them keeps the three `Option<usize>` values from being passed as
+/// interchangeable positional arguments.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct BackendOptions {
+    pub(crate) intra_threads: Option<usize>,
+    pub(crate) plan_cache_capacity: Option<usize>,
+    pub(crate) detector_threads: Option<usize>,
+}
+
+impl From<&OronoConfig> for BackendOptions {
+    fn from(config: &OronoConfig) -> Self {
+        Self {
+            intra_threads: config.intra_threads,
+            plan_cache_capacity: config.plan_cache_capacity,
+            detector_threads: config.detector_threads,
+        }
+    }
+}
+
 /// Builds the configured [`InferenceBackend`] from an already verified bundle.
 ///
 /// Returns [`OronoError::UnsupportedRuntime`] when the requested runtime was not
@@ -395,12 +441,16 @@ pub(crate) fn require_output_names(
 pub(crate) fn create_backend(
     runtime: RuntimeKind,
     bundle: &ModelBundle,
-    intra_threads: Option<usize>,
-    plan_cache_capacity: Option<usize>,
-    detector_threads: Option<usize>,
+    options: BackendOptions,
 ) -> Result<Box<dyn InferenceBackend>, OronoError> {
-    // Every parameter is read by at least one feature-gated arm below; this
-    // keeps all four feature combinations warning-free.
+    // Every option is read by at least one feature-gated arm below; the
+    // destructuring plus `let _` keeps all four feature combinations
+    // warning-free.
+    let BackendOptions {
+        intra_threads,
+        plan_cache_capacity,
+        detector_threads,
+    } = options;
     let _ = (bundle, intra_threads, plan_cache_capacity, detector_threads);
     // `RuntimeCapabilities` is the single source for runtime availability
     // (checked by `ensure_runtime_compiled` before models load). This match
@@ -430,8 +480,7 @@ pub(crate) fn create_backend(
             {
                 Some(
                     OrtBackend::from_bundle(bundle, intra_threads).map(|backend| {
-                        Box::new(SerializedBackend::new(Box::new(backend)))
-                            as Box<dyn InferenceBackend>
+                        Box::new(SerializedBackend::new(backend)) as Box<dyn InferenceBackend>
                     }),
                 )
             }
@@ -571,21 +620,23 @@ pub(crate) trait ExclusiveInferenceBackend: Send {
 /// Serializes an [`ExclusiveInferenceBackend`] behind `&self`.
 ///
 /// This keeps the `ort` runtime's behavior (one inference call at a time per
-/// engine) while letting `OronoOcr` expose the shared API uniformly.
+/// engine) while letting `OronoOcr` expose the shared API uniformly. The
+/// adapter is generic over the exclusive backend so no extra trait object is
+/// allocated.
 #[cfg(feature = "ort")]
-struct SerializedBackend {
-    inner: std::sync::Mutex<Box<dyn ExclusiveInferenceBackend>>,
+struct SerializedBackend<B: ExclusiveInferenceBackend> {
+    inner: std::sync::Mutex<B>,
 }
 
 #[cfg(feature = "ort")]
-impl SerializedBackend {
-    fn new(inner: Box<dyn ExclusiveInferenceBackend>) -> Self {
+impl<B: ExclusiveInferenceBackend> SerializedBackend<B> {
+    fn new(inner: B) -> Self {
         Self {
             inner: std::sync::Mutex::new(inner),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Box<dyn ExclusiveInferenceBackend>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, B> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -593,7 +644,7 @@ impl SerializedBackend {
 }
 
 #[cfg(feature = "ort")]
-impl InferenceBackend for SerializedBackend {
+impl<B: ExclusiveInferenceBackend + 'static> InferenceBackend for SerializedBackend<B> {
     fn run_detector(&self, x: &[f32], valid: &[bool]) -> Result<DetectorLogits, OronoError> {
         self.lock().run_detector(x, valid)
     }
@@ -627,6 +678,23 @@ impl InferenceBackend for SerializedBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backend_options_mirror_the_config_fields() {
+        let config = OronoConfig::default()
+            .with_plan_cache_capacity(Some(7))
+            .with_detector_threads(Some(3));
+        let options = BackendOptions::from(&config);
+        assert_eq!(options.intra_threads, config.intra_threads);
+        assert_eq!(options.plan_cache_capacity, Some(7));
+        assert_eq!(options.detector_threads, Some(3));
+        let default = BackendOptions::default();
+        assert!(
+            default.intra_threads.is_none()
+                && default.plan_cache_capacity.is_none()
+                && default.detector_threads.is_none()
+        );
+    }
 
     #[test]
     fn kibinago_output_steps_matches_onnx_contract() {
@@ -748,7 +816,7 @@ mod tests {
     #[cfg(feature = "ort")]
     #[test]
     fn serialized_backend_does_not_support_parallel_pages() {
-        let serialized = SerializedBackend::new(Box::new(NoopExclusiveBackend));
+        let serialized = SerializedBackend::new(NoopExclusiveBackend);
         assert!(!serialized.supports_parallel_pages());
     }
 
@@ -832,6 +900,26 @@ mod tests {
             assert_eq!(DETECTOR_INPUT_VALID, "valid");
             assert_eq!(RECOGNIZER_INPUT, "x");
         }
+    }
+
+    #[cfg(any(feature = "tract", feature = "ort"))]
+    #[test]
+    fn shared_backend_shapes_and_error_wording_are_single_source() {
+        assert_eq!(
+            detector_input_shape(),
+            [1, 3, KOUME_INPUT_SIZE, KOUME_INPUT_SIZE]
+        );
+        assert_eq!(
+            detector_valid_shape(),
+            [1, KOUME_INPUT_SIZE, KOUME_INPUT_SIZE]
+        );
+
+        let input = tensor_error("koume input", "boom");
+        assert!(matches!(input, OronoError::Inference(ref m) if m == "invalid koume input: boom"));
+        let inference = inference_error("kibinago", "boom");
+        assert!(
+            matches!(inference, OronoError::Inference(ref m) if m == "kibinago inference failed: boom")
+        );
     }
 
     #[cfg(any(feature = "tract", feature = "ort"))]
@@ -1019,14 +1107,11 @@ mod tests {
     /// `create_backend`, which never reads the bundle for an uncompiled runtime.
     #[cfg(any(not(feature = "tract"), not(feature = "ort")))]
     fn garbage_bundle() -> ModelBundle<'static> {
-        let mut entries = vec![String::new(), "あ".to_string()];
-        entries.extend((2..VOCAB_SIZE).map(|index| format!("v{index}")));
-        let json = serde_json::to_vec(&entries).unwrap();
         ModelBundle {
             detector_onnx: b"not-an-onnx-model".to_vec().into(),
             recognizer_vertical_onnx: b"not-an-onnx-model".to_vec().into(),
             recognizer_horizontal_onnx: b"not-an-onnx-model".to_vec().into(),
-            vocab: crate::vocab::Vocab::from_json_bytes(&json).unwrap(),
+            vocab: crate::test_support::vocab(),
         }
     }
 
@@ -1040,7 +1125,7 @@ mod tests {
             if runtime.capabilities().compiled {
                 continue;
             }
-            match create_backend(runtime, &bundle, None, None, None) {
+            match create_backend(runtime, &bundle, BackendOptions::default()) {
                 Ok(_) => panic!("{runtime:?} must not build without its feature"),
                 Err(err) => assert!(
                     matches!(&err, OronoError::UnsupportedRuntime(requested) if *requested == runtime),

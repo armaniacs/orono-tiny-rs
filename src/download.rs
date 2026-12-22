@@ -15,9 +15,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
+use url::Url;
 
 use crate::error::OronoError;
-use crate::manifest::{OFFICIAL_ASSETS, OFFICIAL_HF_REPO, OFFICIAL_HF_REVISION};
+use crate::manifest::{AssetByteLimits, OFFICIAL_ASSETS, OFFICIAL_HF_REPO, OFFICIAL_HF_REVISION};
 
 const ENV_CACHE_DIR: &str = "ORONO_CACHE_DIR";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -29,9 +30,13 @@ const MAX_PART_CREATE_ATTEMPTS: u32 = 16;
 /// Upper bound for the redirect `Location` header value in bytes.
 const MAX_LOCATION_BYTES: usize = 8 * 1024;
 const STREAM_BUF_SIZE: usize = 64 * 1024;
-/// Per-asset body cap; the largest official asset is ~9.6 MB, so this leaves wide headroom
-/// while still bounding disk use before SHA-256 verification can run.
-pub(crate) const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
+/// Leftover `.part` files older than this come from a killed process.
+const STALE_PART_AGE: Duration = Duration::from_secs(60 * 60);
+/// An asset lock older than this is treated as abandoned.
+const STALE_LOCK_AGE: Duration = Duration::from_secs(10 * 60);
+/// How long to wait for another process downloading the same asset.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const LOCK_RETRY: Duration = Duration::from_millis(100);
 /// Redirect targets are accepted only on the origin host of the request or under
 /// this CDN namespace.
 ///
@@ -248,14 +253,105 @@ fn digest_to_hex(digest: &[u8]) -> String {
     hex
 }
 
-fn cached_file_valid(path: &Path, expected_sha256: &str) -> bool {
-    if !path.is_file() {
-        return false;
+fn cached_file_valid(path: &Path, expected_sha256: &str, max_bytes: u64) -> bool {
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() && metadata.len() <= max_bytes => {}
+        _ => return false,
     }
     match sha256_file_hex(path) {
         Ok(actual) => actual.eq_ignore_ascii_case(expected_sha256),
         Err(_) => false,
     }
+}
+
+/// Removes `.part` files left behind by killed processes.
+///
+/// Only files older than [`STALE_PART_AGE`] are touched, so an active download
+/// in this or another process keeps its temporary file.
+fn cleanup_stale_parts(cache_dir: &Path) {
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|extension| extension != "part") {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .ok()
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+            .is_some_and(|age| age >= STALE_PART_AGE);
+        if stale {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// Cross-process lock for one asset download, released on drop.
+///
+/// The lock is a `create_new` file recording the owner pid. A lock older than
+/// [`STALE_LOCK_AGE`] is reclaimed; this bounds the wait after a crash without
+/// platform-specific pid checks.
+#[derive(Debug)]
+struct AssetLock {
+    path: PathBuf,
+}
+
+impl AssetLock {
+    fn acquire(cache_dir: &Path, filename: &str) -> Result<Self, OronoError> {
+        Self::acquire_with(cache_dir, filename, LOCK_TIMEOUT, LOCK_RETRY)
+    }
+
+    fn acquire_with(
+        cache_dir: &Path,
+        filename: &str,
+        timeout: Duration,
+        retry: Duration,
+    ) -> Result<Self, OronoError> {
+        let path = cache_dir.join(format!(".{filename}.lock"));
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    let _ = write!(file, "{}", std::process::id());
+                    return Ok(Self { path });
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                    if lock_is_stale(&path) {
+                        let _ = fs::remove_file(&path);
+                        continue;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(OronoError::Download(format!(
+                            "timed out waiting for another process downloading `{filename}`"
+                        )));
+                    }
+                    std::thread::sleep(retry);
+                }
+                Err(err) => return Err(OronoError::io("creating asset lock", &path, err)),
+            }
+        }
+    }
+}
+
+impl Drop for AssetLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn lock_is_stale(path: &Path) -> bool {
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age >= STALE_LOCK_AGE)
 }
 
 /// Ensures all four official Orono Tiny assets exist and match their pinned SHA-256 digests
@@ -274,7 +370,12 @@ pub(crate) fn ensure_assets_from_base_url(
     base_url: &str,
     assets: &[(&str, &str)],
 ) -> Result<(), OronoError> {
-    ensure_assets_with_max_bytes(cache_dir, base_url, assets, MAX_ASSET_BYTES)
+    ensure_assets_with_max_bytes(
+        cache_dir,
+        base_url,
+        assets,
+        AssetByteLimits::OFFICIAL.max_bytes(),
+    )
 }
 
 /// Same as [`ensure_assets_from_base_url`] with an explicit per-asset body cap.
@@ -304,19 +405,27 @@ pub(crate) fn ensure_assets_with_max_bytes_and_part_path(
     for (name, _) in assets {
         validate_asset_filename(name)?;
     }
+    // Official assets use their per-asset limit from the shared table; custom
+    // assets (test servers) fall back to the caller's single cap.
+    let limit_for = |name: &str| {
+        AssetByteLimits::OFFICIAL
+            .for_asset(name)
+            .unwrap_or(max_bytes)
+    };
     // Fast path: if every asset is already cached and matches SHA-256, do zero network I/O.
     // There is a TOCTOU window between this check and the per-file download below, but
     // it is benign: each file is re-verified by SHA-256 before the atomic rename, so a
     // replaced or corrupted file simply triggers a re-download rather than a silent failure.
     if assets
         .iter()
-        .all(|(name, expected)| cached_file_valid(&cache_dir.join(name), expected))
+        .all(|(name, expected)| cached_file_valid(&cache_dir.join(name), expected, limit_for(name)))
     {
         return Ok(());
     }
 
     ensure_cache_dir(cache_dir)
         .map_err(|e| OronoError::io("creating cache directory", cache_dir, e))?;
+    cleanup_stale_parts(cache_dir);
 
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(CONNECT_TIMEOUT)
@@ -327,7 +436,14 @@ pub(crate) fn ensure_assets_with_max_bytes_and_part_path(
 
     for &(filename, expected_sha256) in assets {
         let dest = cache_dir.join(filename);
-        if cached_file_valid(&dest, expected_sha256) {
+        if cached_file_valid(&dest, expected_sha256, limit_for(filename)) {
+            continue;
+        }
+        // One downloader per asset across processes; the lock is released on
+        // drop, including the error path.
+        let _lock = AssetLock::acquire(cache_dir, filename)?;
+        // Another process may have completed the download while we waited.
+        if cached_file_valid(&dest, expected_sha256, limit_for(filename)) {
             continue;
         }
         let url = asset_url(base_url, filename);
@@ -364,37 +480,10 @@ pub(crate) fn validate_asset_filename(filename: &str) -> Result<(), OronoError> 
     Ok(())
 }
 
-/// Splits `scheme://authority/rest` into `(scheme, authority, path_and_query)`.
-fn split_url(url: &str) -> Option<(&str, &str, &str)> {
-    let (scheme, rest) = url.split_once("://")?;
-    let idx = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    Some((scheme, &rest[..idx], &rest[idx..]))
-}
-
-fn host_of_authority(authority: &str) -> String {
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let host = if host_port.starts_with('[') {
-        host_port.split(']').next().unwrap_or(host_port)
-    } else {
-        host_port.split(':').next().unwrap_or(host_port)
-    };
-    host.to_ascii_lowercase()
-}
-
+/// Host allow-list check shared by redirects.
 fn host_allowed(host: &str, origin_host: &str) -> bool {
     let apex = ALLOWED_REDIRECT_HOST_SUFFIX.trim_start_matches('.');
     host == origin_host || host == apex || host.ends_with(ALLOWED_REDIRECT_HOST_SUFFIX)
-}
-
-/// Port written in `authority` (`host:port`, `[v6]:port`), if any.
-fn port_of_authority(authority: &str) -> Option<&str> {
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let port = if let Some(rest) = host_port.strip_prefix('[') {
-        rest.split_once(']')?.1.strip_prefix(':')?
-    } else {
-        host_port.rsplit_once(':')?.1
-    };
-    (!port.is_empty()).then_some(port)
 }
 
 /// Explicit ports are allowed only for the origin's own authority (local test
@@ -403,68 +492,58 @@ fn port_of_authority(authority: &str) -> Option<&str> {
 ///
 /// The origin exception requires the same scheme as well: `http://host:9999`
 /// does not legitimize `https://host:9999`.
-fn port_allowed(target: SchemeAuthority<'_>, origin: SchemeAuthority<'_>) -> bool {
-    let Some(port) = port_of_authority(target.authority) else {
+fn port_allowed(target: &Url, origin: &Url) -> bool {
+    let Some(port) = target.port() else {
         return true;
     };
-    if target.scheme == origin.scheme
-        && host_of_authority(target.authority) == host_of_authority(origin.authority)
-        && Some(port) == port_of_authority(origin.authority)
+    if target.scheme() == origin.scheme()
+        && target.host_str() == origin.host_str()
+        && Some(port) == origin.port()
     {
         return true;
     }
-    matches!((target.scheme, port), ("https", "443") | ("http", "80"))
-}
-
-/// Named fields keep the target and origin arguments of [`port_allowed`] from
-/// being swapped silently (both are plain string slices).
-#[derive(Clone, Copy)]
-struct SchemeAuthority<'a> {
-    scheme: &'a str,
-    authority: &'a str,
+    matches!((target.scheme(), port), ("https", 443) | ("http", 80))
 }
 
 /// Resolves a `Location` header against `current` and enforces the redirect policy.
 ///
 /// `origin` is the initially requested URL: its host is always allowed and its
-/// explicit port stays usable so local/test servers keep working.
+/// explicit port stays usable so local/test servers keep working. Both the
+/// target and the origin go through the same WHATWG parser the HTTP client uses,
+/// so the validated host is the host that will be contacted.
 fn resolve_redirect(current: &str, origin: &str, location: &str) -> Result<String, OronoError> {
     let deny =
         |why: &str| OronoError::Download(format!("redirect to `{location}` rejected: {why}"));
-    let (cur_scheme, cur_authority, _) =
-        split_url(current).ok_or_else(|| deny("unparsable current URL"))?;
-    let (origin_scheme, origin_authority, _) =
-        split_url(origin).ok_or_else(|| deny("unparsable origin URL"))?;
-    let origin_host = host_of_authority(origin_authority);
+    let current = Url::parse(current).map_err(|_| deny("unparsable current URL"))?;
+    let origin = Url::parse(origin).map_err(|_| deny("unparsable origin URL"))?;
+    // Preserve the supported forms: absolute-path references and absolute
+    // http(s) URLs. Other relative forms stay rejected (PBI-53).
     let target = if location.starts_with('/') && !location.starts_with("//") {
-        format!("{cur_scheme}://{cur_authority}{location}")
+        current
+            .join(location)
+            .map_err(|_| deny("unparsable target"))?
     } else if location.starts_with("https://") || location.starts_with("http://") {
-        location.to_string()
+        Url::parse(location).map_err(|_| deny("unparsable target"))?
     } else {
         return Err(deny("unsupported Location form"));
     };
-    let (scheme, authority, _) = split_url(&target).ok_or_else(|| deny("unparsable target"))?;
-    if cur_scheme == "https" && scheme != "https" {
+    if current.scheme() == "https" && target.scheme() != "https" {
         return Err(deny("scheme downgrade"));
     }
-    // `host_of_authority` splits on `@`, but the HTTP client's WHATWG parser also
-    // treats `\` as a path separator, so such an authority could name a different
-    // host than the one checked here. No legitimate redirect needs userinfo.
-    if authority.contains(|c: char| c == '@' || c == '\\' || c.is_whitespace() || c.is_control()) {
+    // No legitimate redirect needs userinfo.
+    if !target.username().is_empty() || target.password().is_some() {
         return Err(deny("authority contains userinfo or unsafe characters"));
     }
-    if !host_allowed(&host_of_authority(authority), &origin_host) {
+    if !host_allowed(
+        target.host_str().unwrap_or_default(),
+        origin.host_str().unwrap_or_default(),
+    ) {
         return Err(deny("host is not allowed"));
     }
-    let target_site = SchemeAuthority { scheme, authority };
-    let origin_site = SchemeAuthority {
-        scheme: origin_scheme,
-        authority: origin_authority,
-    };
-    if !port_allowed(target_site, origin_site) {
+    if !port_allowed(&target, &origin) {
         return Err(deny("port is not allowed"));
     }
-    Ok(target)
+    Ok(target.to_string())
 }
 
 fn check_location_length(location: &str, filename: &str) -> Result<(), OronoError> {
@@ -481,7 +560,7 @@ fn fetch_following_redirects(
     url: &str,
     filename: &str,
 ) -> Result<ureq::Response, OronoError> {
-    if split_url(url).is_none() {
+    if Url::parse(url).is_err() {
         return Err(OronoError::Download(format!("invalid URL `{url}`")));
     }
     let mut current = url.to_string();
@@ -619,7 +698,8 @@ where
     };
     // On Windows, `rename` fails if `dest` exists. A valid file placed by another process
     // is kept untouched; only a stale or corrupt `dest` is replaced.
-    if cached_file_valid(dest, expected_sha256) {
+    // The destination is one of our assets, so the official cap applies here.
+    if cached_file_valid(dest, expected_sha256, AssetByteLimits::OFFICIAL.max_bytes()) {
         return Ok(());
     }
     if dest.exists() {
@@ -628,6 +708,47 @@ where
             .map_err(|e| OronoError::io("renaming downloaded file", dest, e));
     }
     Err(OronoError::io("renaming downloaded file", dest, first_err))
+}
+
+/// Classifies errors from the initial cache load that a fresh download could fix.
+///
+/// Exhaustive without a wildcard so a newly added [`OronoError`] variant forces an explicit
+/// recovery decision at compile time.
+#[cfg(feature = "download")]
+pub(crate) fn is_cache_recoverable_error(err: &OronoError) -> bool {
+    match err {
+        OronoError::MissingModelFile(_)
+        | OronoError::ChecksumMismatch { .. }
+        | OronoError::ModelFormat { .. } => true,
+        OronoError::InvalidConfig(_)
+        | OronoError::InvalidVocab(_)
+        | OronoError::UnsupportedRuntime(_)
+        | OronoError::BackendInit(_)
+        | OronoError::Inference(_)
+        | OronoError::UnexpectedOutputShape { .. }
+        | OronoError::InputTooLarge { .. }
+        | OronoError::BudgetExceeded(_)
+        | OronoError::Download(_)
+        | OronoError::Io { .. } => false,
+    }
+}
+
+/// Loads the cached bundle once; only failures that re-downloading could fix fall back to
+/// `download` followed by a single reload. Any other error is returned unchanged.
+#[cfg(feature = "download")]
+pub(crate) fn load_with_cache_fallback<T>(
+    dir: &Path,
+    mut load: impl FnMut(&Path) -> Result<T, OronoError>,
+    mut download: impl FnMut(&Path) -> Result<(), OronoError>,
+) -> Result<T, OronoError> {
+    match load(dir) {
+        Ok(loaded) => Ok(loaded),
+        Err(err) if is_cache_recoverable_error(&err) => {
+            download(dir)?;
+            load(dir)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(test)]
@@ -671,6 +792,109 @@ mod tests {
             resolve_cache_dir_with(None, None, platform, "rev123").unwrap(),
             PathBuf::from("/os/cache/orono-tiny/rev123")
         );
+    }
+
+    #[test]
+    fn cached_file_valid_rejects_oversized_files_before_hashing() {
+        let dir = std::env::temp_dir().join(format!(
+            "orono_tiny_cached_valid_{}_{}",
+            std::process::id(),
+            PART_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("asset.onnx");
+        fs::write(&path, b"small").unwrap();
+        let sha = sha256_hex(b"small");
+        assert!(cached_file_valid(&path, &sha, 5));
+        assert!(
+            !cached_file_valid(&path, &sha, 4),
+            "the size limit is checked before the digest is trusted"
+        );
+        assert!(!cached_file_valid(&path, &sha256_hex(b"other"), 5));
+        assert!(!cached_file_valid(&dir.join("missing"), &sha, 5));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "orono_tiny_{tag}_{}_{}",
+            std::process::id(),
+            PART_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn age_file(path: &Path, age: Duration) {
+        let modified = SystemTime::now() - age - Duration::from_secs(1);
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+    }
+
+    #[test]
+    fn stale_part_files_are_removed_and_fresh_ones_survive() {
+        let dir = temp_dir("parts");
+        let stale = dir.join(".a.1.2.3.part");
+        let fresh = dir.join(".b.1.2.3.part");
+        fs::write(&stale, b"old").unwrap();
+        fs::write(&fresh, b"new").unwrap();
+        age_file(&stale, STALE_PART_AGE);
+        cleanup_stale_parts(&dir);
+        assert!(!stale.exists(), "a stale .part file must be removed");
+        assert!(fresh.exists(), "an active .part file must survive");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn asset_lock_is_exclusive_and_released() {
+        let dir = temp_dir("lock");
+        let held = AssetLock::acquire_with(
+            &dir,
+            "asset.onnx",
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+        )
+        .unwrap();
+        let err = AssetLock::acquire_with(
+            &dir,
+            "asset.onnx",
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+        )
+        .unwrap_err();
+        assert!(matches!(err, OronoError::Download(_)), "{err:?}");
+        drop(held);
+        let again = AssetLock::acquire_with(
+            &dir,
+            "asset.onnx",
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+        )
+        .unwrap();
+        drop(again);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn stale_asset_lock_is_reclaimed() {
+        let dir = temp_dir("stale_lock");
+        let path = dir.join(".asset.onnx.lock");
+        fs::write(&path, b"999999").unwrap();
+        age_file(&path, STALE_LOCK_AGE);
+        let lock = AssetLock::acquire_with(
+            &dir,
+            "asset.onnx",
+            Duration::from_millis(50),
+            Duration::from_millis(5),
+        )
+        .unwrap();
+        drop(lock);
+        assert!(!path.exists(), "the reclaimed lock is removed on drop");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -958,8 +1182,9 @@ mod tests {
     #[test]
     fn redirect_policy_rejects_authorities_that_parsers_may_split_differently() {
         let origin = "https://huggingface.co/r/resolve/rev/f";
-        // WHATWG parsers treat `\` as a path separator, so the real host here is
-        // `evil.example`, while a naive `@` split sees `us.cdn.hf.co`.
+        // Parsed with the same WHATWG parser as the HTTP client: `\` is a path
+        // separator (host `evil.example`), tabs/spaces are stripped into
+        // userinfo, and any userinfo is rejected outright.
         for location in [
             "https://evil.example\\@us.cdn.hf.co/x",
             "https://evil.example\t@us.cdn.hf.co/x",

@@ -5,9 +5,9 @@ use std::path::Path;
 
 use crate::error::OronoError;
 use crate::manifest::{
-    verify_digest, ExpectedChecksums, DETECTOR_FILENAME, DETECTOR_MAX_BYTES, OFFICIAL_CHECKSUMS,
-    RECOGNIZER_HORIZONTAL_FILENAME, RECOGNIZER_MAX_BYTES, RECOGNIZER_VERTICAL_FILENAME,
-    VOCAB_FILENAME, VOCAB_MAX_BYTES,
+    verify_digest, AssetByteLimits, ExpectedChecksums, DETECTOR_FILENAME, DETECTOR_MAX_BYTES,
+    OFFICIAL_CHECKSUMS, RECOGNIZER_HORIZONTAL_FILENAME, RECOGNIZER_MAX_BYTES,
+    RECOGNIZER_VERTICAL_FILENAME, VOCAB_FILENAME, VOCAB_MAX_BYTES,
 };
 use crate::types::ModelBytes;
 use crate::vocab::Vocab;
@@ -132,22 +132,6 @@ impl<'a> ModelBundle<'a> {
     }
 }
 
-/// Per-asset byte limits shared by directory loading and in-memory loading.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct AssetByteLimits {
-    detector_onnx: u64,
-    recognizer_onnx: u64,
-    vocab_json: u64,
-}
-
-impl AssetByteLimits {
-    const OFFICIAL: Self = Self {
-        detector_onnx: DETECTOR_MAX_BYTES,
-        recognizer_onnx: RECOGNIZER_MAX_BYTES,
-        vocab_json: VOCAB_MAX_BYTES,
-    };
-}
-
 /// Symlinks are followed, so the checks apply to the link target. The type and size checks
 /// run before `open` because opening a FIFO blocks until a writer appears. A FIFO swapped in
 /// between the check and `open` can still block; closing that window needs `O_NONBLOCK`,
@@ -189,15 +173,15 @@ fn read_capped<R: Read>(reader: R, path: &Path, max_bytes: u64) -> Result<Vec<u8
     Ok(bytes)
 }
 
+/// A size-limit violation is a content problem, not an I/O failure, so it is
+/// classified as [`OronoError::ModelFormat`] on every loading path. That keeps
+/// `from_pretrained`'s recovery decision consistent: a too-large cached asset is
+/// re-downloaded instead of failing every run with an unrecoverable `Io` error.
 fn size_limit_error(path: &Path, max_bytes: u64) -> OronoError {
-    OronoError::io(
-        "reading model file",
-        path,
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("file exceeds the {max_bytes}-byte limit"),
-        ),
-    )
+    OronoError::ModelFormat {
+        file: path.display().to_string(),
+        reason: format!("file exceeds the {max_bytes}-byte limit"),
+    }
 }
 
 fn check_onnx_not_empty(file: &str, bytes: &[u8]) -> Result<(), OronoError> {
@@ -709,7 +693,7 @@ mod tests {
     #[test]
     fn read_capped_rejects_one_byte_past_the_limit() {
         let err = read_capped(&[7u8; 17][..], Path::new("model.onnx"), 16).unwrap_err();
-        assert_io_kind(err, io::ErrorKind::InvalidData);
+        assert!(matches!(err, OronoError::ModelFormat { .. }), "{err:?}");
     }
 
     #[test]
@@ -721,7 +705,7 @@ mod tests {
         assert_eq!(bytes.len(), 16);
 
         let err = read_required_file(&dir.0, VOCAB_FILENAME, 15).unwrap_err();
-        assert_io_kind(err, io::ErrorKind::InvalidData);
+        assert!(matches!(err, OronoError::ModelFormat { .. }), "{err:?}");
     }
 
     #[test]

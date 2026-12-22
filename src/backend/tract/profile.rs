@@ -22,6 +22,7 @@ use tract_onnx::tract_core::plan::{eval, SimpleState};
 use super::{concretize, detector_executor, load_detector_with, load_recognizer, SharedPlan};
 use crate::backend::{KIBINAGO_FRAME_WIDTH, KIBINAGO_SHORT_SIDE, KOUME_INPUT_SIZE};
 use crate::loader::ModelBundle;
+use crate::test_support::pseudo_random;
 
 /// Averaged per-run timings of one plan.
 #[derive(Debug, Default)]
@@ -110,19 +111,6 @@ pub(super) fn render(title: &str, profile: &OpProfile, top_ops: usize, top_nodes
     out
 }
 
-/// Deterministic pseudo-random values in `[-1, 1)`, so profiles need no real page.
-fn pseudo_random(len: usize, seed: u64) -> Vec<f32> {
-    let mut state = seed;
-    (0..len)
-        .map(|_| {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((state >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
-        })
-        .collect()
-}
-
 fn detector_inputs() -> TractResult<TVec<TValue>> {
     let size = KOUME_INPUT_SIZE;
     let x = pseudo_random(3 * size * size, 7);
@@ -162,6 +150,7 @@ fn models_bundle() -> ModelBundle<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::pseudo_random;
     use tract_onnx::tract_core::ops::math;
 
     /// Source -> Add(source, source) -> Mul(add, add): two nodes of two ops.
