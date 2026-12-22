@@ -9,6 +9,7 @@
 | 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
 |---|---|---|---|---|---|---|---|
 | 87 | [2026-12-15-87-backlog-pages-default-concurrency.md](2026-12-15-87-backlog-pages-default-concurrency.md) | `PagesOptions` の既定 concurrency を小コア数ホストで再検討する | backlog | 80 | Low | 2 | 未着手（再開条件あり） |
+| 112 | [2026-12-23-112-backlog-tract-upgrade-evaluation.md](2026-12-23-112-backlog-tract-upgrade-evaluation.md) | tract 0.23.12 以降へのアップグレード評価（認識速度・出力パリティ） | backlog | なし | Low | 3 | 未着手（再開条件あり） |
 | 62 | [2026-12-14-62-backlog-map-ordered-work-queue.md](2026-12-14-62-backlog-map-ordered-work-queue.md) | map_ordered の待ち合わせ解消 | backlog | なし | Low | 2 | 計測済み・改善なしのため未実装（再開条件あり） |
 | 53 | [2026-12-13-53-backlog-relative-redirect-resolution.md](2026-12-13-53-backlog-relative-redirect-resolution.md) | redirect の相対 Location 解決 | backlog | 52 | Low | 3 | 未着手 |
 | 95 | [2026-12-15-95-backlog-structured-error-context.md](2026-12-15-95-backlog-structured-error-context.md) | 公開エラー型で失敗種別と行文脈を構造化する | backlog | なし | Low | 5 | 未着手（再開条件あり） |
@@ -16,15 +17,16 @@
 
 ### バックログ優先度（RICE 再採点、2026-12-17）
 
-Reach は 1〜5 の相対指標、Impact は 3 / 2 / 1 / 0.5 / 0.25、Confidence は推定の確信度、Effort は SP。RICE スコア = (Reach × Impact × Confidence) / Effort。PBI-91〜111 はすべて完了・アーカイブ済み。2026-12-17 ラウンドの PBI は残っておらず、再開条件待ちの既存 backlog（87・62・53・95・61）の推奨順位は下記のとおりです。
+Reach は 1〜5 の相対指標、Impact は 3 / 2 / 1 / 0.5 / 0.25、Confidence は推定の確信度、Effort は SP。RICE スコア = (Reach × Impact × Confidence) / Effort。PBI-91〜111 はすべて完了・アーカイブ済み。2026-12-17 ラウンドの PBI は残っておらず、再開条件待ちの backlog（87・112・62・53・95・61）の推奨順位は下記のとおりです。
 
 | 順位 | PBI | RICE | Reach | Impact | Confidence | Effort (SP) | 依存 | 根拠 |
 |---|---:|---:|---:|---:|---:|---:|---|---|
 | 1 | 87 | 0.50 | 2 | 1 | 50% | 2 | 80（完了） | 小コア数ホストでの過剰割り当て防止。4 コア以下での計測環境が必要 |
-| 2 | 62 | 0.20 | 1 | 0.5 | 80% | 2 | なし | 実パイプラインでは改善なしを計測済み。小粒度の map_ordered 多用ワークロードの観測が必要 |
-| 3 | 53 | 0.17 | 1 | 1 | 50% | 3 | 52（完了） | download 利用者で CDN が相対 Location を返した場合の防御。実例が未観測 |
-| 4 | 95 | 0.16 | 2 | 1 | 40% | 5 | なし | 公開エラー型の分類・文脈構造化。利用側の分類要件または 0.3.0 待ち |
-| 5 | 61 | 0.13 | 1 | 0.5 | 50% | 2 | 45（完了） | 実モデル 1000 形状の探索で失敗は 0 件。失敗形状の観測が必要 |
+| 2 | 112 | 0.30 | 2 | 1 | 50% | 3 | なし | tract 0.23.12 の認識速度退行（約 23%）の解消待ち。固定解除の判断に実測が必要 |
+| 3 | 62 | 0.20 | 1 | 0.5 | 80% | 2 | なし | 実パイプラインでは改善なしを計測済み。小粒度の map_ordered 多用ワークロードの観測が必要 |
+| 4 | 53 | 0.17 | 1 | 1 | 50% | 3 | 52（完了） | download 利用者で CDN が相対 Location を返した場合の防御。実例が未観測 |
+| 5 | 95 | 0.16 | 2 | 1 | 40% | 5 | なし | 公開エラー型の分類・文脈構造化。利用側の分類要件または 0.3.0 待ち |
+| 6 | 61 | 0.13 | 1 | 0.5 | 50% | 2 | 45（完了） | 実モデル 1000 形状の探索で失敗は 0 件。失敗形状の観測が必要 |
 
 ## コードレビュー指摘のトレーサビリティ（2026-12-13）
 

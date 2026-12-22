@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-23
+
+No breaking API changes. Adds an opt-in cross-page memory budget and internal cleanups; public APIs, normal output, and error order are unchanged. Release comparison against v0.2.6 confirmed identical text, line counts, and CER on all 46 evaluated pages (`docs/eval/2026-12-23-release-comparison.md`).
+
 ### Added
 
 - **エンジン横断のページメモリ予算（任意設定）**: `OronoConfig::page_memory_budget_bytes` と `with_page_memory_budget_bytes` を追加しました。`Some(bytes)` のとき、エンジンが処理する各ページは RGB8 変換前に推定メモリを予約し、RAII ガードで成功・エラー・panic の全経路で解放します。予算を超える 1 ページは予算全体を予約して単独実行し、待機中は `Condvar` で起床して再試行します。既定の `None` は従来どおり上限なしで、出力・公開 API は変わりません。3600x4800 の 4 ページを concurrency 4 で処理した計測では、上限なしのピーク RSS 1059.5 MiB が 370 MiB 予算で 548.7 MiB（直列相当）になり、出力は一致しました（PBI-110、[計測記録](docs/eval/2026-12-23-pbi110-page-memory-budget.md)）。
@@ -15,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **plan 事前構築の選択ロジックを純関数化**: `prebuild_missing_plans` の欠落収集・重複キー除外・残り容量切り詰め・2 件しきい値判定を、モデル不要の純関数 `select_prebuild_keys` に切り出しました。空 / 一部充填 / 満杯 / 容量 0 / 重複キー / 不正 shape 混在などを表駆動テストで固定し、実モデルの `#[ignore]` テストは配線確認として維持します（PBI-111）。
 - **未コンパイル runtime のバックエンド生成エラーを単一化**: `create_backend` の `#[cfg(not(feature = ...))]` アームを、要求された `RuntimeKind` をそのまま名指す単一のフォールバックへ整理しました。`RuntimeCapabilities` を可用性の単一情報源とし、`#[cfg]` はバックエンド型の存在だけを制御します。エラー文言・公開 API・挙動は変更していません（PBI-111）。
+- **tract-onnx を 0.23.11 に固定**: 0.23.12 は同一モデル・同一ページで認識中央値が約 23% 遅く、drill の一部ページで出力も変わったため、0.2.7 では 0.23.11 に固定します。0.23.12 以降へのアップグレードは PBI-112 で評価します（[リリース比較](docs/eval/2026-12-23-release-comparison.md)）。
 
 ## [0.2.6] - 2026-12-17
 
