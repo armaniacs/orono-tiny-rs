@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **ページ準備の RGB バッファを借用**: RGB8 入力はコピーせず `Cow` で借用し、寸法検証を `PageDims` の単一境界に集約しました。最大約 403 MB の複写をなくし、公開 API・出力・エラー順序は不変です（PBI-121）。
+- **認識パイプラインのメモリと予算を整理**: pack 済み crop を早期解放し、3 系統に分かれていたバイト数計算を `MemoryModel` に集約、行ジオメトリを 1 回計算して検証と warp で共有しました。`recognize` は budget / plan / tests に分割しています（PBI-122・123・124）。
+- **backend の責務を分割**: tract バックエンドを cache / load / rewrite / tests に分け、tract/ort の入力形状とエラー文言を共有し、`BackendOptions` と generic アダプタに整理しました（PBI-117〜120）。
+- **テスト fixture を共通化**: 各テストモジュールに複製されていた 8,708 エントリの語彙と疑似乱数を `test_support` に集約しました（PBI-130）。
+
+### Fixed
+
+- **並列・検出・ページ処理の一時リソース**: `map_ordered` のスレッド生成を 1 スコープにまとめ、検出器の入力/ロジットを早期解放し、PSE の全画素確率配列を廃止、letterbox の行キャッシュを実際のタップ数に追従させ、ページワーカーが待機前に画像を解放し、`PageSource` の停止が遅いイテレータを待たないようにしました（PBI-113〜116・128）。
+- **download/loader の上限・分類・信頼境界**: 資産上限を 1 テーブルに集約し、キャッシュ検証はサイズを先に確認、サイズ違反を `ModelFormat` に統一、redirect 検証を HTTP クライアントと同じ URL パーサ（`url` は ureq の既存依存を直接依存へ昇格）で行い、古い `.part` の掃除とアセット単位のプロセス間ロックを追加しました（PBI-127）。
+
 ## [0.2.7] - 2026-12-23
 
 No breaking API changes. Adds an opt-in cross-page memory budget and internal cleanups; public APIs, normal output, and error order are unchanged. Release comparison against v0.2.6 confirmed identical text, line counts, and CER on all 46 evaluated pages (`docs/eval/2026-12-23-release-comparison.md`).
