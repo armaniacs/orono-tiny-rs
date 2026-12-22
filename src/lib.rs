@@ -127,6 +127,9 @@ mod ruby;
 mod types;
 mod vocab;
 
+#[cfg(test)]
+mod test_support;
+
 use std::fmt;
 use std::path::Path;
 #[cfg(feature = "download")]
@@ -809,10 +812,7 @@ mod tests {
         }
 
         fn fixture_vocab() -> Vocab {
-            let mut entries = vec![String::new(), "あ".to_string()];
-            entries.extend((2..VOCAB_SIZE).map(|index| format!("v{index}")));
-            let json = serde_json::to_vec(&entries).expect("fixture vocab must serialize");
-            Vocab::from_json_bytes(&json).expect("fixture vocab must parse")
+            crate::test_support::vocab()
         }
 
         let config = OronoConfig::default();

@@ -1107,14 +1107,11 @@ mod tests {
     /// `create_backend`, which never reads the bundle for an uncompiled runtime.
     #[cfg(any(not(feature = "tract"), not(feature = "ort")))]
     fn garbage_bundle() -> ModelBundle<'static> {
-        let mut entries = vec![String::new(), "あ".to_string()];
-        entries.extend((2..VOCAB_SIZE).map(|index| format!("v{index}")));
-        let json = serde_json::to_vec(&entries).unwrap();
         ModelBundle {
             detector_onnx: b"not-an-onnx-model".to_vec().into(),
             recognizer_vertical_onnx: b"not-an-onnx-model".to_vec().into(),
             recognizer_horizontal_onnx: b"not-an-onnx-model".to_vec().into(),
-            vocab: crate::vocab::Vocab::from_json_bytes(&json).unwrap(),
+            vocab: crate::test_support::vocab(),
         }
     }
 

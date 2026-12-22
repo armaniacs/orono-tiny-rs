@@ -1202,14 +1202,11 @@ fn load_models_preserves_non_string_panic_payload_message_in_both_modes() {
 
 #[test]
 fn garbage_models_fail_with_the_detector_error_first() {
-    let mut entries = vec![String::new(), "あ".to_string()];
-    entries.extend((2..VOCAB_SIZE).map(|index| format!("v{index}")));
-    let json = serde_json::to_vec(&entries).unwrap();
     let bundle = ModelBundle {
         detector_onnx: b"not-an-onnx-model".to_vec().into(),
         recognizer_vertical_onnx: b"not-an-onnx-model".to_vec().into(),
         recognizer_horizontal_onnx: b"not-an-onnx-model".to_vec().into(),
-        vocab: crate::vocab::Vocab::from_json_bytes(&json).unwrap(),
+        vocab: crate::test_support::vocab(),
     };
     let err = match TractBackend::from_bundle(&bundle, 0) {
         Ok(_) => panic!("garbage bytes must not build a tract backend"),

@@ -713,18 +713,7 @@ pub(super) fn rewrite_pairwise_max_reduces(model: &mut TypedModel) -> TractResul
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn pseudo_random(len: usize, seed: u64) -> Vec<f32> {
-        let mut state = seed;
-        (0..len)
-            .map(|_| {
-                state = state
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                ((state >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
-            })
-            .collect()
-    }
+    use crate::test_support::pseudo_random;
 
     #[test]
     fn reduce_max_axis2_matches_reduce_max() {
