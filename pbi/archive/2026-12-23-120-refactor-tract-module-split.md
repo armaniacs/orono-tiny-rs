@@ -22,12 +22,12 @@ Scenario: テストのパスと挙動は変わらない
 ```
 
 ## 受け入れ基準
-- [ ] `BoundedCache` / `PlanKey` / `prebuild_slots` / `select_prebuild_keys` / `plan_cache_for` を `tract/cache.rs` へ移す
-- [ ] モデル・plan の読み込み（`load_models`, `load_detector*`, `load_recognizer*`, 出力名検証）を `tract/load.rs` へ移す
-- [ ] `rewrite_pairwise_max_reduces` を `tract/rewrite.rs` へ移す
-- [ ] テストモジュールを `tract/tests.rs` へ移し、`#[cfg(test)] mod tests;` で同じパスを保つ
-- [ ] `tract.rs` は `TractBackend` の状態・構築・実行に絞る
-- [ ] 全テストと clippy が通る
+- [x] `BoundedCache` / `PlanKey` / `prebuild_slots` / `select_prebuild_keys` / `plan_cache_for` を `tract/cache.rs` へ移す
+- [x] モデル・plan の読み込み（`load_models`, `load_detector*`, `load_recognizer*`, 出力名検証）を `tract/load.rs` へ移す
+- [x] `rewrite_pairwise_max_reduces` を `tract/rewrite.rs` へ移す
+- [x] テストモジュールを `tract/tests.rs` へ移し、`#[cfg(test)] mod tests;` で同じパスを保つ
+- [x] `tract.rs` は `TractBackend` の状態・構築・実行に絞る
+- [x] 全テストと clippy が通る
 
 ## テスト戦略
 - 回帰: `cargo test --lib backend::tract::`（通常 + `#[ignore]` は実モデル時）。
@@ -37,7 +37,7 @@ Scenario: テストのパスと挙動は変わらない
 5 ストーリーポイント。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオが確認される
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が通る
-- [ ] 公開 API・挙動は不変
-- [ ] CHANGELOG 更新
+- [x] 全 BDD シナリオが確認される
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が通る
+- [x] 公開 API・挙動は不変
+- [x] CHANGELOG 更新
