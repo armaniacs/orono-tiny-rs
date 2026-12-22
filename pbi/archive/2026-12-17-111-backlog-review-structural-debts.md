@@ -112,3 +112,4 @@ grep -n "prebuild_missing_plans\|prebuild_missing_plans_for_test" -A45 src/backe
 - `cargo check` + `cargo clippy --all-targets -D warnings` を `--no-default-features`、`--features ort`、`--no-default-features --features ort`、`--features download` で実行し全通過
 - `cargo test --no-default-features` は 226 passed / 2 ignored / 1 failed。失敗は既存の `bdd_missing_model_dir_reports_missing_model_file`（feature 無効時は `ensure_runtime_compiled` が先に `UnsupportedRuntime(Tract)` を返すため。本 PBI の変更以前からの挙動で、対象は check / clippy のみ）
 - 実モデル `#[ignore]` テスト（`prebuild_*`、`symbolic_and_concretized_*` 等）は削除せず維持し、通常テストとの役割をコメントで明記
+- 2026-12-23: `ORONO_MODELS_DIR=./orono-tiny-models cargo test --release --lib prebuild -- --ignored` で実モデルの配線テスト 3 本（`prebuild_builds_each_missing_key_once` / `prebuild_stops_at_the_cache_capacity` / `prebuild_uses_only_remaining_capacity_when_cache_is_partial`）がすべて通過
