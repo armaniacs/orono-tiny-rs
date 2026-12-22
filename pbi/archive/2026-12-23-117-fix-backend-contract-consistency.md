@@ -22,11 +22,11 @@ Scenario: 同じ失敗は同じ文言になる
 ```
 
 ## 受け入れ基準
-- [ ] `detector_input_shape()` / `detector_valid_shape()` を `backend/mod.rs` に定義し、tract/ort 両方が使う
-- [ ] 入力・出力・推論失敗の文言フォーマットを共有ヘルパ（`input_error` / `inference_error`）に統一する
-- [ ] 書式は `{err}`（Display）に揃え、`{err:?}` との混在をなくす
-- [ ] 公開 API・エラー variant は変更しない（文言の統一のみ）
-- [ ] 既存テストが通る
+- [x] `detector_input_shape()` / `detector_valid_shape()` を `backend/mod.rs` に定義し、tract/ort 両方が使う
+- [x] 入力・出力・推論失敗の文言フォーマットを共有ヘルパ（`input_error` / `inference_error`）に統一する
+- [x] 書式は `{err}`（Display）に揃え、`{err:?}` との混在をなくす
+- [x] 公開 API・エラー variant は変更しない（文言の統一のみ）
+- [x] 既存テストが通る
 
 ## テスト戦略
 - 単体（backend/mod）: 共有ヘルパの文言を固定する。
@@ -36,7 +36,7 @@ Scenario: 同じ失敗は同じ文言になる
 2 ストーリーポイント。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオがテストで確認される
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が通る
-- [ ] 公開 API は不変
-- [ ] CHANGELOG 更新
+- [x] 全 BDD シナリオがテストで確認される
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が通る
+- [x] 公開 API は不変
+- [x] CHANGELOG 更新

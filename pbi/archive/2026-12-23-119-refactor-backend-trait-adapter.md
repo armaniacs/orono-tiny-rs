@@ -22,11 +22,11 @@ Scenario: ロックは 1 回のバッチ呼び出し全体で保持される
 ```
 
 ## 受け入れ基準
-- [ ] `SerializedBackend<B: ExclusiveInferenceBackend>` を generic にし、`Box<dyn ...>` を廃止する
-- [ ] `Mutex` のポイズン回復方針（`PoisonError::into_inner`）を維持する
-- [ ] `supports_parallel_pages() = false` と `recognizer_parallelism` の転送を維持する
-- [ ] 既存の ort バックエンドテスト（`serialized_backend_does_not_support_parallel_pages` 等）が通る
-- [ ] 公開 API は不変
+- [x] `SerializedBackend<B: ExclusiveInferenceBackend>` を generic にし、`Box<dyn ...>` を廃止する
+- [x] `Mutex` のポイズン回復方針（`PoisonError::into_inner`）を維持する
+- [x] `supports_parallel_pages() = false` と `recognizer_parallelism` の転送を維持する
+- [x] 既存の ort バックエンドテスト（`serialized_backend_does_not_support_parallel_pages` 等）が通る
+- [x] 公開 API は不変
 
 ## テスト戦略
 - 単体（backend/mod）: NoopExclusiveBackend で共有 API の振る舞いを固定する。
@@ -36,7 +36,7 @@ Scenario: ロックは 1 回のバッチ呼び出し全体で保持される
 5 ストーリーポイント。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオがテストで確認される
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が通る
-- [ ] 公開 API は不変
-- [ ] CHANGELOG 更新
+- [x] 全 BDD シナリオがテストで確認される
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が通る
+- [x] 公開 API は不変
+- [x] CHANGELOG 更新

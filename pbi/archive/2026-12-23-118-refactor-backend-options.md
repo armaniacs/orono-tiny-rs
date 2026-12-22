@@ -22,11 +22,11 @@ Scenario: 呼び出し側は名前付きフィールドで渡す
 ```
 
 ## 受け入れ基準
-- [ ] `BackendOptions`（`intra_threads` / `plan_cache_capacity` / `detector_threads`）を定義する
-- [ ] `OronoConfig` からの変換を 1 箇所に置く
-- [ ] `create_backend` の引数を `(runtime, bundle, options)` にする
-- [ ] 既存の挙動・エラー文言は不変
-- [ ] 呼び出し側（lib.rs）とテストを更新する
+- [x] `BackendOptions`（`intra_threads` / `plan_cache_capacity` / `detector_threads`）を定義する
+- [x] `OronoConfig` からの変換を 1 箇所に置く
+- [x] `create_backend` の引数を `(runtime, bundle, options)` にする
+- [x] 既存の挙動・エラー文言は不変
+- [x] 呼び出し側（lib.rs）とテストを更新する
 
 ## テスト戦略
 - 単体（config/backend）: 変換の全フィールド対応を固定する。
@@ -36,7 +36,7 @@ Scenario: 呼び出し側は名前付きフィールドで渡す
 2 ストーリーポイント。
 
 ## Definition of Done
-- [ ] 全 BDD シナリオがテストで確認される
-- [ ] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が通る
-- [ ] 公開 API は不変
-- [ ] CHANGELOG 更新
+- [x] 全 BDD シナリオがテストで確認される
+- [x] `cargo fmt` / `cargo clippy --all-targets -- -D warnings` / `cargo test` が通る
+- [x] 公開 API は不変
+- [x] CHANGELOG 更新
