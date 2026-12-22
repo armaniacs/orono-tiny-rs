@@ -150,10 +150,16 @@ fn resize_linear_area(
 }
 
 /// Number of horizontal-pass rows cached per worker while streaming fractional
-/// area downscales. Larger than any typical per-output-row vertical tap count, so
-/// consecutive output rows reuse overlapping source rows; evicted rows are simply
-/// recomputed because the horizontal pass is a pure function of `(rgb, y)`.
-const HORIZONTAL_ROW_CACHE: usize = 4;
+/// area downscales.
+///
+/// Sized from the actual vertical tap count of the resize (see
+/// [`resize_area_streaming`]): a fixed small cache collides as soon as the
+/// downscale ratio exceeds it, recomputing the same source rows. Evicted rows
+/// are simply recomputed because the horizontal pass is a pure function of
+/// `(rgb, y)`.
+fn cache_rows_for(ty: &[Vec<(usize, f64)>]) -> usize {
+    ty.iter().map(Vec::len).max().unwrap_or(1).max(1)
+}
 
 /// Computes one horizontal-pass row (`tx` applied to source row `y`) with the exact
 /// f64-accumulation / f32-rounding order of the original full-height pass.
@@ -194,16 +200,19 @@ fn resize_area_streaming(
     let tx = axis_taps(width, nw);
     let ty = axis_taps(height, nh);
     let stride = nw * 3;
+    // One slot per source row a single output row can tap, so consecutive
+    // output rows reuse their overlapping window instead of thrashing.
+    let cache_rows = cache_rows_for(&ty);
     let mut out = vec![0u8; nh * stride];
     for_each_row_chunk_mut(&mut out, stride, workers, |first_row, output| {
-        let mut cache = vec![0f32; HORIZONTAL_ROW_CACHE * stride];
-        let mut cache_keys = [None::<usize>; HORIZONTAL_ROW_CACHE];
+        let mut cache = vec![0f32; cache_rows * stride];
+        let mut cache_keys = vec![None::<usize>; cache_rows];
         let mut row = vec![0f32; stride];
         for (local_row, out_row) in output.chunks_mut(stride).enumerate() {
             let y = first_row + local_row;
             row.fill(0.0);
             for &(sy, weight) in &ty[y] {
-                let slot = sy % HORIZONTAL_ROW_CACHE;
+                let slot = sy % cache_rows;
                 if cache_keys[slot] != Some(sy) {
                     let start = slot * stride;
                     compute_horizontal_row(
@@ -837,5 +846,38 @@ mod tests {
                 assert!(!inputs.valid[max_col + 1], "{width}x{height} col");
             }
         }
+    }
+
+    #[test]
+    fn large_downscale_reuses_every_vertical_tap_row() {
+        use std::collections::BTreeSet;
+        use std::sync::Mutex;
+
+        // ~10x downscale: each output row taps far more than the old fixed
+        // four-row cache, so a small cache would recompute source rows.
+        let (width, height, nw, nh) = (1200usize, 4000usize, 128usize, 256usize);
+        let rgb = pseudo_random_rgb(width, height, 0x207);
+        let ty = axis_taps(height, nh);
+        let needed: BTreeSet<usize> = ty.iter().flatten().map(|&(sy, _)| sy).collect();
+        assert!(
+            ty.iter().map(Vec::len).max().unwrap() > 4,
+            "the shape must exercise more taps than the old fixed cache"
+        );
+
+        let calls = Mutex::new(Vec::<usize>::new());
+        let out = resize_area_streaming(&rgb, width, height, nw, nh, 1, |sy| {
+            calls.lock().unwrap().push(sy);
+        })
+        .unwrap();
+        let calls = calls.into_inner().unwrap();
+        assert_eq!(
+            calls.len(),
+            needed.len(),
+            "with one worker each needed source row is computed exactly once"
+        );
+        assert_eq!(
+            out,
+            resize_area_rgb_full_horiz_reference(&rgb, width, height, nw, nh, 4)
+        );
     }
 }
