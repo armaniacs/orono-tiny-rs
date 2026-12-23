@@ -208,22 +208,27 @@ pub struct TextLine {
     pub recognition_confidence: f32, // CTC 採用非 blank フレームの softmax 確率平均 [0.0, 1.0]
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum RuntimeKind {
-    #[cfg(feature = "tract")]
     Tract,
-    #[cfg(feature = "ort")]
     Ort,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct OronoConfig {
     pub runtime: RuntimeKind,
     pub det_score_threshold: f32, // 既定: 0.85
     pub det_min_area: usize,      // 既定: 8
     pub max_batch_size: usize,    // 既定: 32
     pub verify_sha256: bool,      // 既定: true
-    pub intra_threads: Option<usize>,
+    pub intra_threads: Option<usize>,       // ort のみ
+    pub plan_cache_capacity: Option<usize>, // tract のみ
+    pub detector_threads: Option<usize>,    // tract のみ
+    pub exclude_ruby_lines: bool,           // 既定: false
+    pub exact_frame_width: bool,           // 既定: false
+    pub page_memory_budget_bytes: Option<usize>, // 既定: None（上限なし）
 }
 ```
 
@@ -265,6 +270,37 @@ impl OronoOcr {
         image: &image::DynamicImage,
         lines: &[DetectedLine],
     ) -> Result<Vec<TextLine>, OronoError>;
+}
+
+/// 複数ページ同時処理のオプション。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PagesOptions {
+    pub concurrency: usize, // 既定: 2
+}
+
+impl OronoOcr {
+    /// 共有参照 (&self) で呼べる版。複数スレッドから同一エンジンを共有できる。
+    pub fn recognize_shared(&self, image: &image::DynamicImage) -> Result<Vec<TextLine>, OronoError>;
+    pub fn detect_shared(&self, image: &image::DynamicImage) -> Result<Vec<DetectedLine>, OronoError>;
+    pub fn recognize_detected_shared(
+        &self,
+        image: &image::DynamicImage,
+        lines: &[DetectedLine],
+    ) -> Result<Vec<TextLine>, OronoError>;
+
+    /// 複数ページを同時処理する（結果は入力順）。
+    pub fn recognize_pages<P, I>(
+        &self,
+        pages: I,
+        options: &PagesOptions,
+    ) -> Vec<Result<Vec<TextLine>, OronoError>>;
+
+    /// 完了順にコールバックへ渡す版（`ControlFlow::Break` で新規ページを停止）。
+    pub fn recognize_pages_with<P, I, F>(&self, pages: I, options: &PagesOptions, sink: F);
+
+    /// 現在の設定を返す。
+    pub fn config(&self) -> &OronoConfig;
 }
 ```
 

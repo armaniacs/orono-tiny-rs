@@ -13,7 +13,7 @@
 ```toml
 # pdfukei/Cargo.toml（例）
 [dependencies]
-orono-tiny = { git = "https://github.com/armaniacs/orono-tiny-rs", tag = "v0.1.2", optional = true }
+orono-tiny = { git = "https://github.com/armaniacs/orono-tiny-rs", tag = "v0.2.8", optional = true }
 
 [features]
 # 純 Rust の tract バックエンドのみを有効化（既定オフ）
@@ -72,8 +72,8 @@ ocr-orono-ort = ["ocr-orono", "orono-tiny/ort"]
 
 | ユースケース | 推奨設定 | 備考 |
 |---|---|---|
-| 配布の容易さ・完全純 Rust 優先 | `OronoConfig::default()`（`RuntimeKind::Tract`） | 外部 DLL/dylib 不要。Apple M1 `--release` 実測で約 2.36 秒/頁 |
-| 大量ページの高速処理優先 | `RuntimeKind::Ort` + `intra_threads: Some(4)`（`--features ort`） | 実行時に `ORT_DYLIB_PATH` で `libonnxruntime` を指定。Apple M1 `--release` 実測で約 0.68 秒/頁（`tract` 比約 3.5 倍高速） |
+| 配布の容易さ・完全純 Rust 優先 | `OronoConfig::default()`（`RuntimeKind::Tract`） | 外部 DLL/dylib 不要。Apple M1 `--release` の合成 10 頁で 1 頁中央値 313.0 ms（2026-12-23、v0.2.8） |
+| 大量ページの高速処理優先 | `RuntimeKind::Ort` + `intra_threads: Some(4)`（`--features ort`） | 実行時に `ORT_DYLIB_PATH` で `libonnxruntime` を指定。約 0.68 秒/頁は初期比較時点の値で、現行版での再計測が必要 |
 | モデル事前同梱・完全オフライン | `OronoOcr::from_dir(dir, config)` | 既定で公式 SHA-256 を検証 |
 | 初回起動時自動取得 | `OronoOcr::from_pretrained(cache_dir, config)`（`--features download`） | 固定 HF コミットから取得→SHA-256 検証→同一 FS アトミックリネーム |
 
