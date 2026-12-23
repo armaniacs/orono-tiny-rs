@@ -21,7 +21,7 @@
       <a href="#bench">実測</a>
       <a href="benchmarks.html">変遷</a>
       <a href="#limits">制限</a>
-      <a class="nav-docs" href="https://docs.rs/orono-tiny/0.2.4/orono_tiny/index.html">docs.rs</a>
+      <a class="nav-docs" href="https://docs.rs/orono-tiny/0.2.8/orono_tiny/index.html">docs.rs</a>
     </nav>
   </header>
 
@@ -31,7 +31,7 @@
         <p class="lead">縦書きと横書きが同じ頁に混ざっていても、行ごとに見つけて、縦は縦、横は横のモデルで読む。日本語 OCR を純 Rust で完結させたクレートです。</p>
         <div class="hero-actions">
           <code class="cmd">cargo add orono-tiny</code>
-          <a class="button" href="https://docs.rs/orono-tiny/0.2.4/orono_tiny/index.html">docs.rs で API を読む</a>
+          <a class="button" href="https://docs.rs/orono-tiny/0.2.8/orono_tiny/index.html">docs.rs で API を読む</a>
         </div>
 
         <figure class="facsimile">
@@ -158,7 +158,7 @@ ocr.warmup()?;
     <section class="section bench" id="bench" aria-labelledby="bench-title">
       <div class="wrap">
         <h2 id="bench-title">数字で見る。</h2>
-        <p class="lead">Apple M1 で、権利クリアな合成 10 頁を release ビルドで処理した v0.2.4 の実測。純 Rust の既定 tract で 1 頁中央値 336.9 ms、初版の 2356.2 ms から約 7 倍速くなりました。</p>
+        <p class="lead">Apple M1 で、権利クリアな合成 10 頁を release ビルドで処理した v0.2.8 の実測。純 Rust の既定 tract で 1 頁中央値 313.0 ms、初版の 2356.2 ms から約 7.5 倍速くなりました。</p>
 
         <div class="bars" aria-hidden="true">
           <div class="bar-row">
@@ -167,33 +167,33 @@ ocr.warmup()?;
             <span class="bar-value">2356.2 ms</span>
           </div>
           <div class="bar-row">
-            <span class="bar-name">v0.2.4 tract</span>
-            <div class="bar-track"><div class="bar-fill" style="--w: 14.3%"></div></div>
-            <span class="bar-value">336.9 ms</span>
+            <span class="bar-name">v0.2.8 tract</span>
+            <div class="bar-track"><div class="bar-fill" style="--w: 13.3%"></div></div>
+            <span class="bar-value">313.0 ms</span>
           </div>
         </div>
-        <p class="bench-caption">1 頁あたりの処理時間（中央値）。初版は 2026-12-12 の計測、v0.2.4 は 2026-12-16 の interleaved A/B の値。</p>
+        <p class="bench-caption">1 頁あたりの処理時間（中央値）。初版は 2026-12-12 の計測、v0.2.8 は 2026-12-23 の interleaved A/B の値。</p>
 
         <div class="table-scroll" role="region" aria-labelledby="bench-current-caption" tabindex="0">
           <table class="bench-table">
-            <caption id="bench-current-caption">v0.2.4 の合成 10 頁実測（tract・既定・純 Rust）</caption>
+            <caption id="bench-current-caption">v0.2.8 の合成 10 頁実測（tract・既定・純 Rust）</caption>
             <thead>
               <tr>
                 <th scope="col">指標</th>
-                <th scope="col">v0.2.4</th>
+                <th scope="col">v0.2.8</th>
                 <th scope="col">補足</th>
               </tr>
             </thead>
             <tbody>
-              <tr><th scope="row">初回ロード</th><td>352.4 ms</td><td>3 ラウンド中央値</td></tr>
-              <tr><th scope="row">1 頁中央値</th><td>336.9 ms</td><td>p95 358.9 ms</td></tr>
-              <tr><th scope="row">検出 / 認識 中央値</th><td>254.8 ms / 82.9 ms</td><td>検出が約 76%</td></tr>
-              <tr><th scope="row">ピーク RSS</th><td>332.4 MiB</td><td>プロセス全体</td></tr>
-              <tr><th scope="row">平均 CER</th><td>13.83%</td><td>ルビを含む 5 分類。非ルビ 4 分類は 0.40%</td></tr>
+              <tr><th scope="row">初回ロード</th><td>309.6 ms</td><td>3 ラウンド中央値</td></tr>
+              <tr><th scope="row">1 頁中央値</th><td>313.0 ms</td><td>p95 336.3 ms</td></tr>
+              <tr><th scope="row">検出 / 認識 中央値</th><td>234.3 ms / 78.5 ms</td><td>検出が約 75%</td></tr>
+              <tr><th scope="row">ピーク RSS</th><td>333.8 MiB</td><td>プロセス全体</td></tr>
+              <tr><th scope="row">平均 CER</th><td>13.83%</td><td>ルビを含む 5 分類。カテゴリ別は変遷ページ参照</td></tr>
             </tbody>
           </table>
         </div>
-        <p class="bench-note">Apple M1（macos / aarch64、8 コア）、合成 10 頁（1200×1600）、release ビルド、既定の tract、<code>--warmup 1 --runs 3</code> の interleaved 3 ラウンド。初版の値は当時の計測条件が異なるため参考値です。v0.2.4 の tract と ort の比較（軽い頁では tract が上回り、127 行頁では ort が速い）も変遷ページにあります。バージョンごとの推移と精度の変化は <a href="benchmarks.html">変遷ページ</a>、当時のページは <a href="versions/initial/index.html">初期版アーカイブ</a> に残しています。<a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-16-release-baseline-comparison.md">評価レポート</a>。</p>
+        <p class="bench-note">Apple M1（macos / aarch64、8 コア）、合成 10 頁（1200×1600）、release ビルド、既定の tract、<code>--warmup 1 --runs 3</code> の interleaved 3 ラウンド（2026-12-23）。初版の値は当時の計測条件が異なるため参考値です。tract と ort の比較（v0.2.4 時点）も変遷ページにあります。バージョンごとの推移と精度の変化は <a href="benchmarks.html">変遷ページ</a>、当時のページは <a href="versions/initial/index.html">初期版アーカイブ</a> に残しています。<a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-23-release-comparison-0.2.8.md">評価レポート</a>。</p>
       </div>
     </section>
 
@@ -224,7 +224,7 @@ ocr.warmup()?;
             <p>図や表の領域を、行として拾ってしまうことがあります。</p>
           </li>
         </ul>
-        <p class="limits-more">できることの全部と API の詳細は <a href="https://docs.rs/orono-tiny/0.2.4/orono_tiny/index.html">docs.rs</a> に。</p>
+        <p class="limits-more">できることの全部と API の詳細は <a href="https://docs.rs/orono-tiny/0.2.8/orono_tiny/index.html">docs.rs</a> に。</p>
       </div>
     </section>
   </main>
@@ -238,7 +238,7 @@ ocr.warmup()?;
       <nav class="footer-links" aria-label="フッター">
         <div>
           <p class="footer-heading">クレート</p>
-          <a href="https://docs.rs/orono-tiny/0.2.4/orono_tiny/index.html">API ドキュメント</a>
+          <a href="https://docs.rs/orono-tiny/0.2.8/orono_tiny/index.html">API ドキュメント</a>
           <a href="https://github.com/armaniacs/orono-tiny-rs">GitHub</a>
           <a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/CHANGELOG.md">変更履歴</a>
         </div>
@@ -252,7 +252,7 @@ ocr.warmup()?;
           <a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/superpowers/specs/2026-12-12-orono-tiny-rs-design.md">設計書</a>
           <a href="benchmarks.html">バージョン別の変化</a>
           <a href="versions/initial/index.html">初期版アーカイブ</a>
-          <a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-16-release-baseline-comparison.md">評価レポート</a>
+          <a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-23-release-comparison-0.2.8.md">評価レポート</a>
           <a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/pbi/README.md">PBI 台帳</a>
         </div>
       </nav>
