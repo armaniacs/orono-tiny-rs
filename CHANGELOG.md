@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-23
+
+No breaking API changes. Internal-only round: page preparation borrows RGB8 inputs, temporary buffers are released earlier, and the largest modules are split by responsibility. Public APIs, normal output, and error order are unchanged. Release comparison against v0.2.7 confirmed identical text, line counts, and CER on all 46 evaluated pages (`docs/eval/2026-12-23-release-comparison-0.2.8.md`).
+
 ### Changed
 
 - **ページ準備の RGB バッファを借用**: RGB8 入力はコピーせず `Cow` で借用し、寸法検証を `PageDims` の単一境界に集約しました。最大約 403 MB の複写をなくし、公開 API・出力・エラー順序は不変です（PBI-121）。
