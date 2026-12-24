@@ -9,7 +9,7 @@
 | 順序 | ファイル | 概要 | 種別 | 依存 | 優先度 | SP | 状態 |
 |---|---|---|---|---|---|---|---|
 | 87 | [2026-12-15-87-backlog-pages-default-concurrency.md](2026-12-15-87-backlog-pages-default-concurrency.md) | `PagesOptions` の既定 concurrency を小コア数ホストで再検討する | backlog | 80 | Low | 2 | 未着手（再開条件あり） |
-| 112 | [2026-12-23-112-backlog-tract-upgrade-evaluation.md](2026-12-23-112-backlog-tract-upgrade-evaluation.md) | tract 0.23.12 以降へのアップグレード評価（認識速度・出力パリティ） | backlog | なし | Low | 3 | 未着手（再開条件あり） |
+| 112 | [2026-12-23-112-backlog-tract-upgrade-evaluation.md](2026-12-23-112-backlog-tract-upgrade-evaluation.md) | tract 0.23.12 以降へのアップグレード評価（認識速度・出力パリティ） | backlog | なし | Low | 3 | 調査済み・再開条件あり（0.23.13 待ち） |
 | 62 | [2026-12-14-62-backlog-map-ordered-work-queue.md](2026-12-14-62-backlog-map-ordered-work-queue.md) | map_ordered の待ち合わせ解消 | backlog | なし | Low | 2 | 計測済み・改善なしのため未実装（再開条件あり） |
 | 53 | [2026-12-13-53-backlog-relative-redirect-resolution.md](2026-12-13-53-backlog-relative-redirect-resolution.md) | redirect の相対 Location 解決 | backlog | 52 | Low | 3 | 未着手 |
 | 95 | [2026-12-15-95-backlog-structured-error-context.md](2026-12-15-95-backlog-structured-error-context.md) | 公開エラー型で失敗種別と行文脈を構造化する | backlog | なし | Low | 5 | 未着手（再開条件あり） |
