@@ -156,13 +156,26 @@ fn read_required_file(dir: &Path, filename: &str, max_bytes: u64) -> Result<Vec<
         return Err(size_limit_error(&path, max_bytes));
     }
     let file = File::open(&path).map_err(|err| OronoError::io("reading model file", &path, err))?;
-    read_capped(file, &path, max_bytes)
+    // The metadata size was already checked against `max_bytes`, so it is a
+    // safe capacity hint that avoids repeated reallocations of a multi-MB model.
+    read_capped_with_capacity(file, &path, max_bytes, metadata.len())
 }
 
 /// Reads at most `max_bytes + 1` bytes so a file that grows after the metadata check
 /// is still rejected without buffering its full contents.
+#[cfg(test)]
 fn read_capped<R: Read>(reader: R, path: &Path, max_bytes: u64) -> Result<Vec<u8>, OronoError> {
-    let mut bytes = Vec::new();
+    read_capped_with_capacity(reader, path, max_bytes, 0)
+}
+
+fn read_capped_with_capacity<R: Read>(
+    reader: R,
+    path: &Path,
+    max_bytes: u64,
+    capacity: u64,
+) -> Result<Vec<u8>, OronoError> {
+    let initial = capacity.min(max_bytes).min(usize::MAX as u64) as usize;
+    let mut bytes = Vec::with_capacity(initial);
     reader
         .take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)

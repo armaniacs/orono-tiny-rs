@@ -34,6 +34,8 @@ pub struct OronoConfig {
     /// whole page is decoded, and up to the internal worker count (currently at
     /// most 4) inference calls run concurrently. Concurrency is further bounded
     /// by an internal 256 MiB inflight budget using a working-set multiplier of 6.
+    /// Batches may be split below this maximum so concurrent requests fit that
+    /// budget together instead of one large batch serializing the page.
     /// Independently, a separate 256 MiB budget bounds the rectified crops of the
     /// whole page and one request's input plus logits (logits are counted twice
     /// as conservative headroom, even though backends now hand over owned

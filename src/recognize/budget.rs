@@ -10,6 +10,11 @@ use super::*;
 /// pages close to the serial peak while still allowing small batches to run in
 /// parallel. `OronoConfig` is intentionally unchanged.
 ///
+/// Planning also splits same-shape groups into batches small enough that up to
+/// `parallelism` requests fit this budget together: a single maximum-size batch
+/// would otherwise consume the whole budget and force the inflight window down
+/// to one request, serializing the page.
+///
 /// `inflight` never drops below 1, so a single request larger than this budget
 /// is still allowed to run; the budget bounds concurrency, not one request's size.
 /// One request's size is bounded separately by [`RECOGNIZER_RETAINED_BUDGET_BYTES`].
@@ -53,9 +58,10 @@ impl MemoryModel {
     /// Approximate transient bytes for one request.
     ///
     /// Covers the packed input, the returned logits and the `tract` working
-    /// set. The estimate is deliberately conservative: it is used only to bound
-    /// concurrency, never to change batching or outputs. Extreme values
-    /// saturate at `usize::MAX` so debug builds cannot overflow.
+    /// set. The estimate is deliberately conservative: it bounds concurrency
+    /// and sizes batch chunks to fit that concurrency; it never changes
+    /// rectification or decoding. Extreme values saturate at `usize::MAX` so
+    /// debug builds cannot overflow.
     pub(crate) fn estimated_request_bytes(batch: usize, frames: usize) -> usize {
         let pixels_per_item = frames
             .saturating_mul(KIBINAGO_FRAME_WIDTH)
@@ -99,6 +105,23 @@ pub(crate) fn max_items_within_budget(frames: usize, budget: usize) -> usize {
         Some(_) => usize::MAX,
         None => 0,
     }
+}
+
+/// Largest batch of `frames`-wide items that lets `parallelism` requests run
+/// together within the inflight budget estimate.
+///
+/// Planning caps same-shape groups by this value so a maximum-size batch does
+/// not consume the whole inflight budget and serialize the page. Always at
+/// least 1; extreme budgets saturate without panicking.
+pub(crate) fn max_items_within_inflight(
+    frames: usize,
+    inflight_budget: usize,
+    parallelism: usize,
+) -> usize {
+    let parallelism = parallelism.max(1);
+    let per_request_budget = inflight_budget / parallelism;
+    let per_item = MemoryModel::estimated_request_bytes(1, frames).max(1);
+    (per_request_budget / per_item).max(1)
 }
 
 /// Working-set multiplier applied to input+logits bytes.

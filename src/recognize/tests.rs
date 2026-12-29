@@ -1967,6 +1967,79 @@ fn plan_batches_enforces_retained_budget_boundaries() {
 }
 
 #[test]
+fn plan_batches_splits_batches_to_let_parallel_requests_fit_the_inflight_budget() {
+    let lines = vec![horizontal(10.0); 128];
+    let frames = [Some(32); 128];
+    let budget = MemoryBudget {
+        inflight: RECOGNIZER_INFLIGHT_BUDGET_BYTES,
+        retained: usize::MAX,
+    };
+    let plan = plan_for(&lines, &frames, Grouping::Bucket, 32, 4, budget).unwrap();
+    assert_eq!(plan.batches.len(), 16);
+    assert!(plan
+        .batches
+        .iter()
+        .all(|batch| batch.frames == 32 && batch.members.len() == 8));
+    assert_eq!(
+        plan.batches
+            .iter()
+            .flat_map(|batch| batch.members.iter().copied())
+            .collect::<Vec<_>>(),
+        (0..128).collect::<Vec<_>>()
+    );
+    assert_eq!(plan.inflight, 4);
+
+    // With unlimited inflight budget the parallelism-sized batch is preserved.
+    let unbounded = plan_for(&lines, &frames, Grouping::Bucket, 32, 4, HUGE_BUDGET).unwrap();
+    assert_eq!(
+        unbounded
+            .batches
+            .iter()
+            .map(|batch| batch.members.len())
+            .collect::<Vec<_>>(),
+        vec![32, 32, 32, 32]
+    );
+    assert_eq!(unbounded.inflight, 4);
+}
+
+#[test]
+fn plan_batches_keeps_already_parallel_groups_unchanged() {
+    let lines = vec![horizontal(10.0); 8];
+    let frames = [Some(160); 8];
+    let budget = MemoryBudget {
+        inflight: RECOGNIZER_INFLIGHT_BUDGET_BYTES,
+        retained: usize::MAX,
+    };
+    let plan = plan_for(&lines, &frames, Grouping::Bucket, 32, 4, budget).unwrap();
+    assert_eq!(
+        plan.batches
+            .iter()
+            .map(|batch| batch.members.len())
+            .collect::<Vec<_>>(),
+        vec![2, 2, 2, 2],
+        "an already-parallel group must keep its previous batch composition"
+    );
+    assert_eq!(plan.inflight, 3);
+}
+
+#[test]
+fn plan_batches_keeps_small_mixed_groups_whole_under_a_tight_inflight_budget() {
+    let lines = vec![horizontal(10.0); 4];
+    let frames = [Some(121), Some(122), Some(123), Some(124)];
+    let tiny_inflight = MemoryBudget {
+        inflight: 1,
+        retained: usize::MAX,
+    };
+    let plan = plan_for(&lines, &frames, Grouping::Bucket, 32, 4, tiny_inflight).unwrap();
+    assert_eq!(
+        planned_shapes(&plan),
+        vec![(Orientation::Horizontal, 128, vec![0, 1, 2, 3])],
+        "small mixed-length groups keep their single batch even when inflight is tight"
+    );
+    assert_eq!(plan.inflight, 1);
+}
+
+#[test]
 fn plan_batches_computes_inflight_window_from_the_largest_request() {
     let lines = [horizontal(10.0), vertical(20.0)];
     let frames = [Some(24), Some(24)];
@@ -2030,16 +2103,38 @@ fn reference_plan_batches(
     }
     let mut batches = Vec::new();
     for ((orientation, frames), members, mixed_frames) in &groups {
-        let parallel_chunk_size = if *mixed_frames && members.len() <= parallelism {
+        let small_mixed = *mixed_frames && members.len() <= parallelism;
+        let parallel_chunk_size = if small_mixed {
             members.len()
         } else {
             members.len().div_ceil(parallelism).max(1)
         };
-        let chunk_size = config
+        let base_chunk_size = config
             .max_batch_size
             .min(parallel_chunk_size)
             .min(max_items_within_budget(*frames, budget.retained))
             .max(1);
+        let serialized = inflight_window(
+            parallelism,
+            MemoryModel::estimated_request_bytes(base_chunk_size, *frames),
+            budget.inflight,
+        ) <= 1;
+        let can_run_concurrently = inflight_window(
+            parallelism,
+            MemoryModel::estimated_request_bytes(1, *frames),
+            budget.inflight,
+        ) > 1;
+        let chunk_size = if small_mixed || !serialized || !can_run_concurrently {
+            base_chunk_size
+        } else {
+            base_chunk_size
+                .min(max_items_within_inflight(
+                    *frames,
+                    budget.inflight,
+                    parallelism,
+                ))
+                .max(1)
+        };
         for chunk in members.chunks(chunk_size) {
             if !MemoryModel::request_bytes(chunk.len(), *frames)
                 .is_some_and(|b| b <= budget.retained)
@@ -2319,5 +2414,24 @@ fn real_model_bucket_and_exact_grouping_agree_line_by_line() {
         worst.0,
         worst.2,
         worst.3
+    );
+}
+
+#[test]
+fn decode_batch_output_reports_a_missing_crop_frames_entry() {
+    let vocab = test_vocab();
+    let lines = [horizontal(10.0)];
+    let batch = PlannedBatch {
+        orientation: Orientation::Horizontal,
+        frames: 1,
+        members: vec![0],
+    };
+    let output: Result<RecognizerOutput, OronoError> = Ok((1, vec![0.0; VOCAB_SIZE]).into());
+    let mut results = vec![(String::new(), 0.0f32)];
+    let err =
+        decode_batch_output(output, &batch, &lines, &[None], &vocab, 1, &mut results).unwrap_err();
+    assert!(
+        matches!(err, OronoError::Inference(ref message) if message.contains("no rectified crop")),
+        "{err:?}"
     );
 }

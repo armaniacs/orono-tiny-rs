@@ -129,16 +129,43 @@ pub(crate) fn plan_batches(
         // Keep small mixed-length groups in one batch: splitting them into
         // single-line calls would discard the bucketing benefit. Same-length
         // groups retain PBI-16's parallel splitting behavior.
-        let parallel_chunk_size = if *mixed_frames && members.len() <= parallelism {
+        let small_mixed = *mixed_frames && members.len() <= parallelism;
+        let parallel_chunk_size = if small_mixed {
             members.len()
         } else {
             members.len().div_ceil(parallelism).max(1)
         };
-        let chunk_size = config
+        let base_chunk_size = config
             .max_batch_size
             .min(parallel_chunk_size)
             .min(max_items_within_budget(*frames, budget.retained))
             .max(1);
+        // Only split an already-serialized group so `parallelism` requests fit
+        // the inflight budget together. Groups that already run concurrently
+        // keep their previous batch composition and ordering behavior. When
+        // even a single-line request cannot run concurrently, splitting would
+        // only change batch composition without enabling parallelism.
+        let serialized = inflight_window(
+            parallelism,
+            MemoryModel::estimated_request_bytes(base_chunk_size, *frames),
+            budget.inflight,
+        ) <= 1;
+        let can_run_concurrently = inflight_window(
+            parallelism,
+            MemoryModel::estimated_request_bytes(1, *frames),
+            budget.inflight,
+        ) > 1;
+        let chunk_size = if small_mixed || !serialized || !can_run_concurrently {
+            base_chunk_size
+        } else {
+            base_chunk_size
+                .min(max_items_within_inflight(
+                    *frames,
+                    budget.inflight,
+                    parallelism,
+                ))
+                .max(1)
+        };
         for chunk in members.chunks(chunk_size) {
             // Every chunk uses the group width, even a single line: measured on real
             // models, a short line run at its own exact width loses trailing

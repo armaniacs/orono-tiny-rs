@@ -24,16 +24,20 @@ fn core_labels(
     min_area: usize,
 ) -> (Vec<i32>, i32) {
     let n = full.len();
+    // `0` is unlabelled, `-1` is a visited core pixel of a too-small (or not yet
+    // committed) component, and positive values are final component labels.
+    // `expand_labels` treats `-1` like `0` for expansion, so a small core
+    // component can still be absorbed into a nearby region.
     let mut labels = vec![0i32; n];
-    let mut seeded = vec![false; n];
     let mut queue: Vec<usize> = Vec::new();
     let mut count = 0i32;
     let is_seed = |p: usize| core[p] && full[p];
+    let bottom = width.saturating_mul(height.saturating_sub(1));
     for i in 0..n {
-        if seeded[i] || !is_seed(i) {
+        if labels[i] != 0 || !is_seed(i) {
             continue;
         }
-        seeded[i] = true;
+        labels[i] = -1;
         queue.clear();
         queue.push(i);
         let mut head = 0;
@@ -42,15 +46,15 @@ fn core_labels(
             head += 1;
             let column = p % width;
             let mut visit = |q: usize, queue: &mut Vec<usize>| {
-                if !seeded[q] && is_seed(q) {
-                    seeded[q] = true;
+                if labels[q] == 0 && is_seed(q) {
+                    labels[q] = -1;
                     queue.push(q);
                 }
             };
             if p >= width {
                 visit(p - width, &mut queue);
             }
-            if p < width * (height - 1) {
+            if p < bottom {
                 visit(p + width, &mut queue);
             }
             if column > 0 {
@@ -87,7 +91,7 @@ pub(crate) fn expand_labels(
             last_x = last_x.max((p % width) as i64);
             last_y = (p / width) as i64;
         }
-        if labels[p] != 0 {
+        if labels[p] > 0 {
             queue.push(p);
         }
     }
@@ -97,19 +101,19 @@ pub(crate) fn expand_labels(
         head += 1;
         let x = (p % width) as i64;
         let label = labels[p];
-        if p >= width && labels[p - width] == 0 && full[p - width] {
+        if p >= width && labels[p - width] <= 0 && full[p - width] {
             labels[p - width] = label;
             queue.push(p - width);
         }
-        if (p as i64) < last_y * width as i64 && labels[p + width] == 0 && full[p + width] {
+        if (p as i64) < last_y * width as i64 && labels[p + width] <= 0 && full[p + width] {
             labels[p + width] = label;
             queue.push(p + width);
         }
-        if x > 0 && labels[p - 1] == 0 && full[p - 1] {
+        if x > 0 && labels[p - 1] <= 0 && full[p - 1] {
             labels[p - 1] = label;
             queue.push(p - 1);
         }
-        if x < last_x && labels[p + 1] == 0 && full[p + 1] {
+        if x < last_x && labels[p + 1] <= 0 && full[p + 1] {
             labels[p + 1] = label;
             queue.push(p + 1);
         }
@@ -130,7 +134,7 @@ fn trace_regions(
     let mut first = vec![0usize; slots];
     let mut score_sums = vec![0f64; slots];
     for (p, &id) in labels.iter().enumerate() {
-        if id == 0 {
+        if id <= 0 {
             continue;
         }
         let id = id as usize;
@@ -187,10 +191,14 @@ pub(crate) fn expand_detector_logits(
     let size = width.checked_mul(height).ok_or_else(|| {
         OronoError::Inference(format!("detector map size overflows: {width}x{height}"))
     })?;
-    if logits.len() != size * CHANNELS {
+    let values = size.checked_mul(CHANNELS).ok_or_else(|| {
+        OronoError::Inference(format!(
+            "detector map size overflows: {width}x{height}x{CHANNELS}"
+        ))
+    })?;
+    if logits.len() != values {
         return Err(OronoError::Inference(format!(
-            "unexpected koume text_logits length: expected {}, got {}",
-            size * CHANNELS,
+            "unexpected koume text_logits length: expected {values}, got {}",
             logits.len()
         )));
     }
@@ -318,6 +326,50 @@ mod tests {
         assert_eq!(labels[5 * w + 2], 1);
         assert_eq!(labels[5 * w + 4], 2);
         assert_eq!(labels[5 * w + 3], 1);
+    }
+
+    #[test]
+    fn undersized_core_pixels_are_still_absorbed_by_a_larger_label() {
+        // A single-pixel core below `min_area` sits in the same full region as
+        // a valid core. It must not be reported as its own label, and the
+        // expansion must still be able to claim its pixels.
+        let (w, h) = (12usize, 8usize);
+        let mut full = vec![false; w * h];
+        let mut core = vec![false; w * h];
+        for y in 1..7 {
+            for x in 1..11 {
+                full[y * w + x] = true;
+            }
+        }
+        for y in 2..6 {
+            for x in 2..4 {
+                core[y * w + x] = true;
+            }
+        }
+        core[3 * w + 9] = true;
+        let (labels, count) = expand_labels(&full, &core, w, h, 4);
+        assert_eq!(count, 1);
+        assert!(labels.iter().all(|&label| label >= 0));
+        assert_eq!(
+            labels[7 * w + 10],
+            0,
+            "outside the full mask stays unlabelled"
+        );
+        for y in 1..7 {
+            for x in 1..11 {
+                assert_eq!(labels[y * w + x], 1, "({x},{y}) must be expanded");
+            }
+        }
+    }
+
+    #[test]
+    fn overflowing_detector_map_dimensions_are_rejected_without_panicking() {
+        // `width * height` fits in `usize`, but the two-channel count overflows.
+        let width = usize::MAX / 2 + 1;
+        let err = expand_detector_logits(&[], &[], width, 1, 0.5, 1).unwrap_err();
+        assert!(matches!(err, OronoError::Inference(_)), "{err:?}");
+        let err = expand_detector_logits(&[], &[], usize::MAX, 2, 0.5, 1).unwrap_err();
+        assert!(matches!(err, OronoError::Inference(_)), "{err:?}");
     }
 
     #[test]

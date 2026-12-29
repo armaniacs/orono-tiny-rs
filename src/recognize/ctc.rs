@@ -53,6 +53,18 @@ pub(crate) fn greedy_decode(
     Ok((text, mean.clamp(0.0, 1.0)))
 }
 
+/// Logit gap below which a `exp(l - max)` term is too small to affect the
+/// softmax denominator at `f32` precision.
+///
+/// Every row has a largest term of `exp(0) = 1`, so the total omitted weight is
+/// at most `VOCAB_SIZE * exp(SOFTMAX_EXP_CUTOFF)` (`8708 * exp(-28) < 6.1e-9`),
+/// far below half an `f32` ULP relative to the denominator. Skipping those
+/// terms avoids most of the 8,708 `exp` calls for peaked recognizer logits while
+/// keeping the confidence within the same four-ULP bound as the `f32::exp`
+/// error. The equivalence test pins that bound, including rows whose tail falls
+/// below the cutoff.
+const SOFTMAX_EXP_CUTOFF: f32 = -28.0;
+
 /// Probability of the argmax class: `1 / sum(exp(l - max))`, safe for extreme logits.
 ///
 /// `f32::exp` is sufficient here because this value only feeds the confidence,
@@ -65,7 +77,13 @@ pub(crate) fn greedy_decode(
 /// A guard keeps the probability finite for extreme finite logits; non-finite
 /// logits are rejected by [`greedy_decode`] before this function is called.
 fn max_softmax_probability(row: &[f32], max: f32) -> f64 {
-    let sum: f64 = row.iter().map(|&l| f64::from((l - max).exp())).sum();
+    let mut sum = 0.0f64;
+    for &l in row {
+        let diff = l - max;
+        if diff >= SOFTMAX_EXP_CUTOFF {
+            sum += f64::from(diff.exp());
+        }
+    }
     let p = 1.0 / sum;
     if p.is_finite() {
         p
@@ -316,6 +334,38 @@ pub(crate) mod tests {
             optimized_time / 20,
             reference_time.as_secs_f64() / optimized_time.as_secs_f64(),
         );
+    }
+
+    #[test]
+    fn skipped_softmax_tail_stays_within_the_four_ulp_bound() {
+        let vocab = test_vocab();
+        // Peaked rows where most of the vocabulary is far below the maximum, so
+        // the cutoff path is actually taken.
+        for tail in [-29.0f32, -40.0, -100.0, -1e30] {
+            for count in [1usize, 1_000, VOCAB_SIZE] {
+                let mut row = vec![-1e30f32; VOCAB_SIZE];
+                row[7] = 0.0;
+                for (index, value) in row.iter_mut().enumerate().take(count) {
+                    if index != 7 {
+                        *value = tail;
+                    }
+                }
+                let (text, confidence) = greedy_decode(&row, 1, VOCAB_SIZE, &vocab).unwrap();
+                let (reference_text, reference_confidence) =
+                    reference_greedy_decode(&row, 1, VOCAB_SIZE, &vocab);
+                assert_eq!(text, reference_text, "tail={tail} count={count}");
+                let delta = (f64::from(confidence) - f64::from(reference_confidence)).abs();
+                let bound = ulp_bound(
+                    f64::from(confidence)
+                        .abs()
+                        .max(f64::from(reference_confidence).abs()),
+                );
+                assert!(
+                    delta <= bound,
+                    "tail={tail} count={count}: {confidence} vs {reference_confidence} (delta {delta}, bound {bound})"
+                );
+            }
+        }
     }
 
     #[test]

@@ -237,6 +237,9 @@ fn box_points(frame: &Frame) -> [P; 4] {
 pub(crate) fn canvas_quad(polygon: &[P], bbox: [f32; 4]) -> [P; 4] {
     let [x0, y0, x1, y1] = bbox;
     let fallback = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    if polygon.is_empty() {
+        return fallback;
+    }
     let boundary = hull(polygon);
     if boundary.len() <= 2 {
         return fallback;
@@ -371,6 +374,11 @@ mod tests {
         assert_eq!(
             canvas_quad(&two, [1.0, 1.0, 4.0, 4.0]),
             [[1.0, 1.0], [4.0, 1.0], [4.0, 4.0], [1.0, 4.0]]
+        );
+        let empty: [[f32; 2]; 0] = [];
+        assert_eq!(
+            canvas_quad(&empty, [1.0, 2.0, 3.0, 4.0]),
+            [[1.0, 2.0], [3.0, 2.0], [3.0, 4.0], [1.0, 4.0]]
         );
     }
 

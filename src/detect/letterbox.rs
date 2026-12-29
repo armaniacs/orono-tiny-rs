@@ -289,6 +289,11 @@ fn build_detector_inputs_with_workers(
             rgb.len()
         )));
     }
+    if width == 0 || height == 0 || size == 0 {
+        return Err(OronoError::Inference(format!(
+            "detector input requires non-zero dimensions, got {width}x{height} into {size}x{size}"
+        )));
+    }
     let workers = workers.max(1);
     let geometry = letterbox_geometry(height, width, size);
     let (nh, nw) = (geometry.nh, geometry.nw);
@@ -364,6 +369,22 @@ mod tests {
             assert!(matches!(result, Err(OronoError::Inference(_))), "len={len}");
         }
         assert!(build_detector_inputs(&[0u8; 4 * 3 * 3], 4, 3, 64).is_ok());
+    }
+
+    #[test]
+    fn zero_sized_inputs_are_rejected_instead_of_dividing_by_zero() {
+        for (width, height, size) in [
+            (0usize, 0usize, 1024usize),
+            (0, 4, 64),
+            (4, 0, 64),
+            (4, 4, 0),
+        ] {
+            let result = build_detector_inputs(&[], width, height, size);
+            assert!(
+                matches!(result, Err(OronoError::Inference(_))),
+                "{width}x{height} into {size}"
+            );
+        }
     }
 
     /// FNV-1a over raw bytes, used to pin whole-buffer outputs bit for bit.

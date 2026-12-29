@@ -39,7 +39,10 @@ pub(crate) fn contour_for_label(
     let mut first_next: Option<usize> = None;
     let mut chain: Vec<(i32, i32, usize)> = Vec::new();
     // Guards against non-terminating walks on malformed label maps.
-    let max_steps = width * height * 8 + 16;
+    let max_steps = width
+        .saturating_mul(height)
+        .saturating_mul(8)
+        .saturating_add(16);
     loop {
         if chain.len() > max_steps {
             return Vec::new();

@@ -365,6 +365,37 @@ fn oversized_body_is_aborted_and_part_removed() {
 }
 
 #[test]
+fn official_asset_download_uses_its_own_limit_not_the_largest_limit() {
+    let dir = temp_cache_dir("vocab_limit");
+    // The official vocab cap is 8 MiB even though the largest official asset
+    // (the ONNX models) allows 64 MiB.
+    let declared_len = 8 * 1024 * 1024 + 1;
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/resolve/pinned-rev/vocab.json".to_string(),
+        MockResponse::Truncated {
+            declared_len,
+            body: vec![b'['; 16],
+        },
+    );
+    let server = MockServer::start(routes);
+    let err =
+        ensure_assets_from_base_url(&dir, &server.base_url, &[("vocab.json", &"0".repeat(64))])
+            .unwrap_err();
+    match &err {
+        OronoError::Download(message) => {
+            assert!(
+                message.contains("8388608 byte limit"),
+                "vocab.json must be capped at 8 MiB: {message}"
+            );
+        }
+        other => panic!("expected Download error, got {other:?}"),
+    }
+    assert!(part_files(&dir).is_empty(), "{:?}", part_files(&dir));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn redirect_to_disallowed_host_is_rejected_and_nothing_saved() {
     let dir = temp_cache_dir("badredirect");
     let hash = sha256_hex(b"x");

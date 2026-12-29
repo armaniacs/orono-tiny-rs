@@ -250,9 +250,14 @@ fn decode_batch_output(
         .collect();
     let decoded = map_ordered(&decode_jobs, parallelism, |(slot, index)| {
         let row = &logits[slot * steps * VOCAB_SIZE..(slot + 1) * steps * VOCAB_SIZE];
-        // Unrectified lines are never batched, so a batched index has a frame
-        // count; `unwrap_or(0)` keeps the pre-existing defensive default.
-        let original_frames = crop_frames[*index].unwrap_or(0);
+        // Unrectified lines are never batched, so a batched index must have a
+        // frame count; report a broken invariant instead of silently decoding
+        // the line as empty text.
+        let original_frames = crop_frames[*index].ok_or_else(|| {
+            OronoError::Inference(format!(
+                "line {index} has no rectified crop for batch decoding"
+            ))
+        })?;
         // Bucket padding makes `steps` larger than `original_frames`; fewer
         // steps than the line has frames would silently drop its tail.
         if steps < original_frames {
@@ -426,26 +431,29 @@ fn recognize_lines_on_page_with_options(
     }
     let page = prepared.as_rgb_page();
     let (width, height) = (page.width, page.height);
-    validate_lines(width, height, lines, options.budget.retained)?;
+    // Compute each line's geometry once and share it between validation and the
+    // warp. Only an enabled ruby filter changes the line set afterwards.
+    let geometries = line_geometries(width, height, lines);
+    validate_lines_with_geometry(width, height, lines, &geometries, options.budget.retained)?;
 
     let filtered_lines;
-    let lines = if config.exclude_ruby_lines {
-        filtered_lines = crate::ruby::retain_non_ruby(lines);
-        &filtered_lines[..]
-    } else {
-        lines
-    };
-    if lines.is_empty() {
-        return Ok(Vec::new());
-    }
+    let filtered_geometries;
+    let (lines, geometries): (&[DetectedLine], &[Option<rectify::CropGeometry>]) =
+        if config.exclude_ruby_lines {
+            filtered_lines = crate::ruby::retain_non_ruby(lines);
+            if filtered_lines.is_empty() {
+                return Ok(Vec::new());
+            }
+            filtered_geometries = line_geometries(width, height, &filtered_lines);
+            (&filtered_lines[..], &filtered_geometries[..])
+        } else {
+            (lines, &geometries[..])
+        };
     let parallelism = backend.recognizer_parallelism().max(1);
 
     let mut results: Vec<(String, f32)> = vec![(String::new(), 0.0); lines.len()];
-    // Compute each line's geometry once for the warp; validation above already
-    // checked the same lines before the ruby filter could change the set.
-    let geometries = line_geometries(width, height, lines);
     let jobs: Vec<(&DetectedLine, Option<rectify::CropGeometry>)> =
-        lines.iter().zip(geometries).collect();
+        lines.iter().zip(geometries.iter().copied()).collect();
     let mut crops: Vec<Option<rectify::RectifiedLine>> =
         map_ordered(&jobs, parallelism, |(_, geometry)| {
             Ok(if width == 0 || height == 0 {

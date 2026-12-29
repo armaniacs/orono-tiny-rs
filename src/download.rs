@@ -454,7 +454,7 @@ pub(crate) fn ensure_assets_with_max_bytes_and_part_path(
             &dest,
             filename,
             expected_sha256,
-            max_bytes,
+            limit_for(filename),
             next_part_path,
         )?;
     }
@@ -671,7 +671,7 @@ fn download_and_verify_one(
         });
     }
 
-    install_part(&part_path, dest, expected_sha256, |from, to| {
+    install_part(&part_path, dest, expected_sha256, max_bytes, |from, to| {
         fs::rename(from, to)
     })?;
     // The verified file was renamed away; disarm so a later file placed at the old
@@ -687,6 +687,7 @@ fn install_part<F>(
     part_path: &Path,
     dest: &Path,
     expected_sha256: &str,
+    max_bytes: u64,
     rename: F,
 ) -> Result<(), OronoError>
 where
@@ -697,9 +698,9 @@ where
         Err(e) => e,
     };
     // On Windows, `rename` fails if `dest` exists. A valid file placed by another process
-    // is kept untouched; only a stale or corrupt `dest` is replaced.
-    // The destination is one of our assets, so the official cap applies here.
-    if cached_file_valid(dest, expected_sha256, AssetByteLimits::OFFICIAL.max_bytes()) {
+    // is kept untouched; only a stale or corrupt `dest` is replaced. Use the
+    // asset's own cap so a coincidentally matching oversized file is not trusted.
+    if cached_file_valid(dest, expected_sha256, max_bytes) {
         return Ok(());
     }
     if dest.exists() {
@@ -1209,20 +1210,27 @@ mod tests {
         fs::write(&dest, b"stale").unwrap();
 
         let calls = Cell::new(0);
-        let err = install_part(&part, &dest, &sha256_hex(b"new"), |_, _| {
+        let err = install_part(&part, &dest, &sha256_hex(b"new"), 3, |_, _| {
             calls.set(calls.get() + 1);
             Err(io::Error::other(format!("fail-{}", calls.get())))
         })
         .unwrap_err();
         assert!(err.to_string().contains("fail-2"), "{err}");
 
-        // A valid dest placed by another process must survive.
+        // A valid dest placed by another process must survive when it fits the cap.
         fs::write(&dest, b"new").unwrap();
-        let ok = install_part(&part, &dest, &sha256_hex(b"new"), |_, _| {
+        let ok = install_part(&part, &dest, &sha256_hex(b"new"), 3, |_, _| {
             Err(io::Error::other("busy"))
         });
         assert!(ok.is_ok());
         assert_eq!(fs::read(&dest).unwrap(), b"new");
+
+        // A matching digest does not make an oversized dest acceptable.
+        let err = install_part(&part, &dest, &sha256_hex(b"new"), 2, |_, _| {
+            Err(io::Error::other("busy"))
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("busy"), "{err}");
 
         let _ = fs::remove_dir_all(&dir);
     }

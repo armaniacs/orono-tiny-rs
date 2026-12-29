@@ -60,14 +60,13 @@ fn geometry(line: &DetectedLine) -> Option<Geometry> {
     if !center[0].is_finite() || !center[1].is_finite() {
         return None;
     }
-    let along: Vec<f32> = q
-        .iter()
-        .map(|point| dot(sub(*point, center), axis))
-        .collect();
-    let across: Vec<f32> = q
-        .iter()
-        .map(|point| dot(sub(*point, center), normal))
-        .collect();
+    let mut along = [0f32; 4];
+    let mut across = [0f32; 4];
+    for (index, point) in q.iter().enumerate() {
+        let offset = sub(*point, center);
+        along[index] = dot(offset, axis);
+        across[index] = dot(offset, normal);
+    }
     if along.iter().chain(&across).any(|value| !value.is_finite()) {
         return None;
     }

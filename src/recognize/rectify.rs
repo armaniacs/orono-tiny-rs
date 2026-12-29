@@ -188,6 +188,16 @@ pub(crate) fn is_degenerate(quad: &[[f32; 2]; 4], orientation: Orientation) -> b
     crop_geometry(quad, orientation).is_some_and(|geometry| geometry.is_singular())
 }
 
+/// Converts one RGB pixel at `offset` to 15-bit BT.601 gray (0..=255).
+#[inline]
+fn rgb_gray_u32(rgb: &[u8], offset: usize) -> u32 {
+    (9798 * u32::from(rgb[offset])
+        + 19235 * u32::from(rgb[offset + 1])
+        + 3735 * u32::from(rgb[offset + 2])
+        + 16384)
+        >> 15
+}
+
 /// Samples the tightly packed RGB8 page with 5-bit bilinear weights.
 ///
 /// Each in-bounds neighbor is converted to BT.601 gray with the same 15-bit
@@ -198,22 +208,32 @@ fn bilinear_fixed_rgb(rgb: &[u8], width: usize, height: usize, sx: i64, sy: i64)
     let fy = (sy & 31) as u32;
     let x = sx >> 5;
     let y = sy >> 5;
+    let dx = 32 - fx;
+    let dy = 32 - fy;
+    // Interior samples (the common case for real line crops) have all four
+    // neighbors in bounds; skip the four per-neighbor checks and row multiplies.
+    if x >= 0 && y >= 0 && x + 1 < width as i64 && y + 1 < height as i64 {
+        let offset = (y as usize * width + x as usize) * 3;
+        let row_stride = width * 3;
+        let top_left = rgb_gray_u32(rgb, offset);
+        let top_right = rgb_gray_u32(rgb, offset + 3);
+        let bottom_left = rgb_gray_u32(rgb, offset + row_stride);
+        let bottom_right = rgb_gray_u32(rgb, offset + row_stride + 3);
+        return (top_left * dx * dy
+            + top_right * fx * dy
+            + bottom_left * dx * fy
+            + bottom_right * fx * fy
+            + 512)
+            >> 10;
+    }
     let read = |xx: i64, yy: i64| -> u32 {
         if xx < 0 || xx >= width as i64 || yy < 0 || yy >= height as i64 {
             255
         } else {
             let offset = (yy as usize * width + xx as usize) * 3;
-            u32::from(
-                ((9798 * u32::from(rgb[offset])
-                    + 19235 * u32::from(rgb[offset + 1])
-                    + 3735 * u32::from(rgb[offset + 2])
-                    + 16384)
-                    >> 15) as u8,
-            )
+            rgb_gray_u32(rgb, offset)
         }
     };
-    let dx = 32 - fx;
-    let dy = 32 - fy;
     (read(x, y) * dx * dy
         + read(x + 1, y) * fx * dy
         + read(x, y + 1) * dx * fy
