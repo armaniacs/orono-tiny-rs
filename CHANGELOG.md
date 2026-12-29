@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-30
+
+No breaking API changes. Internal performance and robustness round with a denser-page batching change. Release comparison against v0.2.8 confirmed identical text, line counts, and CER on all 46 evaluated pages (`docs/eval/2026-12-30-release-comparison-0.2.9.md`). On the 127-line long-line set, page median fell from 1102.8 to 565.7 ms (-48.7%), recognizer median from 865.1 to 328.0 ms (-62.1%), and peak RSS from 495.2 to 405.5 MiB (-18.1%).
+
+### Changed
+
+- **密なページの認識バッチを並列実行できるよう分割**: 同一形状グループが 256 MiB の inflight 予算で 1 リクエストに直列化されるときだけ、並列度ぶんのリクエストが予算に収まるようバッチを分割するようにしました。すでに並列実行できているグループと小さい混在長グループは従来のバッチ構成を維持します。127 行頁の計測ではページ中央値 -48.7%、認識中央値 -62.1%、ピーク RSS -18.1% で、全 46 ページの出力が一致しました。
+- **CTC デコードの softmax 計算を高速化**: 寄与が `f32` 精度未満の logit 項（最大値との差が -28 未満）を `exp` 計算から除外しました。省略総和の上限は `8708 * exp(-28) < 6.1e-9` で、既存の 4 ULP 許容差テストに加えてカットオフ経路専用のテストで誤差上限を固定しています。
+- **行 crop の RGB 双一次サンプリングに内部画素の高速経路を追加**: 4 近傍すべてが画像内にある一般的な画素では境界チェックと行アドレス計算を省略し、外部画素や端では従来経路を使います。従来の全ページグレー変換参照とのビット一致テストは維持しています。
+- **行ジオメトリの射影行列計算を 1 回に共有**: 認識パイプラインで検証と warp が別々に行っていた `CropGeometry` 計算を共有し、既定設定での重複求解をなくしました。
+- **PSE の `seeded` 配列を廃止**: 訪問済みコア画素をラベル配列の `-1` センチネルで表し、1 MB の `Vec<bool>` を削除しました。`expand_labels` は `-1` を未ラベルと同じく拡張対象として扱い、領域抽出結果は従来と同じです。
+- **モデルファイル読み込みの再確保を削減**: `from_dir` が `metadata.len()` を上限内の容量ヒントとして使い、複数 MB のモデル読み込み時の `Vec` 再確保を減らしました。あわせてルビ幾何計算の一時 `Vec` を固定配列にしました。
+
+### Fixed
+
+- **極端な入力寸法での panic を防止**: `expand_detector_logits` の 2 チャネル乗算と `contour_for_label` の歩数上限を checked / saturating 演算にし、letterbox の 0 寸法・0 サイズ入力と `canvas_quad` の空 polygon は panic せずフォールバックまたは `Inference` エラーを返します。
+- **欠落 crop の黙殺を防止**: `decode_batch_output` で行の frame 数が欠けている場合に `unwrap_or(0)` で空文字として扱わず、`Inference` エラーとして報告します。
+- **download の資産単位上限をダウンロード本文にも適用**: 公式 `vocab.json` の取得が他資産の 64 MiB 上限ではなく自身の 8 MiB 上限で中断されるようにし、`install_part` の既存ファイル検証も同じ上限を使うようにしました。上限超過の `vocab.json` がキャッシュに残り後続ロードが毎回失敗する経路を塞ぎました。
+
 ## [0.2.8] - 2026-12-23
 
 No breaking API changes. Internal-only round: page preparation borrows RGB8 inputs, temporary buffers are released earlier, and the largest modules are split by responsibility. Public APIs, normal output, and error order are unchanged. Release comparison against v0.2.7 confirmed identical text, line counts, and CER on all 46 evaluated pages (`docs/eval/2026-12-23-release-comparison-0.2.8.md`).
