@@ -1073,7 +1073,7 @@ figcaption {
 
 .compare-row {
   display: grid;
-  grid-template-columns: 3.9rem minmax(0, 1fr) auto;
+  grid-template-columns: 3.9rem minmax(0, 1fr) 5.4rem;
   align-items: center;
   gap: 0.55rem;
 }
@@ -1118,10 +1118,19 @@ figcaption {
   white-space: nowrap;
 }
 
-.compare-value em {
-  margin-left: 0.35em;
+.compare-change {
+  margin: 0.8rem 0 0;
+  padding: 0.65rem 0 0 calc(3.9rem + 0.55rem);
+  border-top: 1px solid rgba(244, 241, 233, 0.12);
   color: var(--accent-bright);
-  font-style: normal;
+  font-family: var(--mono);
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.compare-change span {
+  margin-left: 0.3em;
+  color: var(--on-ink-soft);
 }
 
 .parallel-diagram {
@@ -1620,6 +1629,10 @@ figcaption {
   .compare-value {
     grid-column: 2;
     text-align: left;
+  }
+
+  .compare-change {
+    padding-left: 0;
   }
 
   .batch-grid {
