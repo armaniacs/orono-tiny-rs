@@ -50,21 +50,21 @@ tabs.forEach((tab) => {
   });
 });
 
-// Benchmarks: grow the bars when the section enters the viewport.
-const bench = document.querySelector('.bench');
-if (bench && 'IntersectionObserver' in window) {
+// Benchmarks: grow the bars when each benchmark section enters the viewport.
+const benches = document.querySelectorAll('.bench');
+if (benches.length && 'IntersectionObserver' in window) {
   const observer = new IntersectionObserver(
     (entries) => {
       entries.forEach((entry) => {
         if (entry.isIntersecting) {
-          bench.classList.add('is-visible');
-          observer.disconnect();
+          entry.target.classList.add('is-visible');
+          observer.unobserve(entry.target);
         }
       });
     },
     { threshold: 0.3 },
   );
-  observer.observe(bench);
-} else if (bench) {
-  bench.classList.add('is-visible');
+  benches.forEach((bench) => observer.observe(bench));
+} else {
+  benches.forEach((bench) => bench.classList.add('is-visible'));
 }

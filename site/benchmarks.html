@@ -128,6 +128,113 @@
       </div>
     </section>
 
+    <section class="section bench dense-pages" id="dense-pages" aria-labelledby="dense-title">
+      <div class="wrap">
+        <p class="meta">v0.2.9 · Dense-page parallelism</p>
+        <h2 id="dense-title">127 行の密なページを、<br>約 2 倍速く。</h2>
+        <p class="lead">これまで 1 つの大きな認識バッチが <code>256 MiB</code> の inflight 予算を使い切り、密集したページの推論は直列化していました。v0.2.9 は、予算で直列化される同一形状のグループだけを、並列度ぶんのリクエストが予算に収まるよう分割します。同じ予算のまま 4 バッチを並列実行し、127 行ページではページ中央値が <strong>-48.7%</strong>、認識中央値が <strong>-62.1%</strong>、ピーク RSS も <strong>-18.1%</strong> になりました。</p>
+
+        <div class="dense-stats" role="list" aria-label="127 行ページの v0.2.8 から v0.2.9 への変化">
+          <article class="dense-stat" role="listitem">
+            <p class="dense-stat-value">565.7 <span>ms</span></p>
+            <p class="dense-stat-delta">-48.7% <span>· 約 1.95 倍速</span></p>
+            <p class="dense-stat-label">ページ中央値（v0.2.8: 1102.8 ms）</p>
+          </article>
+          <article class="dense-stat" role="listitem">
+            <p class="dense-stat-value">328.0 <span>ms</span></p>
+            <p class="dense-stat-delta">-62.1% <span>· 約 2.64 倍速</span></p>
+            <p class="dense-stat-label">認識中央値（v0.2.8: 865.1 ms）</p>
+          </article>
+          <article class="dense-stat" role="listitem">
+            <p class="dense-stat-value">405.5 <span>MiB</span></p>
+            <p class="dense-stat-delta">-18.1%</p>
+            <p class="dense-stat-label">ピーク RSS（v0.2.8: 495.2 MiB）</p>
+          </article>
+        </div>
+
+        <h3 class="dense-subhead">v0.2.8 → v0.2.9 の比較</h3>
+        <div class="compare-bars" role="group" aria-label="127 行ページのページ時間・認識時間・ピーク RSS の比較バー">
+          <div class="compare-group">
+            <p class="compare-metric">ページ時間 <span>中央値</span></p>
+            <div class="compare-rows">
+              <div class="compare-row">
+                <span class="compare-version">v0.2.8</span>
+                <div class="compare-track"><div class="compare-fill compare-fill-base" style="--w: 100%"></div></div>
+                <span class="compare-value">1102.8 ms</span>
+              </div>
+              <div class="compare-row">
+                <span class="compare-version">v0.2.9</span>
+                <div class="compare-track"><div class="compare-fill compare-fill-new" style="--w: 51.3%"></div></div>
+                <span class="compare-value">565.7 ms <em>-48.7%</em></span>
+              </div>
+            </div>
+          </div>
+          <div class="compare-group">
+            <p class="compare-metric">認識時間 <span>中央値</span></p>
+            <div class="compare-rows">
+              <div class="compare-row">
+                <span class="compare-version">v0.2.8</span>
+                <div class="compare-track"><div class="compare-fill compare-fill-base" style="--w: 100%"></div></div>
+                <span class="compare-value">865.1 ms</span>
+              </div>
+              <div class="compare-row">
+                <span class="compare-version">v0.2.9</span>
+                <div class="compare-track"><div class="compare-fill compare-fill-new" style="--w: 37.9%"></div></div>
+                <span class="compare-value">328.0 ms <em>-62.1%</em></span>
+              </div>
+            </div>
+          </div>
+          <div class="compare-group">
+            <p class="compare-metric">ピーク RSS</p>
+            <div class="compare-rows">
+              <div class="compare-row">
+                <span class="compare-version">v0.2.8</span>
+                <div class="compare-track"><div class="compare-fill compare-fill-base" style="--w: 100%"></div></div>
+                <span class="compare-value">495.2 MiB</span>
+              </div>
+              <div class="compare-row">
+                <span class="compare-version">v0.2.9</span>
+                <div class="compare-track"><div class="compare-fill compare-fill-new" style="--w: 81.9%"></div></div>
+                <span class="compare-value">405.5 MiB <em>-18.1%</em></span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="parallel-diagram" role="group" aria-label="v0.2.8 は 1 バッチで直列、v0.2.9 は 4 バッチで並列">
+          <article class="parallel-pane">
+            <p class="parallel-tag">v0.2.8</p>
+            <h3>1 バッチに集約</h3>
+            <p class="parallel-desc"><code>32 行 × 32 frames</code> の 1 リクエストが <code>256 MiB</code> の予算をほぼ使い切り、<code>inflight window = 1</code> で直列実行。</p>
+            <div class="batch-stage" aria-hidden="true">
+              <div class="batch-block batch-block-before">32 行 × 32 frames（1 リクエスト）</div>
+            </div>
+            <p class="parallel-meter">並列度 1 / 同時リクエスト 1</p>
+          </article>
+
+          <div class="parallel-arrow" aria-hidden="true">
+            <span>同じ 256 MiB 予算のまま</span>
+            <strong>4 並列へ</strong>
+          </div>
+
+          <article class="parallel-pane">
+            <p class="parallel-tag">v0.2.9</p>
+            <h3>8 行 × 4 バッチに分割</h3>
+            <p class="parallel-desc"><code>32 行 × 32 frames</code> を <code>8 行</code> ずつ 4 バッチに分割し、4 リクエストが予算内で同時実行。</p>
+            <div class="batch-stage batch-grid" aria-hidden="true">
+              <div class="batch-block batch-block-after">8 行</div>
+              <div class="batch-block batch-block-after">8 行</div>
+              <div class="batch-block batch-block-after">8 行</div>
+              <div class="batch-block batch-block-after">8 行</div>
+            </div>
+            <p class="parallel-meter">並列度 4 / 同時リクエスト 4</p>
+          </article>
+        </div>
+
+        <p class="bench-note">検出時間は 237.4 → 238.9 ms（+0.6%）でほぼ不変、CER は 0.7489 のまま、127 行ページ 10/10・全 46 ページで出力が一致しました。すでに並列実行できているグループと小さい混在長グループは従来のバッチ構成を維持しています。合成 10 頁は -0.5%、32 行ページは -1.6% とほぼ横ばいで、密なページほど効きます。対象は <code>long_lines/set127_10</code>（127 行 × 10 頁、<code>--warmup 1 --runs 1</code>・3 ラウンド中央値）。詳細は <a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/docs/eval/2026-12-30-release-comparison-0.2.9.md">0.2.9 リリース比較</a> と <a href="https://github.com/armaniacs/orono-tiny-rs/blob/main/pbi/2026-12-30-00-backlog-rust-engineering-round.md">改善ラウンド台帳</a>。</p>
+      </div>
+    </section>
+
     <section class="section ort-compare" id="ort" aria-labelledby="ort-title">
       <div class="wrap">
         <h2 id="ort-title">v0.2.4 は、<br>ort より速いのか。</h2>
