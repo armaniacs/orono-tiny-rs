@@ -14,6 +14,40 @@ use tract_onnx::tract_core::ops::konst::Const;
 use tract_onnx::tract_core::ops::math;
 use tract_onnx::tract_core::ops::nn::{Reduce, Reducer};
 
+/// Runs `f(chunk_index, chunk)` over fixed-size chunks of `out`, using the
+/// installed tract executor pool when it has more than one thread and the
+/// output is large enough to amortize dispatch; otherwise runs serially.
+fn for_each_chunk_parallel<T: Send>(
+    out: &mut [T],
+    chunk_len: usize,
+    f: impl Fn(usize, &mut [T]) + Sync + Send,
+) {
+    debug_assert!(chunk_len > 0);
+    let serial = |out: &mut [T]| {
+        for (index, chunk) in out.chunks_mut(chunk_len).enumerate() {
+            f(index, chunk);
+        }
+    };
+    if out.len() <= chunk_len || out.len() < 65_536 {
+        serial(out);
+        return;
+    }
+    use rayon::prelude::*;
+    use tract_linalg::multithread::{current_tract_executor, Executor};
+    let parallel = |out: &mut [T]| {
+        out.par_chunks_mut(chunk_len)
+            .enumerate()
+            .for_each(|(index, chunk)| f(index, chunk));
+    };
+    match current_tract_executor() {
+        Executor::MultiThread(pool) if pool.current_num_threads() > 1 => {
+            pool.install(|| parallel(out));
+        }
+        Executor::RayonGlobal => parallel(out),
+        _ => serial(out),
+    }
+}
+
 /// Width of the gate/scale groups the activation reshapes its matmul into.
 const GROUPS: usize = 4;
 /// Output channels per group (`64 = 16 * 4`).
@@ -581,6 +615,663 @@ pub(super) fn reduce_max_axis3(model: &mut TypedModel) -> TractResult<usize> {
     Ok(candidates.len())
 }
 
+/// Fused NHWC-to-NCHW transpose, bias addition and ReLU for the detector's
+/// expand convolutions.
+mod transpose_bias_relu_op {
+    use super::for_each_chunk_parallel;
+    use tract_onnx::tract_core::internal::*;
+
+    /// `out[n, c, y, x] = max(x[n, y, x, c] + bias[c], 0.0)`.
+    ///
+    /// The bit-exactness of this single pass matches the tract graph it
+    /// replaces: `MoveAxis` only moves values, `Add` is a single f32 addition
+    /// per value, and `Max(_, +0.0)` is `f32::max(value, 0.0)` (the same
+    /// semantics as the unary ReLU rewrite).
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct TransposeBiasRelu;
+
+    impl Eq for TransposeBiasRelu {}
+
+    impl Op for TransposeBiasRelu {
+        fn name(&self) -> StaticName {
+            "TransposeBiasRelu".into()
+        }
+
+        tract_onnx::tract_core::op_as_typed_op!();
+    }
+
+    impl EvalOp for TransposeBiasRelu {
+        tract_onnx::tract_core::op_out_of_plan!();
+
+        fn eval(&self, _ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
+            ensure!(inputs.len() == 2, "TransposeBiasRelu expects 2 inputs");
+            let tensor = &inputs[0];
+            let bias_tensor = &inputs[1];
+            let shape = tensor.shape();
+            ensure!(
+                shape.len() == 4,
+                "TransposeBiasRelu expects a rank-4 input, got {shape:?}"
+            );
+            ensure!(
+                tensor.datum_type() == f32::datum_type()
+                    && bias_tensor.datum_type() == f32::datum_type(),
+                "TransposeBiasRelu expects f32 tensors"
+            );
+            let (n, h, w, c) = (shape[0], shape[1], shape[2], shape[3]);
+            ensure!(
+                (n, h, w, c).0 > 0 && h > 0 && w > 0 && c > 0,
+                "TransposeBiasRelu expects non-empty dimensions, got {shape:?}"
+            );
+            let src_ram = tensor.try_as_plain_ram()?;
+            let src = src_ram.as_slice::<f32>()?;
+            let bias_ram = bias_tensor.try_as_plain_ram()?;
+            let bias = bias_ram.as_slice::<f32>()?;
+            ensure!(
+                bias.len() == c,
+                "TransposeBiasRelu bias length {} does not match channel count {c}",
+                bias.len()
+            );
+            let mut output = unsafe { Tensor::uninitialized::<f32>(&[n, c, h, w])? };
+            {
+                let mut dst_ram = output.try_as_plain_ram_mut()?;
+                let dst = dst_ram.as_slice_mut::<f32>()?;
+                let hw = h * w;
+                // Output channel planes are `hw * 4` bytes apart. On the shipped
+                // 256x256 tensor that is 256 KiB, so every channel plane maps to
+                // the same L1 set: walk channels in small blocks (<= 8 cache
+                // lines per set) and 16-pixel tiles (one cache line per plane)
+                // while the matching source tile stays in L1, instead of
+                // streaming all 64 planes at once. Channel tasks are aligned to
+                // 16 channels (one cache line of the source pixel) so parallel
+                // workers never share a source cache line.
+                const PIXEL_TILE: usize = 16;
+                const ROW_BLOCK: usize = 8;
+                const PAR_CHUNK_ROWS: usize = 16;
+                let total_rows = n * c;
+                let process_rows = |first_row: usize, rows: &mut [f32]| {
+                    let row_count = rows.len() / hw;
+                    let mut p0 = 0;
+                    while p0 < hw {
+                        let len = PIXEL_TILE.min(hw - p0);
+                        let mut r0 = 0;
+                        while r0 < row_count {
+                            let r_end = (r0 + ROW_BLOCK).min(row_count);
+                            for r in r0..r_end {
+                                let global_row = first_row + r;
+                                let batch = global_row / c;
+                                let ch = global_row % c;
+                                let b = bias[ch];
+                                let src_batch = &src[batch * hw * c..(batch + 1) * hw * c];
+                                let dst_row = &mut rows[r * hw + p0..r * hw + p0 + len];
+                                let base = p0 * c + ch;
+                                for (i, out) in dst_row.iter_mut().enumerate() {
+                                    let value = src_batch[base + i * c] + b;
+                                    *out = value.max(0.0);
+                                }
+                            }
+                            r0 = r_end;
+                        }
+                        p0 += len;
+                    }
+                };
+                let chunk_rows = PAR_CHUNK_ROWS.min(total_rows);
+                for_each_chunk_parallel(dst, chunk_rows * hw, |index, chunk| {
+                    process_rows(index * chunk_rows, chunk);
+                });
+            }
+            Ok(tvec!(output.into_tvalue()))
+        }
+    }
+
+    impl TypedOp for TransposeBiasRelu {
+        tract_onnx::tract_core::as_op!();
+
+        fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
+            ensure!(inputs.len() == 2, "TransposeBiasRelu expects 2 input facts");
+            let shape = &inputs[0].shape;
+            ensure!(
+                shape.len() == 4,
+                "TransposeBiasRelu expects a rank-4 input, got {shape:?}"
+            );
+            Ok(tvec!(f32::datum_type().fact([
+                shape[0].clone(),
+                shape[3].clone(),
+                shape[1].clone(),
+                shape[2].clone(),
+            ])))
+        }
+    }
+}
+
+/// Replaces `MoveAxis(3 -> 1)` followed by r `Add(bias)` + `Max(+0.0)` (the
+/// detector's fused `OptBinChain(Add+Max)`) with [`TransposeBiasRelu`].
+///
+/// Only the exact shipped shape pattern is matched: rank-4 f32 NHWC input,
+/// a `[1, C, 1, 1]` f32 constant bias, and a `+0.0` scalar zero constant. The
+/// rewrite fuses a 16 MiB layout copy and a 16 MiB bias+ReLU pass into one
+/// pass, with bit-identical values. Returns how many nodes were rewritten.
+pub(super) fn fuse_expand_transpose_bias_relu(model: &mut TypedModel) -> TractResult<usize> {
+    use tract_onnx::tract_core::ops::binary::{OptBinChain, OptBinChainStep};
+
+    struct Candidate {
+        id: usize,
+        name: String,
+        source: OutletId,
+        bias: OutletId,
+    }
+
+    fn chain_steps(op: &OptBinChain) -> Option<bool> {
+        if op.steps.len() != 2 {
+            return None;
+        }
+        let is_add = |step: &OptBinChainStep| step.binop.is::<math::Add>();
+        let is_max = |step: &OptBinChainStep| step.binop.is::<math::Max>();
+        (is_add(&op.steps[0]) && is_max(&op.steps[1])).then_some(true)
+    }
+
+    let mut candidates = Vec::new();
+    for node in model.nodes() {
+        let Some(chain) = node.op_as::<OptBinChain>() else {
+            continue;
+        };
+        if chain_steps(chain).is_none() || node.inputs.len() != 3 {
+            continue;
+        }
+        let (chain_out, bias, zero) = (node.inputs[0], node.inputs[1], node.inputs[2]);
+        if !is_positive_zero_scalar(model, zero) {
+            continue;
+        }
+        let moved = model.node(chain_out.node);
+        if !matches!(moved.op_as::<AxisOp>(), Some(AxisOp::Move(3, 1))) {
+            continue;
+        }
+        if moved.outputs.len() != 1 || chain_out.slot != 0 || moved.inputs.len() != 1 {
+            continue;
+        }
+        let source = moved.inputs[0];
+        let Ok(source_fact) = model.outlet_fact(source) else {
+            continue;
+        };
+        if source_fact.datum_type != f32::datum_type() || source_fact.rank() != 4 {
+            continue;
+        }
+        let Some(dims) = source_fact.shape.as_concrete() else {
+            continue;
+        };
+        if dims.len() != 4 {
+            continue;
+        }
+        let (n, h, w, c) = (dims[0], dims[1], dims[2], dims[3]);
+        if n == 0 || h == 0 || w == 0 || c == 0 {
+            continue;
+        }
+        let Ok(bias_fact) = model.outlet_fact(bias) else {
+            continue;
+        };
+        if bias_fact.datum_type != f32::datum_type() || bias_fact.rank() != 4 {
+            continue;
+        }
+        if bias_fact.shape.as_concrete() != Some(&[1, c, 1, 1][..]) {
+            continue;
+        }
+        let is_bias_const = model.node(bias.node).op_as::<Const>().is_some_and(|konst| {
+            let val = konst.val();
+            val.datum_type() == f32::datum_type() && val.len() == c
+        });
+        if !is_bias_const {
+            continue;
+        }
+        let Ok(out_fact) = model.outlet_fact(chain_out) else {
+            continue;
+        };
+        if out_fact.shape.as_concrete() != Some(&[n, c, h, w][..]) {
+            continue;
+        }
+        candidates.push(Candidate {
+            id: node.id,
+            name: node.name.clone(),
+            source,
+            bias,
+        });
+    }
+    let mut rewritten = 0;
+    for candidate in &candidates {
+        let mut patch = TypedModelPatch::default();
+        let x = patch.tap_model(model, candidate.source)?;
+        let bias = patch.tap_model(model, candidate.bias)?;
+        let out = patch.wire_node(
+            format!("{}.transpose_bias_relu", candidate.name),
+            transpose_bias_relu_op::TransposeBiasRelu,
+            &[x, bias],
+        )?[0];
+        patch.shunt_outside(model, candidate.id.into(), out)?;
+        patch.apply(model)?;
+        rewritten += 1;
+    }
+    if rewritten > 0 {
+        model.compact()?;
+    }
+    Ok(rewritten)
+}
+
+/// Fused last-axis affine transform `out = (x * scale) + bias`.
+///
+/// The two operations keep their original order and rounding (a multiply
+/// followed by a separate add, never FMA), so every output bit matches the
+/// unfused graph while a single memory pass replaces two.
+mod last_axis_affine_op {
+    use tract_onnx::tract_core::internal::*;
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct LastAxisAffine;
+
+    impl Eq for LastAxisAffine {}
+
+    impl Op for LastAxisAffine {
+        fn name(&self) -> StaticName {
+            "LastAxisAffine".into()
+        }
+
+        tract_onnx::tract_core::op_as_typed_op!();
+    }
+
+    impl EvalOp for LastAxisAffine {
+        tract_onnx::tract_core::op_out_of_plan!();
+
+        fn eval(&self, _ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
+            ensure!(inputs.len() == 3, "LastAxisAffine expects 3 inputs");
+            let tensor = &inputs[0];
+            let scale_tensor = &inputs[1];
+            let bias_tensor = &inputs[2];
+            ensure!(
+                tensor.datum_type() == f32::datum_type()
+                    && scale_tensor.datum_type() == f32::datum_type()
+                    && bias_tensor.datum_type() == f32::datum_type(),
+                "LastAxisAffine expects f32 tensors"
+            );
+            let shape = tensor.shape();
+            ensure!(
+                !shape.is_empty(),
+                "LastAxisAffine expects a tensor with at least one axis"
+            );
+            let c = *shape.last().unwrap();
+            ensure!(c > 0, "LastAxisAffine expects a non-empty last axis");
+            let src_ram = tensor.try_as_plain_ram()?;
+            let src = src_ram.as_slice::<f32>()?;
+            let scale_ram = scale_tensor.try_as_plain_ram()?;
+            let scale = scale_ram.as_slice::<f32>()?;
+            let bias_ram = bias_tensor.try_as_plain_ram()?;
+            let bias = bias_ram.as_slice::<f32>()?;
+            ensure!(
+                scale.len() == c && bias.len() == c,
+                "LastAxisAffine parameter length mismatch: scale={} bias={} last axis={c}",
+                scale.len(),
+                bias.len()
+            );
+            let mut output = unsafe { Tensor::uninitialized::<f32>(shape)? };
+            {
+                let mut dst_ram = output.try_as_plain_ram_mut()?;
+                let dst = dst_ram.as_slice_mut::<f32>()?;
+                for (src_row, dst_row) in src.chunks_exact(c).zip(dst.chunks_exact_mut(c)) {
+                    affine_row(dst_row, src_row, scale, bias);
+                }
+            }
+            Ok(tvec!(output.into_tvalue()))
+        }
+    }
+
+    #[inline]
+    fn affine_row(dst: &mut [f32], src: &[f32], scale: &[f32], bias: &[f32]) {
+        #[cfg(target_arch = "aarch64")]
+        {
+            // SAFETY: NEON is mandatory on aarch64; all loads and stores stay
+            // within the equally long slices, and the tail is scalar.
+            unsafe {
+                affine_row_neon(dst, src, scale, bias);
+            }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        affine_row_scalar(dst, src, scale, bias);
+    }
+
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    #[inline]
+    fn affine_row_scalar(dst: &mut [f32], src: &[f32], scale: &[f32], bias: &[f32]) {
+        for ((out, &x), (&s, &b)) in dst.iter_mut().zip(src).zip(scale.iter().zip(bias.iter())) {
+            *out = (x * s) + b;
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    unsafe fn affine_row_neon(dst: &mut [f32], src: &[f32], scale: &[f32], bias: &[f32]) {
+        use std::arch::aarch64::{vaddq_f32, vld1q_f32, vmulq_f32, vst1q_f32};
+
+        let len = dst.len();
+        let mut i = 0;
+        while i + 4 <= len {
+            let x = vld1q_f32(src.as_ptr().add(i));
+            let s = vld1q_f32(scale.as_ptr().add(i));
+            let b = vld1q_f32(bias.as_ptr().add(i));
+            let y = vaddq_f32(vmulq_f32(x, s), b);
+            vst1q_f32(dst.as_mut_ptr().add(i), y);
+            i += 4;
+        }
+        if i < len {
+            affine_row_scalar(
+                &mut dst[i..len],
+                &src[i..len],
+                &scale[i..len],
+                &bias[i..len],
+            );
+        }
+    }
+
+    impl TypedOp for LastAxisAffine {
+        tract_onnx::tract_core::as_op!();
+
+        fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
+            ensure!(inputs.len() == 3, "LastAxisAffine expects 3 input facts");
+            Ok(tvec!(inputs[0].without_value()))
+        }
+    }
+}
+
+/// Replaces `Add(Mul(x, scale), bias)` with [`LastAxisAffine`] when `scale`
+/// and `bias` are f32 constants broadcast over every axis except the last.
+///
+/// Matches the detector's local-FFN LayerNorm affine pairs, which tract leaves
+/// as two separate broadcast passes. Both operands are read from constants, so
+/// the fused op keeps the original `(x * s) + b` order. Returns how many pairs
+/// were rewritten.
+pub(super) fn fuse_last_axis_affine(model: &mut TypedModel) -> TractResult<usize> {
+    struct Candidate {
+        id: usize,
+        name: String,
+        source: OutletId,
+        scale: OutletId,
+        bias: OutletId,
+    }
+
+    fn is_last_axis_param(
+        model: &TypedModel,
+        outlet: OutletId,
+        x_shape: &[usize],
+    ) -> Option<usize> {
+        let len = *x_shape.last()?;
+        let fact = model.outlet_fact(outlet).ok()?;
+        if fact.datum_type != f32::datum_type() {
+            return None;
+        }
+        let shape = fact.shape.as_concrete()?;
+        if shape.iter().product::<usize>() != len || shape.last().copied() != Some(len) {
+            return None;
+        }
+        if shape[..shape.len().saturating_sub(1)]
+            .iter()
+            .any(|&dim| dim != 1)
+        {
+            return None;
+        }
+        let is_const = model
+            .node(outlet.node)
+            .op_as::<Const>()
+            .is_some_and(|konst| {
+                let val = konst.val();
+                val.datum_type() == f32::datum_type() && val.len() == len
+            });
+        is_const.then_some(len)
+    }
+
+    let mut candidates = Vec::new();
+    for node in model.nodes() {
+        if bin_op_name(model, node.id).as_deref() != Some("Add") || node.inputs.len() != 2 {
+            continue;
+        }
+        let (mul_out, bias) = match (node.inputs[0], node.inputs[1]) {
+            (mul_out, bias) if bin_op_name(model, mul_out.node).as_deref() == Some("Mul") => {
+                (mul_out, bias)
+            }
+            (bias, mul_out) if bin_op_name(model, mul_out.node).as_deref() == Some("Mul") => {
+                (mul_out, bias)
+            }
+            _ => continue,
+        };
+        let mul_node = model.node(mul_out.node);
+        if mul_node.inputs.len() != 2 || mul_out.slot != 0 {
+            continue;
+        }
+        let out_fact = &node.outputs[0].fact;
+        if out_fact.datum_type != f32::datum_type() {
+            continue;
+        }
+        let Some(out_shape) = out_fact.shape.as_concrete() else {
+            continue;
+        };
+        let Some(&c) = out_shape.last() else {
+            continue;
+        };
+        if c == 0 || is_last_axis_param(model, bias, out_shape).is_none() {
+            continue;
+        }
+        let (x, scale) = match (mul_node.inputs[0], mul_node.inputs[1]) {
+            (x, scale) if is_last_axis_param(model, scale, out_shape).is_some() => (x, scale),
+            (scale, x) if is_last_axis_param(model, scale, out_shape).is_some() => (x, scale),
+            _ => continue,
+        };
+        let Ok(x_fact) = model.outlet_fact(x) else {
+            continue;
+        };
+        if x_fact.datum_type != f32::datum_type() || x_fact.shape.as_concrete() != Some(out_shape) {
+            continue;
+        }
+        candidates.push(Candidate {
+            id: node.id,
+            name: node.name.clone(),
+            source: x,
+            scale,
+            bias,
+        });
+    }
+    let mut rewritten = 0;
+    for candidate in &candidates {
+        let mut patch = TypedModelPatch::default();
+        let x = patch.tap_model(model, candidate.source)?;
+        let scale = patch.tap_model(model, candidate.scale)?;
+        let bias = patch.tap_model(model, candidate.bias)?;
+        let out = patch.wire_node(
+            format!("{}.affine", candidate.name),
+            last_axis_affine_op::LastAxisAffine,
+            &[x, scale, bias],
+        )?[0];
+        patch.shunt_outside(model, candidate.id.into(), out)?;
+        patch.apply(model)?;
+        rewritten += 1;
+    }
+    if rewritten > 0 {
+        model.compact()?;
+    }
+    Ok(rewritten)
+}
+
+/// Fused suffix-broadcast `select(mask, x, scalar)` (`Where` with a scalar
+/// fallback).
+///
+/// The mask repeats over the trailing axes of `x` (for example a
+/// `[1, 1, H, W]` validity mask applied to `[1, C, H, W]`), so one pass over
+/// the output selects either the input value or the scalar fallback.
+mod where_scalar_op {
+    use super::for_each_chunk_parallel;
+    use tract_onnx::tract_core::internal::*;
+
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct WhereScalar;
+
+    impl Eq for WhereScalar {}
+
+    impl Op for WhereScalar {
+        fn name(&self) -> StaticName {
+            "WhereScalar".into()
+        }
+
+        tract_onnx::tract_core::op_as_typed_op!();
+    }
+
+    impl EvalOp for WhereScalar {
+        tract_onnx::tract_core::op_out_of_plan!();
+
+        fn eval(&self, _ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
+            ensure!(inputs.len() == 3, "WhereScalar expects 3 inputs");
+            let mask_tensor = &inputs[0];
+            let x_tensor = &inputs[1];
+            let y_tensor = &inputs[2];
+            ensure!(
+                mask_tensor.datum_type() == bool::datum_type()
+                    && x_tensor.datum_type() == f32::datum_type()
+                    && y_tensor.datum_type() == f32::datum_type(),
+                "WhereScalar expects bool mask, f32 input and f32 scalar"
+            );
+            let mask_ram = mask_tensor.try_as_plain_ram()?;
+            let mask = mask_ram.as_slice::<bool>()?;
+            let x_ram = x_tensor.try_as_plain_ram()?;
+            let src = x_ram.as_slice::<f32>()?;
+            let y_ram = y_tensor.try_as_plain_ram()?;
+            let y_slice = y_ram.as_slice::<f32>()?;
+            ensure!(
+                !y_slice.is_empty(),
+                "WhereScalar fallback must have one value"
+            );
+            let fallback = y_slice[0];
+            let mask_len = mask.len();
+            ensure!(
+                mask_len > 0 && src.len().is_multiple_of(mask_len),
+                "WhereScalar mask length {mask_len} does not divide input length {}",
+                src.len()
+            );
+            let mut output = unsafe { Tensor::uninitialized::<f32>(x_tensor.shape())? };
+            {
+                let mut dst_ram = output.try_as_plain_ram_mut()?;
+                let dst = dst_ram.as_slice_mut::<f32>()?;
+                let process = |dst: &mut [f32], first_block: usize| {
+                    for (block_index, dst_block) in dst.chunks_mut(mask_len).enumerate() {
+                        let src_start = (first_block + block_index) * mask_len;
+                        let src_block = &src[src_start..src_start + mask_len];
+                        for ((out, &value), &keep) in
+                            dst_block.iter_mut().zip(src_block).zip(mask.iter())
+                        {
+                            *out = if keep { value } else { fallback };
+                        }
+                    }
+                };
+                // Every chunk starts at a whole number of mask periods and is a
+                // multiple of one period, so blocks stay aligned.
+                let total_blocks = src.len() / mask_len;
+                let blocks_per_chunk = total_blocks.div_ceil(4).max(1);
+                let chunk_len = blocks_per_chunk * mask_len;
+                for_each_chunk_parallel(dst, chunk_len, |index, chunk| {
+                    process(chunk, index * blocks_per_chunk);
+                });
+            }
+            Ok(tvec!(output.into_tvalue()))
+        }
+    }
+
+    impl TypedOp for WhereScalar {
+        tract_onnx::tract_core::as_op!();
+
+        fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
+            ensure!(inputs.len() == 3, "WhereScalar expects 3 input facts");
+            Ok(tvec!(inputs[1].without_value()))
+        }
+    }
+}
+
+/// Replaces `Iff(mask, x, scalar_const)` with [`WhereScalar`] when `mask` is a
+/// suffix broadcast of `x`'s shape and the fallback is a scalar f32 constant.
+///
+/// Matches the detector's validated-mask `Where` nodes (`[1,1,H,W]` mask over
+/// `[1,C,H,W]`). The selected values and the scalar fallback are unchanged, so
+/// the output is bit-identical. Returns how many nodes were rewritten.
+pub(super) fn fuse_where_scalar(model: &mut TypedModel) -> TractResult<usize> {
+    struct Candidate {
+        id: usize,
+        name: String,
+        mask: OutletId,
+        x: OutletId,
+        fallback: OutletId,
+    }
+
+    let mut candidates = Vec::new();
+    for node in model.nodes() {
+        if node.op().name() != "Iff" || node.inputs.len() != 3 {
+            continue;
+        }
+        let (mask, x, fallback) = (node.inputs[0], node.inputs[1], node.inputs[2]);
+        let is_fallback_scalar = model.node(fallback.node).op_as::<Const>().is_some_and(|k| {
+            let val = k.val();
+            val.datum_type() == f32::datum_type() && val.len() == 1
+        });
+        let (Ok(mask_fact), Ok(x_fact)) = (model.outlet_fact(mask), model.outlet_fact(x)) else {
+            continue;
+        };
+        if !is_fallback_scalar {
+            continue;
+        }
+        if mask_fact.datum_type != bool::datum_type()
+            || x_fact.datum_type != f32::datum_type()
+            || mask_fact.rank() != x_fact.rank()
+        {
+            continue;
+        }
+        let (Some(mask_shape), Some(x_shape)) =
+            (mask_fact.shape.as_concrete(), x_fact.shape.as_concrete())
+        else {
+            continue;
+        };
+        let Some(start) = mask_shape.iter().position(|&dim| dim != 1) else {
+            continue;
+        };
+        if mask_shape[start..] != x_shape[start..]
+            || x_shape.contains(&0)
+            || mask_shape.contains(&0)
+        {
+            continue;
+        }
+        if mask_shape[..start].iter().any(|&dim| dim != 1) {
+            continue;
+        }
+        if node.outputs[0].fact.datum_type != f32::datum_type() {
+            continue;
+        }
+        candidates.push(Candidate {
+            id: node.id,
+            name: node.name.clone(),
+            mask,
+            x,
+            fallback,
+        });
+    }
+    let mut rewritten = 0;
+    for candidate in &candidates {
+        let mut patch = TypedModelPatch::default();
+        let mask = patch.tap_model(model, candidate.mask)?;
+        let x = patch.tap_model(model, candidate.x)?;
+        let fallback = patch.tap_model(model, candidate.fallback)?;
+        let out = patch.wire_node(
+            format!("{}.where_scalar", candidate.name),
+            where_scalar_op::WhereScalar,
+            &[mask, x, fallback],
+        )?[0];
+        patch.shunt_outside(model, candidate.id.into(), out)?;
+        patch.apply(model)?;
+        rewritten += 1;
+    }
+    if rewritten > 0 {
+        model.compact()?;
+    }
+    Ok(rewritten)
+}
+
 /// Element-wise `max(x, 0.0)`, evaluated as `f32::max` exactly like `Max`.
 ///
 /// tract only picks its by-scalar `Max` kernel when it can prove the tensor has
@@ -1023,5 +1714,187 @@ mod tests {
             );
             assert_eq!(op_count(&model, "Max"), 1);
         }
+    }
+
+    fn edge_values(len: usize) -> Vec<f32> {
+        let mut values: Vec<f32> = (0..len)
+            .map(|i| ((i * 17 % 37) as f32 - 18.0) * 0.125)
+            .collect();
+        let edge = [
+            0.0f32,
+            -0.0,
+            f32::MIN_POSITIVE / 4.0,
+            -f32::MIN_POSITIVE / 4.0,
+            1.0e20,
+            -1.0e20,
+            0.5,
+            -0.5,
+        ];
+        for (slot, value) in values.iter_mut().zip(edge) {
+            *slot = value;
+        }
+        values
+    }
+
+    #[test]
+    fn transpose_bias_relu_matches_move_add_max_bit_for_bit() {
+        const N: usize = 1;
+        const H: usize = 3;
+        const W: usize = 5;
+        const C: usize = 4;
+        let bias_data = vec![-0.5f32, 0.0, 0.25, 2.0];
+        // Reference graph: MoveAxis then Add(bias) then Max(+0.0).
+        let reference_model = || -> TypedModel {
+            let mut model = TypedModel::default();
+            let x = model.add_source("x", f32::fact([N, H, W, C])).unwrap();
+            let bias = model
+                .add_const(
+                    "bias",
+                    Tensor::from_shape(&[1, C, 1, 1], &bias_data).unwrap(),
+                )
+                .unwrap();
+            let zero = model
+                .add_const(
+                    "zero",
+                    Tensor::from_shape(&[1, 1, 1, 1], &[0.0f32]).unwrap(),
+                )
+                .unwrap();
+            let moved = model.wire_node("moved", AxisOp::Move(3, 1), &[x]).unwrap()[0];
+            let added = model
+                .wire_node("added", math::add(), &[moved, bias])
+                .unwrap()[0];
+            let relu = model
+                .wire_node("relu", math::max(), &[added, zero])
+                .unwrap();
+            model.select_output_outlets(&relu).unwrap();
+            model
+        };
+        // Fused op directly on the original NHWC input and channel bias.
+        let fused_model = || -> TypedModel {
+            let mut model = TypedModel::default();
+            let x = model.add_source("x", f32::fact([N, H, W, C])).unwrap();
+            let bias = model
+                .add_const("bias", Tensor::from_shape(&[C], &bias_data).unwrap())
+                .unwrap();
+            let out = model
+                .wire_node(
+                    "fused",
+                    transpose_bias_relu_op::TransposeBiasRelu,
+                    &[x, bias],
+                )
+                .unwrap();
+            model.select_output_outlets(&out).unwrap();
+            model
+        };
+        let input = edge_values(N * H * W * C);
+        let run = |model: TypedModel| -> Vec<u32> {
+            let x = Tensor::from_shape(&[N, H, W, C], &input).unwrap();
+            let outputs = model
+                .into_optimized()
+                .unwrap()
+                .into_runnable()
+                .unwrap()
+                .run(tvec!(x.into()))
+                .unwrap();
+            let view = outputs[0].to_plain_array_view::<f32>().unwrap();
+            assert_eq!(view.shape(), &[N, C, H, W]);
+            view.iter().map(|v| v.to_bits()).collect()
+        };
+        assert_eq!(run(fused_model()), run(reference_model()));
+    }
+
+    #[test]
+    fn last_axis_affine_matches_mul_add_bit_for_bit() {
+        let shape = [2usize, 3, 4];
+        let c = 4usize;
+        let build = || -> TypedModel {
+            let mut model = TypedModel::default();
+            let x = model.add_source("x", f32::fact(shape)).unwrap();
+            let scale_data = vec![1.5f32, -0.25, 0.0, 3.0];
+            let bias_data = vec![0.125f32, -0.5, 2.0, 0.0];
+            let scale = model
+                .add_const(
+                    "scale",
+                    Tensor::from_shape(&[1, 1, c], &scale_data).unwrap(),
+                )
+                .unwrap();
+            let bias = model
+                .add_const("bias", Tensor::from_shape(&[1, 1, c], &bias_data).unwrap())
+                .unwrap();
+            let mul = model.wire_node("mul", math::mul(), &[x, scale]).unwrap()[0];
+            let add = model.wire_node("add", math::add(), &[mul, bias]).unwrap();
+            model.select_output_outlets(&add).unwrap();
+            model
+        };
+        let input = edge_values(shape.iter().product());
+        let run = |model: TypedModel| -> Vec<u32> {
+            let x = Tensor::from_shape(&shape, &input).unwrap();
+            let outputs = model
+                .into_optimized()
+                .unwrap()
+                .into_runnable()
+                .unwrap()
+                .run(tvec!(x.into()))
+                .unwrap();
+            outputs[0]
+                .to_plain_array_view::<f32>()
+                .unwrap()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect()
+        };
+        let reference = run(build());
+        let mut model = build();
+        assert_eq!(fuse_last_axis_affine(&mut model).unwrap(), 1);
+        assert_eq!(op_count(&model, "LastAxisAffine"), 1);
+        assert_eq!(run(model), reference);
+    }
+
+    #[test]
+    fn where_scalar_matches_iff_bit_for_bit() {
+        use tract_onnx::tract_core::ops::logic::Iff;
+
+        let mask_shape = [1usize, 1, 2, 3];
+        let x_shape = [1usize, 2, 2, 3];
+        let build = || -> TypedModel {
+            let mut model = TypedModel::default();
+            let mask = model.add_source("mask", bool::fact(mask_shape)).unwrap();
+            let x = model.add_source("x", f32::fact(x_shape)).unwrap();
+            let fallback = model
+                .add_const(
+                    "fallback",
+                    Tensor::from_shape(&[1, 1, 1, 1], &[-2.5f32]).unwrap(),
+                )
+                .unwrap();
+            let out = model.wire_node("iff", Iff, &[mask, x, fallback]).unwrap();
+            model.select_output_outlets(&out).unwrap();
+            model
+        };
+        let mask_data = [true, false, true, false, false, true];
+        let mut x_data = edge_values(x_shape.iter().product());
+        x_data[5] = f32::NAN;
+        let run = |model: TypedModel| -> Vec<u32> {
+            let mask = Tensor::from_shape(&mask_shape, &mask_data).unwrap();
+            let x = Tensor::from_shape(&x_shape, &x_data).unwrap();
+            let outputs = model
+                .into_optimized()
+                .unwrap()
+                .into_runnable()
+                .unwrap()
+                .run(tvec!(mask.into(), x.into()))
+                .unwrap();
+            outputs[0]
+                .to_plain_array_view::<f32>()
+                .unwrap()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect()
+        };
+        let reference = run(build());
+        let mut optimized = build().into_optimized().unwrap();
+        assert_eq!(fuse_where_scalar(&mut optimized).unwrap(), 1);
+        assert_eq!(op_count(&optimized, "WhereScalar"), 1);
+        assert_eq!(op_count(&optimized, "Iff"), 0);
+        assert_eq!(run(optimized), reference);
     }
 }

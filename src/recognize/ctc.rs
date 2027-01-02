@@ -24,19 +24,7 @@ pub(crate) fn greedy_decode(
     let mut kept = 0usize;
     for t in 0..steps {
         let row = &logits[t * vocab_size..(t + 1) * vocab_size];
-        let mut best_idx = 0usize;
-        let mut best_val = f32::NEG_INFINITY;
-        for (v, &val) in row.iter().enumerate() {
-            if !val.is_finite() {
-                return Err(OronoError::Inference(format!(
-                    "non-finite logit at step {t}, column {v}"
-                )));
-            }
-            if val > best_val {
-                best_val = val;
-                best_idx = v;
-            }
-        }
+        let (best_idx, best_val) = argmax_finite_row(row, t)?;
         if best_idx != 0 && best_idx != prev {
             if let Some(ch) = vocab.get(best_idx) {
                 text.push_str(ch);
@@ -51,6 +39,112 @@ pub(crate) fn greedy_decode(
     }
     let mean = (confidence_sum / kept as f64) as f32;
     Ok((text, mean.clamp(0.0, 1.0)))
+}
+
+/// Returns the first index and value of the row's maximum, or an error naming
+/// the first non-finite column.
+///
+/// The scalar and NEON paths both use strictly-greater comparison, so equal
+/// maxima keep the earliest column (including `-0.0` versus `+0.0`), and both
+/// check every value for finiteness. The NEON path accumulates non-finite
+/// lanes without branching in the hot loop and locates the exact first column
+/// on the error path only.
+fn argmax_finite_row(row: &[f32], step: usize) -> Result<(usize, f32), OronoError> {
+    #[cfg(target_arch = "aarch64")]
+    if row.len() >= 4 {
+        // SAFETY: NEON is mandatory on aarch64; the helper bounds every load
+        // and store to `row`.
+        return unsafe { argmax_finite_row_neon(row, step) };
+    }
+    argmax_finite_row_scalar(row, step)
+}
+
+/// Builds the exact error for the first non-finite column in `row`.
+///
+/// Called only after the row has been found to contain a non-finite value.
+fn nonfinite_error(row: &[f32], step: usize) -> OronoError {
+    let column = row.iter().position(|value| !value.is_finite()).unwrap_or(0);
+    OronoError::Inference(format!("non-finite logit at step {step}, column {column}"))
+}
+
+fn argmax_finite_row_scalar(row: &[f32], step: usize) -> Result<(usize, f32), OronoError> {
+    let mut best_idx = 0usize;
+    let mut best_val = f32::NEG_INFINITY;
+    for (column, &value) in row.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(nonfinite_error(row, step));
+        }
+        if value > best_val {
+            best_val = value;
+            best_idx = column;
+        }
+    }
+    Ok((best_idx, best_val))
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn argmax_finite_row_neon(row: &[f32], step: usize) -> Result<(usize, f32), OronoError> {
+    use std::arch::aarch64::{
+        vaddq_u32, vandq_u32, vbslq_f32, vbslq_u32, vcgeq_u32, vcgtq_f32, vdupq_n_f32, vdupq_n_u32,
+        vld1q_f32, vld1q_u32, vmaxvq_u32, vorrq_u32, vst1q_f32, vst1q_u32,
+    };
+
+    let len = row.len();
+    let ptr = row.as_ptr();
+    // Bitwise finiteness test: `(bits & 0x7fff_ffff) >= 0x7f80_0000` is true
+    // exactly for +/-inf and NaN, independent of NaN payload.
+    let abs_mask = vdupq_n_u32(0x7fff_ffff);
+    let infinity_bits = vdupq_n_u32(0x7f80_0000);
+    let mut nonfinite = vdupq_n_u32(0);
+    let mut best_v = vdupq_n_f32(f32::NEG_INFINITY);
+    let mut best_i = vdupq_n_u32(0);
+    let lane_offsets = vld1q_u32([0u32, 1, 2, 3].as_ptr());
+    let mut i = 0usize;
+    while i + 4 <= len {
+        let v = vld1q_f32(ptr.add(i));
+        let bits = vld1q_u32(ptr.add(i).cast::<u32>());
+        let abs = vandq_u32(bits, abs_mask);
+        nonfinite = vorrq_u32(nonfinite, vcgeq_u32(abs, infinity_bits));
+        // Strictly-greater update matches the scalar loop: later equal values
+        // (within a lane's 4-column stride) do not overwrite earlier ones.
+        let greater = vcgtq_f32(v, best_v);
+        best_v = vbslq_f32(greater, v, best_v);
+        let columns = vaddq_u32(vdupq_n_u32(i as u32), lane_offsets);
+        best_i = vbslq_u32(greater, columns, best_i);
+        i += 4;
+    }
+    let mut tail_nonfinite = false;
+    for &value in &row[i..len] {
+        tail_nonfinite |= !value.is_finite();
+    }
+    if vmaxvq_u32(nonfinite) != 0 || tail_nonfinite {
+        return Err(nonfinite_error(row, step));
+    }
+
+    let mut values = [f32::NEG_INFINITY; 4];
+    let mut indices = [0u32; 4];
+    vst1q_f32(values.as_mut_ptr(), best_v);
+    vst1q_u32(indices.as_mut_ptr(), best_i);
+    let mut best_val = f32::NEG_INFINITY;
+    let mut best_idx = 0usize;
+    for lane in 0..4 {
+        let value = values[lane];
+        let index = indices[lane] as usize;
+        if value > best_val || (value == best_val && index < best_idx) {
+            best_val = value;
+            best_idx = index;
+        }
+    }
+    // Tail columns come after every vector block, so a strictly greater value
+    // is the only way to replace the vector result; ties keep the earlier index.
+    for (offset, &value) in row[i..len].iter().enumerate() {
+        if value > best_val {
+            best_val = value;
+            best_idx = i + offset;
+        }
+    }
+    Ok((best_idx, best_val))
 }
 
 /// Logit gap below which a `exp(l - max)` term is too small to affect the
@@ -296,6 +390,76 @@ pub(crate) mod tests {
         let mut row = vec![0.0f32; VOCAB_SIZE];
         row[3] = f32::NEG_INFINITY;
         assert_rejected(&row);
+    }
+
+    #[test]
+    fn argmax_matches_scalar_on_ties_signed_zero_and_nonfinite_positions() {
+        let sample =
+            |len: usize| -> Vec<f32> { (0..len).map(|i| ((i * 37 % 29) as f32) - 14.0).collect() };
+        for len in 0..40 {
+            let mut row = sample(len);
+            assert_eq!(
+                argmax_finite_row(&row, 0).unwrap(),
+                argmax_finite_row_scalar(&row, 0).unwrap(),
+                "len={len}"
+            );
+            // Equal maxima at multiple columns: the earliest column must win
+            // even when it sits in a later vector lane and an earlier block's
+            // lane shares the same value.
+            if len > 0 {
+                let first = len / 3;
+                let second = len * 2 / 3;
+                row.fill(-1.0);
+                row[first] = 5.0;
+                row[second] = 5.0;
+                let (idx, value) = argmax_finite_row(&row, 0).unwrap();
+                assert_eq!((idx, value), (first, 5.0), "len={len} tie");
+                assert_eq!(
+                    argmax_finite_row(&row, 0).unwrap(),
+                    argmax_finite_row_scalar(&row, 0).unwrap()
+                );
+            }
+        }
+
+        // -0.0 and +0.0 compare equal; the earliest occurrence is the argmax.
+        let mut signed = vec![-1.0f32; 9];
+        signed[6] = -0.0;
+        signed[3] = 0.0;
+        let (idx, value) = argmax_finite_row(&signed, 0).unwrap();
+        assert_eq!(idx, 3);
+        assert_eq!(value.to_bits(), 0.0f32.to_bits());
+
+        // Subnormals compare normally and stay finite.
+        let mut tiny = vec![-1.0f32; 12];
+        tiny[10] = f32::MIN_POSITIVE / 4.0;
+        tiny[5] = f32::MIN_POSITIVE / 2.0;
+        assert_eq!(
+            argmax_finite_row(&tiny, 0).unwrap(),
+            argmax_finite_row_scalar(&tiny, 0).unwrap()
+        );
+
+        // Any non-finite value is rejected, naming the first such column in
+        // scan order (including columns beyond the vector-loop tail).
+        for (bad, column, len) in [
+            (f32::NAN, 2usize, 9usize),
+            (f32::INFINITY, 7, 11),
+            (f32::NEG_INFINITY, 0, 4),
+            (f32::NAN, 9, 12),
+        ] {
+            let mut row = vec![0.0f32; len];
+            row[column] = bad;
+            if column > 3 {
+                row[3] = f32::NAN;
+            }
+            let err = argmax_finite_row(&row, 3).unwrap_err();
+            let expected_column = if column > 3 { 3 } else { column };
+            assert!(
+                format!("{err}").contains(&format!(
+                    "non-finite logit at step 3, column {expected_column}"
+                )),
+                "{err}"
+            );
+        }
     }
 
     #[test]

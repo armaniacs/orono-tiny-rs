@@ -174,6 +174,19 @@ pub(crate) fn load_detector_with(
         rewrite::reduce_max_axis3(&mut optimized).map_err(|err| {
             OronoError::BackendInit(format!("failed to rewrite koume axis-3 reduces: {err:?}"))
         })?;
+        rewrite::fuse_expand_transpose_bias_relu(&mut optimized).map_err(|err| {
+            OronoError::BackendInit(format!(
+                "failed to rewrite koume expand activations: {err:?}"
+            ))
+        })?;
+        rewrite::fuse_last_axis_affine(&mut optimized).map_err(|err| {
+            OronoError::BackendInit(format!(
+                "failed to rewrite koume layer-norm affine pairs: {err:?}"
+            ))
+        })?;
+        rewrite::fuse_where_scalar(&mut optimized).map_err(|err| {
+            OronoError::BackendInit(format!("failed to rewrite koume masked selects: {err:?}"))
+        })?;
     }
     optimized
         .into_runnable_with_options(&RunOptions {

@@ -1008,6 +1008,28 @@ fn real_detector_tuning_keeps_logits_bit_identical() {
     }
 }
 
+/// The shipped detector's post-optimization rewrites must still match the
+/// graph shapes they were written for: losing one silently drops its speedup.
+#[test]
+#[ignore = "requires local Orono Tiny ONNX models via ORONO_MODELS_DIR"]
+fn real_detector_speed_rewrites_match_shipped_graph() {
+    let bundle = ModelBundle::from_dir(&models_dir(), true).expect("set ORONO_MODELS_DIR");
+    let plan = load_detector_with(&bundle.detector_onnx, None, true).unwrap();
+    let count = |name: &str| {
+        plan.model()
+            .nodes()
+            .iter()
+            .filter(|node| node.op().name() == name)
+            .count()
+    };
+    assert_eq!(count("ReduceMaxAxis2"), 3);
+    assert_eq!(count("ReduceMaxAxis3"), 3);
+    assert_eq!(count("TransposeBiasRelu"), 3);
+    assert_eq!(count("LastAxisAffine"), 3);
+    assert_eq!(count("WhereScalar"), 9);
+    assert_eq!(count("Iff"), 0);
+}
+
 /// Koume has three blocks with two DyReLU activations each; a tract upgrade
 /// that changes the declutter shape must fail here rather than silently
 /// lose the speedup.
