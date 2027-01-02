@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.10] - 2027-01-02
+
+No breaking API changes. Internal performance round focused on the detector graph and CTC decoding. Release comparison against v0.2.9 confirmed identical text, line counts, and CER on all 46 evaluated pages (`docs/eval/2027-01-02-release-comparison-0.2.10.md`). Page median fell 9.1% on synthetic, 11.0% on the 32-line set, and 6.1% on the 127-line set; detect median fell 13.2% to 14.3% across datasets, and peak RSS fell 0.5% to 3.5%.
+
+### Changed
+
+- **検出器の expand 活性化を融合**: `MoveAxis(3 -> 1)` + バイアス加算 + ReLU（`blocks.{0,1,2}/expand/expand.2/Relu.low`）を `TransposeBiasRelu` 1 パスに置き換えました。L1 セット競合を避ける 8 行ブロック・16 画素タイルと、16 チャネル単位の executor 並列で処理します。実モデルのロジットはビット一致します。
+- **検出器の LayerNorm affine を融合**: local-FFN の `Add(Mul(x, scale), bias)` を `LastAxisAffine` に置き換え、2 回のブロードキャストパスを 1 回にしました（乗算と加算の順序は維持し、ビット一致）。最終軸を NEON で処理します。
+- **検出器のマスク選択を融合**: 末尾軸ブロードキャストの `Iff(mask, x, +0.0)` 9 ノードを `WhereScalar` に置き換え、マスクを 1 回読む pass にしました。
+- **CTC argmax を NEON 化**: `greedy_decode` の行 argmax を 4 要素単位の厳密比較（同値は先頭列を保持）と整数ビット判定による非有限検出に置き換え、スカラー実装と同じ添字・エラー・値を維持します。
+- 検出器プロファイルでは `MoveAxis` 6→3、`OptBinChain(Add+Max)` 3→0、`Iff` 9→0、`Mul`/`Add` の LayerNorm ペア 3+3→0 になりました。`eval_bench` の interleaved A/B では対象 4 データセットでページ中央値 -6.1%〜-11.0%、検出中央値 -13.2%〜-14.3%、ピーク RSS -0.5%〜-3.5% でした。全 46 ページの出力テキスト・行数・CER は一致しています（計測記録: [パフォーマンスラウンド](docs/eval/2027-01-02-perf-round.md)・[リリース比較](docs/eval/2027-01-02-release-comparison-0.2.10.md)）。
+
 ## [0.2.9] - 2026-12-30
 
 No breaking API changes. Internal performance and robustness round with a denser-page batching change. Release comparison against v0.2.8 confirmed identical text, line counts, and CER on all 46 evaluated pages (`docs/eval/2026-12-30-release-comparison-0.2.9.md`). On the 127-line long-line set, page median fell from 1102.8 to 565.7 ms (-48.7%), recognizer median from 865.1 to 328.0 ms (-62.1%), and peak RSS from 495.2 to 405.5 MiB (-18.1%).
